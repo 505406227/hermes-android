@@ -1000,22 +1000,36 @@ internal class PhoneFolders(
             return resolveForBridge(owner, profile, serverOrigin, store, nowWallMs)?.let { PhoneBridgeFolderBinding(it) }
         }
         val siteOrigin = effectiveScope.siteOrigin
+        val multiEntries = multi.listFolders(owner, profile)
+
+        fun storedAllFilesFallback(): PhoneBridgeFolderBinding? {
+            val stored = storedAny?.takeIf(::current) ?: return null
+            if (!folderMatchesSiteOrigin(stored.siteKey, siteOrigin)) return null
+            val storedUri = stored.uri.toString()
+            val entriesForUri = multiEntries.filter { it.treeUri == storedUri }
+            val hasMatchingOrigin = entriesForUri.any { rawSiteMatchesOrigin(it.siteKey, siteOrigin) }
+            val hasOtherOrigin = entriesForUri.any { it.siteKey.isNotBlank() && !rawSiteMatchesOrigin(it.siteKey, siteOrigin) }
+            if (hasOtherOrigin && !hasMatchingOrigin) return null
+            val effectiveEdit =
+                effectiveBridgeFolderEdit(
+                    storedEdit = stored.edit,
+                    wantsWrite = effectiveScope.allFilesWritable,
+                    multiEntries = multiEntries,
+                    targetUri = storedUri,
+                    siteOrigin = siteOrigin,
+                )
+            return PhoneBridgeFolderBinding(if (effectiveEdit == stored.edit) stored else stored.copy(edit = effectiveEdit))
+        }
+
         val authorizedEntries =
-            multi
-                .listFolders(owner, profile)
+            multiEntries
                 .filter {
                     rawSiteMatchesOrigin(it.siteKey, siteOrigin) &&
                         (effectiveScope.allFilesGranted || it.treeUri in authorizedRoots)
                 }.sortedBy { it.writable }
                 .distinctBy { it.treeUri }
         if (authorizedEntries.isEmpty()) {
-            if (effectiveScope.allFilesGranted) {
-                return storedAny?.takeIf(::current)?.let { stored ->
-                    val effectiveEdit = stored.edit && effectiveScope.allFilesWritable
-                    PhoneBridgeFolderBinding(if (effectiveEdit == stored.edit) stored else stored.copy(edit = effectiveEdit))
-                }
-            }
-            return null
+            return if (effectiveScope.allFilesGranted) storedAllFilesFallback() else null
         }
         val baseDeviceId = storedAny?.deviceId ?: phoneTextDigest("$owner\u0000$profile\u0000$siteOrigin").take(32)
         val siteDigest = phoneTextDigest(siteOrigin)
@@ -1043,13 +1057,7 @@ internal class PhoneFolders(
                 PhoneMountedRoot(mountName, rootFolder)
             }
         if (mounted.isEmpty()) {
-            if (effectiveScope.allFilesGranted) {
-                return storedAny?.takeIf(::current)?.let { stored ->
-                    val effectiveEdit = stored.edit && effectiveScope.allFilesWritable
-                    PhoneBridgeFolderBinding(if (effectiveEdit == stored.edit) stored else stored.copy(edit = effectiveEdit))
-                }
-            }
-            return null
+            return if (effectiveScope.allFilesGranted) storedAllFilesFallback() else null
         }
         if (mounted.size == 1) {
             return PhoneBridgeFolderBinding(mounted.single().folder)
@@ -1111,7 +1119,9 @@ internal class PhoneFolders(
                     multiEntries
                         .filter { rawSiteMatchesOrigin(it.siteKey, siteOrigin) }
                         .forEach { add(it.treeUri) }
-                    if (storedUri != null) add(storedUri)
+                    if (storedUri != null && storedAny != null && folderMatchesSiteOrigin(storedAny.siteKey, siteOrigin)) {
+                        add(storedUri)
+                    }
                 }
             } else {
                 effectiveScope.authorizedRoots

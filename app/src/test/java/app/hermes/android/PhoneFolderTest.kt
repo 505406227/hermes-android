@@ -128,6 +128,7 @@ class PhoneFolderTest {
             createdAtWallMs = createdAtWallMs,
             expiresAtWallMs = expiresAtWallMs,
         )
+
     @Test fun interruptedScratchCleanupRequiresOriginalInodeVersionAndExactCommittedPrefix() {
         val planned = ByteArray(100_000) { (it % 251).toByte() }
         val written = 32_768
@@ -731,5 +732,262 @@ class PhoneFolderTest {
             } finally {
                 binding.close()
             }
+        }
+
+    @Test
+    fun coordinatorRevokeCapabilityReturnsOneWhenBindSubjectPolicyIsActive() =
+        runTest {
+            val nowWall = ph09BaseWallMs
+            val store = MobileGrantStore(InMemoryMobileGrantStorage()) { nowWall }
+            val coordinator = MobileExecutionCoordinator(store) { nowWall }
+            val folderA = allocatePh09Folder("RootA", edit = false, revision = "rev-coord-count")
+            val cancelledIds = mutableListOf<String>()
+            val binding =
+                PhonePermissions.bindSubjectPolicy(
+                    store = store,
+                    coordinator = coordinator,
+                    subjectForFolder = { target -> if (target === folderA) ph09Subject else null },
+                    sessionId = { "sess-ph09" },
+                    nowWallMs = { nowWall },
+                    onCancelActive = { cancelledIds.add(it) },
+                )
+            try {
+                store.upsert(ph09Grant("g-coord-count", ops = setOf(MobileOperationType.READ), mode = MobileConfirmationMode.AUTO_IN_SCOPE))
+                val readReq = requireNotNull(PhoneFileRequest.parse("read_file", "Read a.txt", "a.txt", false))
+                val lease =
+                    PhonePermissions.beginAccess(
+                        folder = folderA,
+                        access = readReq,
+                        deadline = Long.MAX_VALUE,
+                        requestId = "ph09-coord-count-lease",
+                        sessionId = "sess-ph09",
+                    )
+                assertTrue(lease.allowed)
+                assertTrue(PhonePermissions.hasActiveLease("ph09-coord-count-lease"))
+
+                val cancelledCount = coordinator.revokeCapability(ph09Subject, MobileCapability.FILES, nowWall + 10L)
+
+                assertEquals(1, cancelledCount)
+                assertFalse(store.isRetired(ph09Subject))
+                assertFalse(PhonePermissions.hasActiveLease("ph09-coord-count-lease"))
+                assertFalse(lease.isStillValid())
+                assertEquals(listOf("ph09-coord-count-lease"), cancelledIds)
+                assertEquals(
+                    MobileExecutionStatus.CANCELLED_BY_REVOCATION,
+                    coordinator.ledgerFlow.value.single { it.requestId == "ph09-coord-count-lease" }.status,
+                )
+            } finally {
+                binding.close()
+            }
+        }
+
+    @Test
+    fun consumedOnceLeaseSurvivesSelfConsumptionAndCancelsOnGenBumpScopeCapDenyAndRevoke() =
+        runTest {
+            val cases = listOf("bump_cap_gen", "scope_cap", "deny", "explicit_revoke")
+            val readReq = requireNotNull(PhoneFileRequest.parse("read_file", "Read a.txt", "a.txt", false))
+            for (invalidation in cases) {
+                val nowWall = ph09BaseWallMs
+                val store = MobileGrantStore(InMemoryMobileGrantStorage()) { nowWall }
+                val coordinator = MobileExecutionCoordinator(store) { nowWall }
+                val folderA = allocatePh09Folder("RootA", edit = false, revision = "rev-once-$invalidation")
+                val cancelledIds = mutableListOf<String>()
+                val requestId = "ph09-once-$invalidation"
+                val grantId = "g-once-$invalidation"
+                val binding =
+                    PhonePermissions.bindSubjectPolicy(
+                        store = store,
+                        coordinator = coordinator,
+                        subjectForFolder = { target -> if (target === folderA) ph09Subject else null },
+                        sessionId = { "sess-ph09" },
+                        nowWallMs = { nowWall },
+                        onCancelActive = { cancelledIds.add(it) },
+                    )
+                try {
+                    store.upsert(
+                        ph09Grant(
+                            grantId = grantId,
+                            ops = setOf(MobileOperationType.READ),
+                            mode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                            duration = MobileGrantDuration.ONCE,
+                        ),
+                    )
+                    val lease =
+                        PhonePermissions.beginAccess(
+                            folder = folderA,
+                            access = readReq,
+                            deadline = Long.MAX_VALUE,
+                            requestId = requestId,
+                            sessionId = "sess-ph09",
+                        )
+                    assertTrue(invalidation, lease.allowed)
+                    assertTrue(invalidation, requireNotNull(lease.handle).consumedBySelf.get())
+                    assertTrue(invalidation, lease.isStillValid())
+                    assertTrue(invalidation, PhonePermissions.hasActiveLease(requestId))
+
+                    when (invalidation) {
+                        "bump_cap_gen" -> store.bumpCapabilityGeneration(ph09Subject, MobileCapability.FILES)
+                        "scope_cap" ->
+                            coordinator.activateSessionScopeCap(
+                                ph09Subject,
+                                MobileSessionScopeCap(
+                                    allowedOperations = emptySet(),
+                                    allowedCapabilities = emptySet(),
+                                ),
+                                nowWall + 5L,
+                            )
+                        "deny" ->
+                            store.upsert(
+                                ph09Grant(
+                                    grantId = "g-once-deny-$invalidation",
+                                    ops = emptySet(),
+                                    mode = MobileConfirmationMode.ALWAYS_ASK,
+                                    duration = MobileGrantDuration.DENY,
+                                    createdAtWallMs = nowWall + 5L,
+                                ),
+                            )
+                        "explicit_revoke" -> store.revokeGrant(ph09Subject, grantId, nowWall + 5L)
+                    }
+
+                    assertFalse(invalidation, PhonePermissions.hasActiveLease(requestId))
+                    assertFalse(invalidation, lease.isStillValid())
+                    assertEquals(invalidation, listOf(requestId), cancelledIds)
+                    assertEquals(
+                        invalidation,
+                        MobileExecutionStatus.CANCELLED_BY_REVOCATION,
+                        coordinator.ledgerFlow.value.single { it.requestId == requestId }.status,
+                    )
+                } finally {
+                    binding.close()
+                }
+            }
+        }
+
+    @Test
+    fun compositeCancelFromRevocationMarksAllChildrenCancelledByRevocation() =
+        runTest {
+            val nowWall = ph09BaseWallMs
+            val store = MobileGrantStore(InMemoryMobileGrantStorage()) { nowWall }
+            val coordinator = MobileExecutionCoordinator(store) { nowWall }
+            val engine = MobileGrantPolicyEngine(store, coordinator)
+            val folderA = allocatePh09Folder("RootA", edit = false, revision = "rev-comp-a")
+            val folderB = allocatePh09Folder("RootB", edit = false, revision = "rev-comp-b")
+            val cancelledCallbacks = mutableListOf<String>()
+            store.upsert(
+                ph09Grant(
+                    grantId = "g-comp",
+                    tier = FileAccessTier.SPECIFIC_FOLDERS,
+                    roots = setOf(ph09RootA, ph09RootB),
+                    ops = setOf(MobileOperationType.READ),
+                    mode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                ),
+            )
+            val readReq = requireNotNull(PhoneFileRequest.parse("read_file", "Read a.txt", "a.txt", false))
+            var siblingLease: PhoneFileExecutionLease? = null
+            val ctxA =
+                PhoneFilePolicyContext(
+                    subject = ph09Subject,
+                    policyEngine = engine,
+                    coordinator = coordinator,
+                    sessionId = { "sess-ph09" },
+                    nowWallMs = { nowWall },
+                    rootOverride = ph09RootA,
+                    store = store,
+                )
+            val ctxB =
+                PhoneFilePolicyContext(
+                    subject = ph09Subject,
+                    policyEngine = engine,
+                    coordinator = coordinator,
+                    sessionId = { "sess-ph09" },
+                    nowWallMs = { nowWall },
+                    rootOverride = ph09RootB,
+                    store = store,
+                )
+            val decisionA =
+                evaluatePhoneFileAccess(
+                    folderRoot = ph09RootA,
+                    folderEditable = false,
+                    access = readReq,
+                    policyContext = ctxA,
+                    requestId = "comp-child-a",
+                    onCancel = {
+                        cancelledCallbacks.add("comp-child-a")
+                        // Simulate executeMultiRootAcquisition cleanupChildren calling finish(false) on sibling.
+                        siblingLease?.finish(succeeded = false, error = "sibling cleanup")
+                    },
+                ) as PhoneFileAccessDecision.AllowAutonomous
+            val decisionB =
+                evaluatePhoneFileAccess(
+                    folderRoot = ph09RootB,
+                    folderEditable = false,
+                    access = readReq,
+                    policyContext = ctxB,
+                    requestId = "comp-child-b",
+                    onCancel = { cancelledCallbacks.add("comp-child-b") },
+                ) as PhoneFileAccessDecision.AllowAutonomous
+            val childA =
+                PhoneFileExecutionLease(
+                    allowed = true,
+                    autonomous = true,
+                    requestId = "comp-child-a",
+                    handle = decisionA.handle,
+                    coordinator = coordinator,
+                    nowWallMs = { nowWall },
+                    onFinish = { activeLeasesMap().remove("comp-child-a") },
+                    folder = folderA,
+                    subject = ph09Subject,
+                    requestedRoots = setOf(ph09RootA),
+                    operation = MobileOperationType.READ,
+                    requiresPermittingGrant = true,
+                )
+            val childB =
+                PhoneFileExecutionLease(
+                    allowed = true,
+                    autonomous = true,
+                    requestId = "comp-child-b",
+                    handle = decisionB.handle,
+                    coordinator = coordinator,
+                    nowWallMs = { nowWall },
+                    onFinish = { activeLeasesMap().remove("comp-child-b") },
+                    folder = folderB,
+                    subject = ph09Subject,
+                    requestedRoots = setOf(ph09RootB),
+                    operation = MobileOperationType.READ,
+                    requiresPermittingGrant = true,
+                )
+            siblingLease = childB
+            val composite =
+                PhoneFileExecutionLease(
+                    allowed = true,
+                    autonomous = true,
+                    requestId = "comp-parent",
+                    handle = null,
+                    coordinator = null,
+                    childLeases = listOf(childA, childB),
+                    onFinish = {
+                        activeLeasesMap().remove("comp-parent")
+                        activeLeasesMap().remove("comp-child-a")
+                        activeLeasesMap().remove("comp-child-b")
+                    },
+                )
+            activeLeasesMap()["comp-child-a"] = childA
+            activeLeasesMap()["comp-child-b"] = childB
+            activeLeasesMap()["comp-parent"] = composite
+
+            composite.cancelFromRevocation(nowWall + 10L)
+
+            assertTrue(activeLeasesMap().isEmpty())
+            assertFalse(childA.isStillValid())
+            assertFalse(childB.isStillValid())
+            assertEquals(listOf("comp-child-a", "comp-child-b"), cancelledCallbacks)
+            assertEquals(
+                MobileExecutionStatus.CANCELLED_BY_REVOCATION,
+                coordinator.ledgerFlow.value.single { it.requestId == "comp-child-a" }.status,
+            )
+            assertEquals(
+                MobileExecutionStatus.CANCELLED_BY_REVOCATION,
+                coordinator.ledgerFlow.value.single { it.requestId == "comp-child-b" }.status,
+            )
         }
 }

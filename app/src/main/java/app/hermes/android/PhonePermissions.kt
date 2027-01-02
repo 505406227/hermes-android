@@ -136,9 +136,19 @@ internal class PhoneFileExecutionLease(
         nowWall: Long,
         fallbackCancel: ((String) -> Unit)? = null,
     ) {
+        val callbacks = mutableListOf<() -> Unit>()
+        collectAndFenceRevocation(nowWall, fallbackCancel, callbacks)
+        callbacks.forEach { callback -> runCatching { callback() } }
+    }
+
+    private fun collectAndFenceRevocation(
+        nowWall: Long,
+        fallbackCancel: ((String) -> Unit)?,
+        callbacks: MutableList<() -> Unit>,
+    ) {
         if (!revokedCancelFired.compareAndSet(false, true)) return
         if (childLeases.isNotEmpty()) {
-            childLeases.forEach { it.cancelFromRevocation(nowWall, fallbackCancel) }
+            childLeases.forEach { it.collectAndFenceRevocation(nowWall, fallbackCancel, callbacks) }
         }
         onFinish()
         val activeHandle = handle
@@ -157,11 +167,13 @@ internal class PhoneFileExecutionLease(
                 }
             }
             if (shouldInvokeHandleCancel) {
-                runCatching { activeHandle.onCancel() }
+                callbacks.add { activeHandle.onCancel() }
             }
         } else if (childLeases.isEmpty()) {
             val cancelHandler = onCancelActive ?: fallbackCancel
-            runCatching { cancelHandler?.invoke(requestId) }
+            if (cancelHandler != null) {
+                callbacks.add { cancelHandler(requestId) }
+            }
         }
     }
 
@@ -234,11 +246,8 @@ private fun selfGrantCoversScope(
         FileAccessTier.DENIED -> false
         FileAccessTier.ALL_FILES -> true
         FileAccessTier.SPECIFIC_FOLDERS ->
-            if (roots.isEmpty()) {
-                grant.dataScope.fileRoots.isNotEmpty()
-            } else {
+            roots.isNotEmpty() &&
                 roots.all { root -> root.trim().let { it.isNotEmpty() && it in grant.dataScope.fileRoots } }
-            }
     }
 }
 
@@ -274,13 +283,7 @@ internal fun filesGrantStateAllowsScope(
         }
     if (permitting.isEmpty()) return false
     if (roots.isEmpty()) {
-        return permitting.any { grant ->
-            when (grant.dataScope.fileAccessTier) {
-                FileAccessTier.DENIED -> false
-                FileAccessTier.ALL_FILES -> true
-                FileAccessTier.SPECIFIC_FOLDERS -> grant.dataScope.fileRoots.isNotEmpty()
-            }
-        }
+        return permitting.any { grant -> grant.dataScope.fileAccessTier == FileAccessTier.ALL_FILES }
     }
     return roots.all { requestedRoot ->
         val trimmed = requestedRoot.trim()
@@ -929,6 +932,7 @@ internal object PhonePermissions {
         if (store.isRetired(subject)) return true
         val roots = lease.effectiveRoots()
         if (hasExplicitFilesDeny(store, subject, lease.operation, nowWall)) return true
+        if (lease.isHandleInvalidAt(nowWall)) return true
         val activeHandle = lease.handle
         if (activeHandle?.consumedBySelf?.get() == true) {
             val grantId = activeHandle.grantId ?: return true
@@ -938,7 +942,6 @@ internal object PhonePermissions {
             }
             return !selfGrantCoversScope(selfGrant, roots, lease.operation)
         }
-        if (lease.isHandleInvalidAt(nowWall)) return true
         if ((lease.requiresPermittingGrant || requirePermittingGrant) &&
             !filesGrantStateAllowsScope(
                 store = store,
@@ -1836,16 +1839,21 @@ internal object PhonePermissions {
                     taskId = firstPromptRequest?.taskId,
                     sessionId = resolvedSession,
                     hadPermittingFilesGrant =
-                        multiStore != null &&
-                            multiSubject != null &&
-                            filesGrantStateAllowsScope(
-                                store = multiStore,
-                                subject = multiSubject,
-                                roots = allTargetRoots,
-                                operation = multiOp,
-                                taskId = firstPromptRequest?.taskId,
-                                sessionId = resolvedSession,
-                                nowWallMs = multiNowWall,
+                        firstPromptInfo?.grant?.isPermittingAt(multiNowWall) == true ||
+                            (
+                                multiStore != null &&
+                                    multiSubject != null &&
+                                    allTargetRoots.any { root ->
+                                        filesGrantStateAllowsScope(
+                                            store = multiStore,
+                                            subject = multiSubject,
+                                            roots = setOf(root),
+                                            operation = multiOp,
+                                            taskId = firstPromptRequest?.taskId,
+                                            sessionId = resolvedSession,
+                                            nowWallMs = multiNowWall,
+                                        )
+                                    }
                             ),
                     capturedSubjectGen =
                         if (multiStore != null && multiSubject != null) multiStore.subjectGenerationFor(multiSubject) else null,
@@ -2213,14 +2221,15 @@ internal object PhonePermissions {
         withContext(Dispatchers.Main.immediate) {
             if (pending.size >= maxPendingPrompts.coerceAtLeast(1)) return@withContext PhonePromptResult.Unavailable
             pending.add(choice)
-            val activeStore = choice.store
-            val activeSubject = choice.policySubject
-            if (activeStore != null && activeSubject != null &&
-                isChoiceRevoked(choice, activeStore, activeSubject, choice.nowWallMs())
-            ) {
-                choice.decision.complete(PhonePromptResult.Unavailable)
-            }
             try {
+                val activeStore = choice.store
+                val activeSubject = choice.policySubject
+                if (activeStore != null && activeSubject != null &&
+                    isChoiceRevoked(choice, activeStore, activeSubject, choice.nowWallMs())
+                ) {
+                    choice.decision.complete(PhonePromptResult.Unavailable)
+                    return@withContext PhonePromptResult.Unavailable
+                }
                 val waitMs = (choice.answerBy - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
                 if (waitMs == 0L) return@withContext PhonePromptResult.TimedOut
                 val picked = withTimeoutOrNull(waitMs) { choice.decision.await() } ?: PhonePromptResult.TimedOut

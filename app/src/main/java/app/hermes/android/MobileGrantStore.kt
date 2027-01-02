@@ -161,7 +161,7 @@ internal class MobileGrantStore(
         return AutoCloseable { listeners.remove(listener) }
     }
 
-    private fun notifyChanged(subject: MobileGrantSubject?) {
+    internal fun notifyChanged(subject: MobileGrantSubject?) {
         listeners.forEach { runCatching { it(subject) } }
     }
 
@@ -392,6 +392,7 @@ internal class MobileGrantStore(
         grant: MobileCapabilityGrant,
         expectedGeneration: Long? = null,
         transfer: GrantTransfer? = null,
+        notify: Boolean = true,
     ): MobileCapabilityGrant {
         val saved =
             synchronized(lock) {
@@ -446,7 +447,7 @@ internal class MobileGrantStore(
                 )
                 normalized
             }
-        notifyChanged(grant.subject)
+        if (notify) notifyChanged(grant.subject)
         return saved
     }
 
@@ -521,6 +522,7 @@ internal class MobileGrantStore(
         grantId: String,
         nowWallMs: Long = clockWallMs(),
         expected: MobileCapabilityGrant? = null,
+        notify: Boolean = true,
     ): Long {
         var clearedLocation = false
         var changed = true
@@ -565,7 +567,7 @@ internal class MobileGrantStore(
                 }
             } finally {
                 if (clearedLocation) clearPhoneCityCache()
-                if (changed) notifyChanged(subject)
+                if (notify && changed) notifyChanged(subject)
             }
         return nextGeneration
     }
@@ -574,6 +576,7 @@ internal class MobileGrantStore(
         subject: MobileGrantSubject,
         capability: MobileCapability,
         nowWallMs: Long = clockWallMs(),
+        notify: Boolean = true,
     ): Long {
         val nextGeneration =
             try {
@@ -605,7 +608,7 @@ internal class MobileGrantStore(
                 }
             } finally {
                 if (capability == MobileCapability.LOCATION) clearPhoneCityCache()
-                notifyChanged(subject)
+                if (notify) notifyChanged(subject)
             }
         return nextGeneration
     }
@@ -614,6 +617,7 @@ internal class MobileGrantStore(
         subject: MobileGrantSubject,
         taskId: String,
         nowWallMs: Long = clockWallMs(),
+        notify: Boolean = true,
     ): Set<String> {
         val revokedIds = linkedSetOf<String>()
         try {
@@ -655,7 +659,7 @@ internal class MobileGrantStore(
                 )
             }
         } finally {
-            notifyChanged(subject)
+            if (notify) notifyChanged(subject)
         }
         return revokedIds
     }
@@ -809,6 +813,7 @@ internal class MobileGrantStore(
     fun revokeSubject(
         subject: MobileGrantSubject,
         nowWallMs: Long = clockWallMs(),
+        notify: Boolean = true,
     ): Long {
         val key = subject.storageKey()
         val nextGeneration =
@@ -832,11 +837,14 @@ internal class MobileGrantStore(
             }
         bumpSessionEpoch(subject)
         clearPhoneCityCache()
-        notifyChanged(subject)
+        if (notify) notifyChanged(subject)
         return nextGeneration
     }
 
-    fun revokeAll(nowWallMs: Long = clockWallMs()) {
+    fun revokeAll(
+        nowWallMs: Long = clockWallMs(),
+        notify: Boolean = true,
+    ) {
         var firstFailure: Throwable? = null
         try {
             synchronized(lock) {
@@ -865,7 +873,7 @@ internal class MobileGrantStore(
                 runtime.stopEpochs.computeIfAbsent(key) { AtomicLong(0L) }.incrementAndGet()
             }
             clearPhoneCityCache()
-            notifyChanged(null)
+            if (notify) notifyChanged(null)
         }
         firstFailure?.let { throw it }
     }
