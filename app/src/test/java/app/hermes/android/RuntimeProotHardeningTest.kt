@@ -642,7 +642,7 @@ class RuntimeProotHardeningTest {
             "F $escapeHash 13 ..\\escape.txt",
             "F $escapeHash 13 /etc/passwd",
             "F $escapeHash 01 runtime/extra.py",
-            "L ../../escape.txt usr/local/bin/badlink",
+            "L ../../../../escape.txt usr/local/bin/badlink",
             "L /etc/passwd usr/local/bin/badlink",
             "L bad target usr/local/bin/badlink",
             "L python3.14-other usr/local/bin/python3",
