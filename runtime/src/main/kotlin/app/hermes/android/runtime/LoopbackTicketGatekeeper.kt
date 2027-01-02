@@ -135,7 +135,8 @@ internal class LoopbackTicketGatekeeper(
             }
         // Cut off all revoked clients immediately before issuing any upstream cancel RPCs.
         victims.forEach { it.closeClientOnly() }
-        victims.forEach { cancelAndCloseVictim(it) }
+        val revokeDeadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WS_CANCEL_DEADLINE_MS)
+        victims.forEach { cancelAndCloseVictim(it, revokeDeadlineNanos) }
     }
 
     fun stopAndAwait(): Int {
@@ -185,7 +186,7 @@ internal class LoopbackTicketGatekeeper(
                 try {
                     client.tcpNoDelay = true
                     client.soTimeout = HTTP_READ_TIMEOUT_MS
-                    SocketPair(client)
+                    SocketPair(client, nextInternalRpcPrefix())
                 } catch (_: IOException) {
                     runCatching { client.close() }
                     continue
@@ -832,7 +833,10 @@ internal class LoopbackTicketGatekeeper(
         }
     }
 
-    private fun cancelAndCloseVictim(pair: SocketPair) {
+    private fun cancelAndCloseVictim(
+        pair: SocketPair,
+        deadlineNanos: Long,
+    ) {
         if (!pair.cancelStarted.compareAndSet(false, true)) return
         try {
             if (!pair.isWebSocket.get() || stopRequested.get() || pair.upstreamFramingCorrupted.get() || pair.closed.get()) {
@@ -844,7 +848,6 @@ internal class LoopbackTicketGatekeeper(
                 sendWsCloseFrame(pair, upstreamOut)
                 return
             }
-            val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WS_CANCEL_DEADLINE_MS)
             for (session in snapshot.sessions) {
                 if (stopRequested.get() || pair.closed.get() || pair.upstreamFramingCorrupted.get()) break
                 if (remainingMs(deadlineNanos) <= 0L) break
@@ -881,7 +884,8 @@ internal class LoopbackTicketGatekeeper(
                             )
                         interruptSucceeded = reply != null && !reply.has("error")
                     }
-                    if (!interruptSucceeded &&
+                    if (
+                        !interruptSucceeded &&
                         remainingMs(deadlineNanos) > 0L &&
                         !stopRequested.get() &&
                         !pair.closed.get() &&
@@ -953,7 +957,7 @@ internal class LoopbackTicketGatekeeper(
         if (timeoutMs <= 0L || stopRequested.get() || pair.closed.get() || pair.upstreamFramingCorrupted.get()) {
             return null
         }
-        val rpcId = "$INTERNAL_RPC_ID_PREFIX${pair.nextRpcId()}"
+        val rpcId = "${pair.internalRpcPrefix}${pair.nextRpcId()}"
         val payload =
             JSONObject()
                 .put("jsonrpc", "2.0")
@@ -1041,7 +1045,12 @@ internal class LoopbackTicketGatekeeper(
                 -2 -> return WsHeaderResult.Aborted
                 else -> b
             }
-        val secondByte = readSingleWsByte(input, abortCheck) ?: return WsHeaderResult.Invalid
+        val secondByte =
+            when (val b = readFirstWsByte(input, abortCheck)) {
+                -1 -> return WsHeaderResult.Invalid
+                -2 -> return WsHeaderResult.Aborted
+                else -> b
+            }
         val fin = (firstByte and 0x80) != 0
         val rsv = firstByte and 0x70
         val opcode = firstByte and 0x0F
@@ -1057,13 +1066,17 @@ internal class LoopbackTicketGatekeeper(
                 len7 <= 125 -> len7.toLong()
                 len7 == 126 -> {
                     val ext = ByteArray(2)
-                    if (!readExactBytes(input, ext, 0, 2, abortCheck)) return WsHeaderResult.Invalid
+                    if (!readExactBytes(input, ext, 0, 2, abortCheck)) {
+                        return if (abortCheck()) WsHeaderResult.Aborted else WsHeaderResult.Invalid
+                    }
                     headerOut.write(ext)
                     (((ext[0].toInt() and 0xFF) shl 8) or (ext[1].toInt() and 0xFF)).toLong()
                 }
                 else -> {
                     val ext = ByteArray(8)
-                    if (!readExactBytes(input, ext, 0, 8, abortCheck)) return WsHeaderResult.Invalid
+                    if (!readExactBytes(input, ext, 0, 8, abortCheck)) {
+                        return if (abortCheck()) WsHeaderResult.Aborted else WsHeaderResult.Invalid
+                    }
                     headerOut.write(ext)
                     var value = 0L
                     for (b in ext) {
@@ -1076,7 +1089,9 @@ internal class LoopbackTicketGatekeeper(
         val maskKey =
             if (masked) {
                 ByteArray(4).also { key ->
-                    if (!readExactBytes(input, key, 0, 4, abortCheck)) return WsHeaderResult.Invalid
+                    if (!readExactBytes(input, key, 0, 4, abortCheck)) {
+                        return if (abortCheck()) WsHeaderResult.Aborted else WsHeaderResult.Invalid
+                    }
                     headerOut.write(key)
                 }
             } else {
@@ -1103,22 +1118,11 @@ internal class LoopbackTicketGatekeeper(
         return -2
     }
 
-    private fun readSingleWsByte(
-        input: InputStream,
-        abortCheck: () -> Boolean,
-    ): Int? {
-        while (!abortCheck()) {
-            val b =
-                try {
-                    input.read()
-                } catch (_: SocketTimeoutException) {
-                    continue
-                } catch (_: IOException) {
-                    return null
-                }
-            return if (b < 0) null else b
-        }
-        return null
+    private fun nextInternalRpcPrefix(): String {
+        val nonce = ByteArray(12)
+        wsRandom.nextBytes(nonce)
+        val hex = nonce.joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 0xFF) }
+        return "__rt_cancel_${hex}_"
     }
 
     private fun readExactBytes(
@@ -1192,7 +1196,7 @@ internal class LoopbackTicketGatekeeper(
     ) {
         val frame = parseJsonObject(text) ?: return
         val rawId = frame.opt("id")
-        if (rawId is String && rawId.startsWith(INTERNAL_RPC_ID_PREFIX)) {
+        if (rawId is String && rawId.startsWith(pair.internalRpcPrefix)) {
             pair.pendingInternalRpcs.remove(rawId)?.complete(frame)
             return
         }
@@ -1626,6 +1630,7 @@ internal class LoopbackTicketGatekeeper(
 
     private class SocketPair(
         val client: Socket,
+        val internalRpcPrefix: String,
     ) {
         private val writeLock = Any()
         private val pairLock = Any()
@@ -1853,7 +1858,6 @@ internal class LoopbackTicketGatekeeper(
         const val WS_CANCEL_DEADLINE_MS = 3_000L
         const val WS_OPCODE_TEXT = 1
         const val WS_OPCODE_CLOSE = 8
-        const val INTERNAL_RPC_ID_PREFIX = "__rt_cancel_"
         const val HTTP_READ_TIMEOUT_MS = 15_000
         const val UPSTREAM_CONNECT_TIMEOUT_MS = 5_000
         const val UPSTREAM_HTTP_READ_TIMEOUT_MS = 90_000
