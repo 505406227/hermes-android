@@ -1047,7 +1047,7 @@ internal class LoopbackTicketGatekeeper(
             }
         val secondByte =
             when (val b = readFirstWsByte(input, abortCheck)) {
-                -1 -> return WsHeaderResult.Invalid
+                -1 -> return if (abortCheck()) WsHeaderResult.Aborted else WsHeaderResult.Invalid
                 -2 -> return WsHeaderResult.Aborted
                 else -> b
             }
@@ -1291,9 +1291,17 @@ internal class LoopbackTicketGatekeeper(
         val collected = linkedSetOf<String>()
         nonBlankString(obj, "admission_id")?.let { collected.add(it) }
         nonBlankString(obj.optJSONObject("payload"), "admission_id")?.let { collected.add(it) }
-        for (pendingArray in listOfNotNull(obj.optJSONArray("pending"), obj.optJSONObject("snapshot")?.optJSONArray("pending"))) {
-            for (index in 0 until pendingArray.length()) {
-                nonBlankString(pendingArray.optJSONObject(index), "admission_id")?.let { collected.add(it) }
+        val snapshot = obj.optJSONObject("snapshot")
+        val arrays =
+            listOfNotNull(
+                obj.optJSONArray("pending"),
+                obj.optJSONArray("prompts"),
+                snapshot?.optJSONArray("pending"),
+                snapshot?.optJSONArray("prompts"),
+            )
+        for (admissionArray in arrays) {
+            for (index in 0 until admissionArray.length()) {
+                nonBlankString(admissionArray.optJSONObject(index), "admission_id")?.let { collected.add(it) }
             }
         }
         return collected.toList()

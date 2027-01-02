@@ -611,4 +611,21 @@ class TermuxRunCommandLauncherTest {
         assertNull(dashboard.companionTermuxLaunchResult)
         assertEquals(4, starts.get())
     }
+
+    @Test
+    fun localizedTermuxLaunchResultUsesNeutralToneForDispatchedActions() {
+        val resources = TestXmlResources.resourcesFor(HermesLocale.EN)
+        for (action in listOf(TermuxGatewayAction.START_GATEWAY, TermuxGatewayAction.CHECK_STATUS)) {
+            val (message, tone) =
+                localizedTermuxLaunchResult(
+                    TermuxRunCommandDispatchResult.Dispatched(action),
+                    resources,
+                )
+            assertEquals(HermesBadgeTone.Neutral, tone)
+            assertEquals(
+                resources.getString(R.string.termux_launch_result_dispatched, formatTermuxGatewayCommand(action)),
+                message,
+            )
+        }
+    }
 }
