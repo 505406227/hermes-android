@@ -328,6 +328,50 @@ def _is_compose_annotation(raw_name: str, imports: ImportTable) -> bool:
     return _resolves_to(raw_name, imports, COMPOSE_COMPOSABLE_PACKAGES, COMPOSE_COMPOSABLE_FQNS)
 
 
+_IDENT_SEGMENT_RE = re.compile(r"^(?:`([^`\r\n]+)`|([A-Za-z_][A-Za-z0-9_]*))$")
+
+
+def _strip_identifier_backticks(name: str) -> str:
+    stripped = name.strip()
+    if len(stripped) >= 2 and stripped[0] == "`" and stripped[-1] == "`":
+        return stripped[1:-1]
+    return stripped
+
+
+def _normalize_receiver(raw: str) -> str:
+    out: list[str] = []
+    i, n = 0, len(raw)
+    while i < n:
+        after_comment = _skip_comment(raw, i, n)
+        if after_comment != i:
+            out.append(" ")
+            i = after_comment
+            continue
+        if raw[i] == "`":
+            end = raw.find("`", i + 1)
+            if end < 0 or "\n" in raw[i:end] or "\r" in raw[i:end]:
+                return ""
+            out.append(raw[i : end + 1])
+            i = end + 1
+            continue
+        out.append(raw[i])
+        i += 1
+    compact = "".join(out).strip()
+    if not compact:
+        return ""
+    parts: list[str] = []
+    for segment in compact.split("."):
+        match = _IDENT_SEGMENT_RE.fullmatch(segment.strip())
+        if not match:
+            return ""
+        parts.append(match.group(1) if match.group(1) is not None else match.group(2))
+    return ".".join(parts)
+
+
+def _strip_backticked_identifiers(text: str) -> str:
+    return re.sub(r"`[^`\r\n]+`", " ", text)
+
+
 def _is_compose_call(
     source: str,
     callee: str,
@@ -337,18 +381,19 @@ def _is_compose_call(
     package_members: dict[str, frozenset[str]],
     target_fqns: frozenset[str],
 ) -> bool:
+    clean_callee = _strip_identifier_backticks(callee)
     if recv_start >= 0 and recv_end >= recv_start:
-        receiver = source[recv_start:recv_end].strip()
-        return f"{receiver}.{callee}" in target_fqns
+        receiver = _normalize_receiver(source[recv_start:recv_end])
+        return bool(receiver) and f"{receiver}.{clean_callee}" in target_fqns
     if recv_start >= 0:
         return False
-    return _resolves_to(callee, imports, package_members, target_fqns)
+    return _resolves_to(clean_callee, imports, package_members, target_fqns)
 
 
 def _is_var_delegated_property(source: str, prop_start: int, init_start: int) -> bool:
     if prop_start < 0 or init_start <= prop_start:
         return False
-    cleaned = _strip_comments_and_strings(source[prop_start:init_start])
+    cleaned = _strip_backticked_identifiers(_strip_comments_and_strings(source[prop_start:init_start]))
     return bool(re.search(r"\bvar\b", cleaned) and re.search(r"\bby\s*$", cleaned))
 
 
@@ -430,7 +475,7 @@ def _find_remember_state_violations(
                     path=rel_path,
                     line=line,
                     kind="state",
-                    message=f"{r_name} encloses {s_name}",
+                    message=f"{_strip_identifier_backticks(r_name)} encloses {_strip_identifier_backticks(s_name)}",
                 )
                 break
 

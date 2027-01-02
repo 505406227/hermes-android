@@ -178,4 +178,28 @@ class RootStateHoldersTest {
         assertEquals(ServerHealthState.DEGRADED, compat.serverHealth.status)
         assertEquals(9, compat.scheduleCache.revision)
     }
+
+    @Test
+    fun activeProfileDirectoryStatePreservesTriStateAndMapIdentity() {
+        val state = ActiveProfileDirectoryState()
+        val initialMap = state.activeByProfile
+        assertFalse(state.isActive("alpha"))
+        assertNull(state.activeByProfile["alpha"])
+
+        state.markActive("alpha", true)
+        state.markActive("beta", false)
+        assertSame(initialMap, state.activeByProfile)
+        assertTrue(state.isActive("alpha"))
+        assertEquals(true, state.activeByProfile["alpha"])
+        assertFalse(state.isActive("beta"))
+        assertEquals(false, state.activeByProfile["beta"])
+
+        assertEquals(false, state.remove("beta"))
+        assertNull(state.activeByProfile["beta"])
+        assertSame(initialMap, state.activeByProfile)
+
+        state.clear()
+        assertSame(initialMap, state.activeByProfile)
+        assertTrue(state.activeByProfile.isEmpty())
+    }
 }

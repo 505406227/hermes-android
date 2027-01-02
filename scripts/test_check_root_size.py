@@ -590,6 +590,46 @@ fun CleanHost(k: Any, foo: Any, value: Int) {
         result = self.analyze(source)
         self.assertEqual(result.violations, [])
 
+    def test_backticked_and_commented_qualified_calls_do_not_bypass(self):
+        cases = [
+            "val x = `remember` { `mutableStateOf`(0) }",
+            "val x = androidx.compose.runtime.`remember` { androidx.compose.runtime.mutableStateOf(0) }",
+            "var x by `remember` { customDelegate() }",
+            "val x = remember { androidx.compose.runtime.`mutableStateOf`(0) }",
+            "val x = androidx.compose\n    .runtime\n    .remember { androidx.compose.runtime.mutableStateOf(0) }",
+            "val x = androidx.compose /* c */ .runtime.remember { androidx.compose.runtime.mutableStateOf(0) }",
+            "val x = remember { androidx.compose /* c */ .runtime.mutableStateOf(0) }",
+            "val x = androidx.`compose`.runtime.`remember` { androidx.compose.runtime.`mutableStateOf`(0) }",
+        ]
+        for snippet in cases:
+            with self.subTest(snippet=snippet):
+                source = (
+                    "import androidx.compose.runtime.Composable\n"
+                    "import androidx.compose.runtime.remember\n"
+                    "import androidx.compose.runtime.mutableStateOf\n"
+                    "import androidx.compose.runtime.getValue\n"
+                    "import androidx.compose.runtime.setValue\n"
+                    "@Composable\n"
+                    "fun Host() {\n"
+                    f"    {snippet}\n"
+                    "}\n"
+                )
+                result = self.analyze(source)
+                self.assertEqual(len(result.violations), 1, f"Expected 1 violation for {snippet!r}, got {result.violations}")
+
+    def test_backticked_var_identifier_on_val_delegate_not_flagged(self):
+        source = (
+            "import androidx.compose.runtime.Composable\n"
+            "import androidx.compose.runtime.remember\n"
+            "import androidx.compose.runtime.getValue\n"
+            "@Composable\n"
+            "fun Host() {\n"
+            "    val `var` by remember { customDelegate() }\n"
+            "}\n"
+        )
+        result = self.analyze(source)
+        self.assertEqual(result.violations, [])
+
     def test_non_compose_remember_and_shadowing_ignored(self):
         source = """package app.hermes.android
 import androidx.compose.runtime.*
