@@ -82,6 +82,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 
 private val webShape = RoundedCornerShape(20.dp)
@@ -126,24 +127,41 @@ internal class WebPreviewHostController(
         provenance: WebPreviewProvenance,
         label: String = rootDir.name,
         pinned: Boolean = false,
+        preMounted: LocalProjectMount? = null,
     ): WebPreviewTabState {
-        val state =
-            tabManager.openTab(
-                target =
-                    WebPreviewTarget.LocalProject(
-                        rootDirPath = rootDir.canonicalPath,
-                        entryRelativePath = entryRelativePath,
-                        label = label,
-                    ),
-                provenance = provenance,
-                pinned = pinned,
-                show = true,
-            )
-        val live = ensureLiveTab(state)
-        val mount = localMounts.getOrPut(state.tabId) { localOrigin.mount(rootDir, entryRelativePath) }
-        live.loadLocalProject(mount)
-        tabManager.updateNavigation(state.tabId, currentUrl = mount.entryUrl, title = label)
-        return tabManager.tabById(state.tabId) ?: state
+        // Mount before mutating tabManager so TOCTOU failures never leave an orphan tab or open panel.
+        val mount = preMounted ?: localOrigin.mount(rootDir, entryRelativePath)
+        var createdTabId: String? = null
+        try {
+            val state =
+                tabManager.openTab(
+                    target =
+                        WebPreviewTarget.LocalProject(
+                            rootDirPath = mount.rootDir.path,
+                            entryRelativePath = mount.entryRelativePath,
+                            label = label,
+                        ),
+                    provenance = provenance,
+                    pinned = pinned,
+                    show = true,
+                )
+            createdTabId = state.tabId
+            val previousMount = localMounts.put(state.tabId, mount)
+            if (previousMount != null && previousMount.mountId != mount.mountId) {
+                localOrigin.unmount(previousMount.mountId)
+            }
+            val live = ensureLiveTab(state)
+            live.loadLocalProject(mount)
+            tabManager.updateNavigation(state.tabId, currentUrl = mount.entryUrl, title = label)
+            return tabManager.tabById(state.tabId) ?: state
+        } catch (error: Exception) {
+            if (createdTabId != null) {
+                closeTab(createdTabId)
+            } else {
+                localOrigin.unmount(mount.mountId)
+            }
+            throw error
+        }
     }
 
     fun openInlineHtml(
@@ -182,7 +200,7 @@ internal class WebPreviewHostController(
                 openLink = { url -> openRemoteUrl(url, state.provenance) },
                 provenance = state.provenance,
                 sitePermissions = sitePermissions,
-                privateMode = target is WebPreviewTarget.InlineDocument && !target.scripts,
+                privateMode = shouldUsePrivateMode(target),
                 onScrollChangedCallback = { sx, sy -> tabManager.updateScrollPosition(state.tabId, sx, sy) },
                 onNavigationStateChanged = { url, title, canBack, canForward, prog, failed ->
                     tabManager.updateNavigation(
@@ -201,10 +219,19 @@ internal class WebPreviewHostController(
             val rootDir = File(target.rootDirPath)
             if (rootDir.isDirectory) {
                 val mount =
-                    localMounts.getOrPut(state.tabId) {
-                        localOrigin.mount(rootDir, target.entryRelativePath)
-                    }
-                tab.loadLocalProject(mount)
+                    localMounts[state.tabId]
+                        ?: try {
+                            localOrigin.mount(rootDir, target.entryRelativePath).also { localMounts[state.tabId] = it }
+                        } catch (_: IllegalArgumentException) {
+                            null
+                        } catch (_: IOException) {
+                            null
+                        }
+                if (mount != null) {
+                    tab.loadLocalProject(mount)
+                } else {
+                    tabManager.updateNavigation(state.tabId, failed = true)
+                }
             }
         }
         liveTabs[state.tabId] = tab
@@ -573,7 +600,17 @@ private fun DocumentCard(
                 contentDescription = "在多标签预览中打开",
                 onClick = {
                     val wasPlaying = playing
-                    closePlayer()
+                    val wasExpanded = expanded
+                    if (commentState.mode) {
+                        commentStore.endCommentMode(commentScope)
+                        tab?.setCommentModeEnabled(false)
+                    }
+                    showCommentReview = false
+                    play = InlinePlayback.Still
+                    expanded = false
+                    if (!wasExpanded && wasPlaying) {
+                        closePlayer()
+                    }
                     host.openInlineHtml(
                         documentId = id,
                         source = code,
@@ -1081,6 +1118,8 @@ private fun BrowserSurfaceWithChrome(
                 onShowReviewChange = { showReview = it },
                 onHandoff = {
                     submit(tab.currentPageContext()) { payload ->
+                        commentStore.endCommentMode(commentScope)
+                        tab.setCommentModeEnabled(false)
                         showReview = false
                         onHandoffAccepted(payload)
                     }

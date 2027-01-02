@@ -31,8 +31,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 
 /** Bind this route once. A profile, grant or picker changing in-place cannot move a
  * pending write to a new directory, account, Bot or conversation. */
@@ -185,6 +188,7 @@ internal fun WorkspaceFilesRoute(
     val network by remember(services) { services.watchNetwork(context) }
         .collectAsStateWithLifecycle(services.network)
     val webPreviewHost = LocalWebPreviewHost.current
+    val localDraftProvenance = LocalWebDraft.current?.provenance
     val previewSessionId =
         remember {
             source?.sessionId
@@ -197,42 +201,60 @@ internal fun WorkspaceFilesRoute(
         } else {
             null
         }
-    val isLoopback = services.instancePath == ServicePath.LOOPBACK
-    val localHtmlEntry by
-        produceState<WorkspaceHtmlEntry?>(
-            initialValue = null,
-            isLoopback,
-            activeDoc?.file?.resolvedPath,
-            activeDoc?.file?.entry?.direct,
-            activeDoc?.dirty,
-            activeDirPath,
-        ) {
-            val candidatePath =
-                when {
-                    !isLoopback -> null
-                    activeDoc != null ->
-                        if (activeDoc.file.entry.direct && !activeDoc.dirty) activeDoc.file.resolvedPath else null
-                    else -> activeDirPath
-                }
-            value =
-                if (candidatePath == null) {
-                    null
-                } else {
-                    withContext(Dispatchers.IO) { resolveWorkspaceHtmlEntry(candidatePath) }
-                }
+    val isOnDevice = api.phone != null
+    val candidateLocalPath =
+        when {
+            !isOnDevice -> null
+            activeDoc != null ->
+                if (activeDoc.file.entry.direct && !activeDoc.dirty) activeDoc.file.resolvedPath else null
+            else -> activeDirPath
         }
+    val localHtmlResolution by
+        produceState<Pair<String, WorkspaceHtmlEntry>?>(
+            initialValue = null,
+            candidateLocalPath,
+        ) {
+            value = null
+            val targetPath = candidateLocalPath ?: return@produceState
+            val resolved = withContext(Dispatchers.IO) { resolveWorkspaceHtmlEntry(targetPath) }
+            value = resolved?.let { targetPath to it }
+        }
+    val localHtmlEntry = localHtmlResolution?.takeIf { it.first == candidateLocalPath }?.second
     val inlineHtmlSource =
-        activeDoc
-            ?.takeIf { doc ->
-                doc.file.entry.direct &&
-                    !doc.dirty &&
-                    doc.file.size <= MAX_WORKSPACE_TEXT_EDIT_BYTES.toLong() &&
-                    isHtmlPreviewPath(doc.file.path)
-            }?.source
-            ?.takeIf { it.editable && it.text.isNotBlank() }
+        if (isOnDevice) {
+            null
+        } else {
+            activeDoc
+                ?.takeIf { doc ->
+                    doc.file.entry.direct &&
+                        !doc.dirty &&
+                        doc.file.size <= MAX_WORKSPACE_TEXT_EDIT_BYTES.toLong() &&
+                        isHtmlPreviewPath(doc.file.path) &&
+                        isHtmlPreviewPath(doc.file.resolvedPath)
+                }?.source
+                ?.takeIf { it.editable && it.text.isNotBlank() }
+        }
+    val routePreviewScopeKey =
+        previewSessionId?.let { sid ->
+            WebPreviewProvenance(owner.server, owner.account, owner.profile, sid).sessionScopeKey
+        }
+    val activeDialogScopeKey =
+        WebPreviewProvenance(
+            owner.server,
+            owner.account,
+            owner.profile,
+            sameSession.previewSession(owner.profile),
+        ).sessionScopeKey
+    val matchesActiveWorkspace =
+        routePreviewScopeKey != null &&
+            sameSession.botProfile == owner.profile &&
+            routePreviewScopeKey == activeDialogScopeKey &&
+            (localDraftProvenance == null || localDraftProvenance.sessionScopeKey == routePreviewScopeKey)
+    var openingWebPreview by remember { mutableStateOf(false) }
     val showWebPreviewBar =
         webPreviewHost != null &&
-            previewSessionId != null &&
+            matchesActiveWorkspace &&
+            !openingWebPreview &&
             controller.prompt == null &&
             !controller.busy &&
             controller.current(activeDoc?.file?.artifact) &&
@@ -315,26 +337,84 @@ internal fun WorkspaceFilesRoute(
                     text = "多标签预览",
                     onClick = {
                         val doc = controller.document
-                        val entry = localHtmlEntry
-                        if (doc !== activeDoc || !controller.current(doc?.file?.artifact)) return@HermesButton
-                        if (entry != null) {
-                            if (doc == null && controller.folder.listing?.path != activeDirPath) return@HermesButton
-                            val label = doc?.file?.entry?.name ?: entry.label
-                            val prov =
-                                WebPreviewProvenance(
-                                    serverId = owner.server,
-                                    accountKey = owner.account,
-                                    botProfile = owner.profile,
-                                    sessionId = boundSessionId,
-                                    sourceLabel = label,
-                                    sourcePath = doc?.file?.resolvedPath ?: entry.rootDir.path,
-                                )
-                            host.openLocalProject(
-                                rootDir = entry.rootDir,
-                                entryRelativePath = entry.entryRelativePath,
-                                provenance = prov,
-                                label = label,
-                            )
+                        val resolution = localHtmlResolution
+                        val currentCandidate = candidateLocalPath
+                        if (openingWebPreview || doc !== activeDoc || !controller.current(doc?.file?.artifact)) {
+                            return@HermesButton
+                        }
+                        if (!matchesActiveWorkspace) return@HermesButton
+                        if (resolution != null && currentCandidate != null && resolution.first == currentCandidate) {
+                            val currentPath = doc?.file?.resolvedPath ?: controller.folder.listing?.path
+                            if (currentPath != currentCandidate) return@HermesButton
+                            openingWebPreview = true
+                            scope.launch {
+                                var mounted: LocalProjectMount? = null
+                                var handedOff = false
+                                try {
+                                    val fresh =
+                                        withContext(Dispatchers.IO) {
+                                            val verifiedEntry =
+                                                resolveWorkspaceHtmlEntry(currentCandidate)
+                                                    ?: throw IllegalArgumentException("Entry unavailable")
+                                            val mount =
+                                                host.localOrigin.mount(
+                                                    verifiedEntry.rootDir,
+                                                    verifiedEntry.entryRelativePath,
+                                                )
+                                            verifiedEntry to mount
+                                        }
+                                    val freshEntry = fresh.first
+                                    mounted = fresh.second
+                                    val latestDoc = controller.document
+                                    val latestPath = latestDoc?.file?.resolvedPath ?: controller.folder.listing?.path
+                                    val stillValid =
+                                        latestDoc === doc &&
+                                            latestPath == currentCandidate &&
+                                            controller.current(latestDoc?.file?.artifact) &&
+                                            sameSession.botProfile == owner.profile &&
+                                            routePreviewScopeKey ==
+                                            WebPreviewProvenance(
+                                                owner.server,
+                                                owner.account,
+                                                owner.profile,
+                                                sameSession.previewSession(owner.profile),
+                                            ).sessionScopeKey &&
+                                            (
+                                                localDraftProvenance == null ||
+                                                    localDraftProvenance.sessionScopeKey == routePreviewScopeKey
+                                            )
+                                    if (!stillValid) return@launch
+                                    val label = latestDoc?.file?.entry?.name ?: freshEntry.label
+                                    val prov =
+                                        WebPreviewProvenance(
+                                            serverId = owner.server,
+                                            accountKey = owner.account,
+                                            botProfile = owner.profile,
+                                            sessionId = boundSessionId,
+                                            sourceLabel = label,
+                                            sourcePath = latestDoc?.file?.resolvedPath ?: freshEntry.rootDir.path,
+                                        )
+                                    host.openLocalProject(
+                                        rootDir = freshEntry.rootDir,
+                                        entryRelativePath = freshEntry.entryRelativePath,
+                                        provenance = prov,
+                                        label = label,
+                                        preMounted = mounted,
+                                    )
+                                    handedOff = true
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: IllegalArgumentException) {
+                                    controller.feedback = "无法打开本地网页预览。请确认文件仍在原处且符合安全策略。"
+                                } catch (_: IOException) {
+                                    controller.feedback = "无法打开本地网页预览。请稍后重试。"
+                                } finally {
+                                    if (!handedOff) {
+                                        mounted?.let { host.localOrigin.unmount(it.mountId) }
+                                    }
+                                    openingWebPreview = false
+                                }
+                            }
                         } else if (doc != null && inlineHtmlSource != null) {
                             val prov =
                                 WebPreviewProvenance(

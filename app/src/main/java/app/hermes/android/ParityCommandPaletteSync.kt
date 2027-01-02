@@ -3,6 +3,7 @@ package app.hermes.android
 import android.app.Activity
 import android.widget.Toast
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -1184,78 +1185,80 @@ internal fun RootParityAndDeepLinkTailHost(
             onDismiss = { parity.dismissChatOverlay(overlay) },
         )
     }
-    ParityRouteOverlayHost(
-        parity = parity,
-        env =
-            ParityRouteEnvironment(
-                api = api,
-                accountKey = accountKey,
-                dashboardAccount = dashboardAccount,
-                profiles = profiles,
-                templates = collaboration.templates,
-                templateRouting =
-                    TemplateRouting(
-                        paletteRouter::templateSource,
-                        resultCoordinator::privateDraftRecipient,
-                        paletteRouter::placePrivateDraft,
-                    ),
-                attachments = collaboration.attachmentStore,
-                avatars = profiles.avatars,
-                sprint = sprint,
-                wave2 = wave2,
-                localeManager = activity.localeManager,
-                themeLibrary = activity.themeLibrary,
-                themePreferences = activity.themePreferences,
-            ),
-        callbacks =
-            ParityRouteCallbacks(
-                onRefreshCapabilities = { profile ->
-                    directoryOwner.refreshCapabilities(
-                        profile,
-                        includeDetails = true,
-                        manual = true,
-                        includeMemory = false,
-                    )
-                },
-                onOpenManagementPage = { page, owner ->
-                    openParityManagementPage(navigation, page, owner, parityBot)
-                },
-                onUseExample = { destination, text ->
-                    useOnboardingExampleDraft(
-                        destination = destination,
-                        text = text,
-                        state = state,
-                        parity = parity,
-                        profiles = profiles,
-                        scheduleNavigation = scheduleNavigation,
-                        access = access,
-                        revealDestinationChat = homeNav::revealDestinationChat,
-                    )
-                },
-                onOpenSession = openParitySession,
-                onTaskAction = handleParityTaskAction,
-                onContinueRoutineInChat = sessionNavigation::continueRoutineInChat,
-                onSwitchServer = { lifecycle.leaveWorkspace(onSwitchServer) },
-                onSignOut = { lifecycle.endSession(state.authGeneration, null) },
-                onUnauthorized = lifecycle::handle401,
-                canChangeTab = homeNav::canChangeTab,
-                onNavigate = homeNav::navigateTab,
-                onSelectBot = { target -> openBotDraft(target, state.authGeneration) },
-                addKanbanQuote = homeNav::addKanbanQuote,
-                addPreparedText = addPreparedParityText,
-            ),
-        activeProfile = parityBot,
-        authorizedBots = parityAuthBots,
-        session = state.current,
-        directorySessions = state.directory.sessions(),
-        capabilitySnapshots = capabilitySnapshots,
-        commandCenterSnapshot = resultAccess.taskSnapshot,
-        taskAccess = taskAccess,
-        uiAuth = state.authGeneration,
-        online = profiles.directoryVerified,
-        pageOwner = ::pageOwner,
-        pendingRoster = ::pendingRoster,
-    )
+    CompositionLocalProvider(LocalWebPreviewHost provides parity.webPreviewHost) {
+        ParityRouteOverlayHost(
+            parity = parity,
+            env =
+                ParityRouteEnvironment(
+                    api = api,
+                    accountKey = accountKey,
+                    dashboardAccount = dashboardAccount,
+                    profiles = profiles,
+                    templates = collaboration.templates,
+                    templateRouting =
+                        TemplateRouting(
+                            paletteRouter::templateSource,
+                            resultCoordinator::privateDraftRecipient,
+                            paletteRouter::placePrivateDraft,
+                        ),
+                    attachments = collaboration.attachmentStore,
+                    avatars = profiles.avatars,
+                    sprint = sprint,
+                    wave2 = wave2,
+                    localeManager = activity.localeManager,
+                    themeLibrary = activity.themeLibrary,
+                    themePreferences = activity.themePreferences,
+                ),
+            callbacks =
+                ParityRouteCallbacks(
+                    onRefreshCapabilities = { profile ->
+                        directoryOwner.refreshCapabilities(
+                            profile,
+                            includeDetails = true,
+                            manual = true,
+                            includeMemory = false,
+                        )
+                    },
+                    onOpenManagementPage = { page, owner ->
+                        openParityManagementPage(navigation, page, owner, parityBot)
+                    },
+                    onUseExample = { destination, text ->
+                        useOnboardingExampleDraft(
+                            destination = destination,
+                            text = text,
+                            state = state,
+                            parity = parity,
+                            profiles = profiles,
+                            scheduleNavigation = scheduleNavigation,
+                            access = access,
+                            revealDestinationChat = homeNav::revealDestinationChat,
+                        )
+                    },
+                    onOpenSession = openParitySession,
+                    onTaskAction = handleParityTaskAction,
+                    onContinueRoutineInChat = sessionNavigation::continueRoutineInChat,
+                    onSwitchServer = { lifecycle.leaveWorkspace(onSwitchServer) },
+                    onSignOut = { lifecycle.endSession(state.authGeneration, null) },
+                    onUnauthorized = lifecycle::handle401,
+                    canChangeTab = homeNav::canChangeTab,
+                    onNavigate = homeNav::navigateTab,
+                    onSelectBot = { target -> openBotDraft(target, state.authGeneration) },
+                    addKanbanQuote = homeNav::addKanbanQuote,
+                    addPreparedText = addPreparedParityText,
+                ),
+            activeProfile = parityBot,
+            authorizedBots = parityAuthBots,
+            session = state.current,
+            directorySessions = state.directory.sessions(),
+            capabilitySnapshots = capabilitySnapshots,
+            commandCenterSnapshot = resultAccess.taskSnapshot,
+            taskAccess = taskAccess,
+            uiAuth = state.authGeneration,
+            online = profiles.directoryVerified,
+            pageOwner = ::pageOwner,
+            pendingRoster = ::pendingRoster,
+        )
+    }
     RootInboundDeepLinkHost(
         activity = activity,
         state = identity.state,

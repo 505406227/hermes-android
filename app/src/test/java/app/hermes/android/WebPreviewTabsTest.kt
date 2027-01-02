@@ -7,6 +7,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
 import java.net.Socket
 import java.nio.file.Files
 
@@ -508,6 +510,108 @@ class WebPreviewTabsTest {
             assertNull(resolveWorkspaceHtmlEntry(siteDir.path, "missing.html"))
             assertNull(resolveWorkspaceHtmlEntry(siteDir.path, "   "))
         } finally {
+            tempBase.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun securityHardeningBlocksSymlinksOversizeSchemesDoubleEncodingAndPreservesDiskNames() {
+        assertTrue(shouldUsePrivateMode(WebPreviewTarget.InlineDocument("doc-no-js", WebFormat.HTML, "<h1>Hi</h1>", scripts = false)))
+        assertFalse(shouldUsePrivateMode(WebPreviewTarget.InlineDocument("doc-js", WebFormat.HTML, "<h1>Hi</h1>", scripts = true)))
+        assertFalse(shouldUsePrivateMode(WebPreviewTarget.RemoteUrl("https://example.com", "Example")))
+        assertFalse(shouldUsePrivateMode(WebPreviewTarget.LocalProject("/workspace/site", "index.html", "Site")))
+
+        // Literal disk filenames with '%', '+', and '%20' stay allowed while dangerous patterns are rejected.
+        assertTrue(isSafeHtmlEntryRelativePath("100%.html"))
+        assertTrue(isSafeHtmlEntryRelativePath("a+b.html"))
+        assertTrue(isSafeHtmlEntryRelativePath("foo%20bar.html"))
+        assertFalse(isSafeHtmlEntryRelativePath("file:index.html"))
+        assertFalse(isSafeHtmlEntryRelativePath("foo/bar?a=.html"))
+        assertFalse(isSafeHtmlEntryRelativePath("%252e%252e/index.html"))
+        assertFalse(isSafeHtmlEntryRelativePath("credentials.html"))
+        assertFalse(isSafeHtmlEntryRelativePath("secret.html"))
+        assertFalse(isSafeHtmlEntryRelativePath("page\u202ehtml.html"))
+
+        assertFalse(isHtmlPreviewPath("file:index.html"))
+        assertFalse(isHtmlPreviewPath("foo/bar?a=.html"))
+        assertFalse(isHtmlPreviewPath("%252e%252e/index.html"))
+        assertFalse(isHtmlPreviewPath("credentials.html"))
+
+        val tempBase = Files.createTempDirectory("hermes-html-hardening-test").toFile()
+        val origin = LocalProjectOrigin()
+        try {
+            val siteDir = File(tempBase, "site").apply { mkdirs() }
+            val envFile = File(siteDir, ".env").apply { writeText("SECRET=1") }
+            val credsFile = File(siteDir, "credentials.json").apply { writeText("{\"k\":\"v\"}") }
+            val keyFile = File(siteDir, "server.key").apply { writeText("PRIVATE") }
+            val outsideFile = File(tempBase, "outside.html").apply { writeText("<h1>Out</h1>") }
+            val percentFile = File(siteDir, "100%.html").apply { writeText("<h1>Percent</h1>") }
+            val plusFile = File(siteDir, "a+b.html").apply { writeText("<h1>Plus</h1>") }
+            val literalEncodedSpace = File(siteDir, "foo%20bar.html").apply { writeText("<h1>Encoded</h1>") }
+            val oversizedFile = File(siteDir, "huge.html")
+            RandomAccessFile(oversizedFile, "rw").use { raf ->
+                raf.setLength(LocalProjectSecurity.MAX_TEXT_ASSET_BYTES + 1L)
+            }
+
+            // Disk resolution handles literal '%', '+', and '%20' without URL-decoding corruption.
+            assertNotNull(resolveWorkspaceHtmlEntry(percentFile.path))
+            assertNotNull(resolveWorkspaceHtmlEntry(plusFile.path))
+            assertNotNull(resolveWorkspaceHtmlEntry(literalEncodedSpace.path))
+            assertNotNull(LocalProjectSecurity.resolveDiskAsset(siteDir, "100%.html"))
+            assertNotNull(LocalProjectSecurity.resolveDiskAsset(siteDir, "a+b.html"))
+            assertNotNull(LocalProjectSecurity.resolveDiskAsset(siteDir, "foo%20bar.html"))
+
+            // HTTP mount URL-encodes literal '+' and '%' so serveSocket resolves exact disk files.
+            val plusMount = origin.mount(siteDir, "a+b.html")
+            assertTrue(plusMount.entryUrl.endsWith("/a%2Bb.html"))
+            assertNotNull(LocalProjectSecurity.resolveAsset(siteDir, "a%2Bb.html"))
+            val percentMount = origin.mount(siteDir, "100%.html")
+            assertTrue(percentMount.entryUrl.endsWith("/100%25.html"))
+            assertNotNull(LocalProjectSecurity.resolveAsset(siteDir, "100%25.html"))
+            val encodedSpaceMount = origin.mount(siteDir, "foo%20bar.html")
+            assertTrue(encodedSpaceMount.entryUrl.endsWith("/foo%2520bar.html"))
+            assertNotNull(LocalProjectSecurity.resolveAsset(siteDir, "foo%2520bar.html"))
+
+            // Blocked patterns & oversized HTML rejected across HTTP and disk entry resolvers.
+            assertNull(LocalProjectSecurity.resolveAsset(siteDir, "file:index.html"))
+            assertNull(LocalProjectSecurity.resolveAsset(siteDir, "foo/bar?a=.html"))
+            assertNull(LocalProjectSecurity.resolveAsset(siteDir, "%252e%252e/outside.html"))
+            assertNull(LocalProjectSecurity.resolveAsset(siteDir, "credentials.html"))
+            assertNull(LocalProjectSecurity.resolveDiskAsset(siteDir, "huge.html"))
+            assertNull(resolveWorkspaceHtmlEntry(oversizedFile.path))
+            assertNull(resolveWorkspaceHtmlEntry(siteDir.path, "credentials.html"))
+            assertNull(resolveWorkspaceHtmlEntry(siteDir.path, "file:index.html"))
+            assertNull(resolveWorkspaceHtmlEntry(siteDir.path, "%252e%252e/outside.html"))
+
+            // Intra-root symlinks to .env/credentials.json/server.key and escaping symlinks MUST fail closed.
+            val symlinks =
+                listOf(
+                    "link-env.html" to envFile,
+                    "link-creds.html" to credsFile,
+                    "link-key.html" to keyFile,
+                    "escape.html" to outsideFile,
+                )
+            for ((name, target) in symlinks) {
+                val link = File(siteDir, name)
+                val created =
+                    try {
+                        Files.createSymbolicLink(link.toPath(), target.toPath())
+                        true
+                    } catch (_: UnsupportedOperationException) {
+                        false
+                    } catch (_: IOException) {
+                        false
+                    } catch (_: SecurityException) {
+                        false
+                    }
+                if (created) {
+                    assertNull("Symlink $name must be blocked by resolveAsset", LocalProjectSecurity.resolveAsset(siteDir, name))
+                    assertNull("Symlink $name must be blocked by resolveDiskAsset", LocalProjectSecurity.resolveDiskAsset(siteDir, name))
+                    assertNull("Symlink $name must be blocked by resolveWorkspaceHtmlEntry", resolveWorkspaceHtmlEntry(link.path))
+                }
+            }
+        } finally {
+            origin.stop()
             tempBase.deleteRecursively()
         }
     }
