@@ -1290,7 +1290,7 @@ internal object PhonePermissions {
             when (
                 val decision =
                     evaluatePhoneFileAccess(
-                        folderRoot = policyContext.rootOverride ?: folder.uri.toString(),
+                        folderRoot = policyContext.rootOverride ?: safeFolderRootUri(folder).orEmpty(),
                         folderEditable = folder.edit,
                         access = access,
                         policyContext = policyContext,

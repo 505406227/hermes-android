@@ -532,9 +532,10 @@ internal class GatewayConnectionClient(
         beforeSend: () -> Unit = {},
     ): GatewayOAuthState {
         val safeId = validateGatewayConnectionId(connectionId)
+        require(redirectUrl.none(Char::isISOControl)) { "OAuth 回调地址格式无效" }
         val trimmedUrl = redirectUrl.trim()
         val parsedRedirect =
-            trimmedUrl.takeIf { it.isNotEmpty() && it.none(Char::isISOControl) }?.toHttpUrlOrNull()
+            trimmedUrl.takeIf(String::isNotEmpty)?.toHttpUrlOrNull()
                 ?: throw IllegalArgumentException("OAuth 回调地址格式无效")
         require(parsedRedirect.username.isEmpty() && parsedRedirect.password.isEmpty()) {
             "OAuth 回调地址不能包含凭据信息"
