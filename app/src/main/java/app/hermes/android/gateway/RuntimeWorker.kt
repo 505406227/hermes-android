@@ -378,7 +378,8 @@ internal class RuntimeWorker(
         val query = JSONObject(input)
         check(query.opt("generation") == ledger.generation)
         check(!disposed && state == PhoneProtocol.RUNNING && child?.isAlive == true)
-        val value = ledger.sample(query.getString("subject"), if (query.has("cursor")) query.getLong("cursor") else null)
+        val cursor = if (query.has("cursor")) query.getLong("cursor") else null
+        val value = ledger.sample(query.getString("subject"), cursor)
         check(ledger === modelEvidence && state == PhoneProtocol.RUNNING)
         return value.toString()
     }

@@ -110,6 +110,9 @@ class RuntimeProotHardeningDeviceTest {
                 worker.convertDocument(id2)
                 val out2 = File(isolatedCache, "office-$id2.bin")
                 assertTrue("Expected non-empty OOXML output after recovery", out2.length() > 100L)
+                val out2Head = out2.inputStream().use { it.readNBytes(2) }
+                assertEquals('P'.code.toByte(), out2Head[0])
+                assertEquals('K'.code.toByte(), out2Head[1])
 
                 assertEquals(originalBootHash, RuntimeIntegrity.sha256Hex(File(guest, "runtime/boot.py")))
                 assertTrue(RuntimeIntegrity.verifyInstalled(runtimeParent, guest, archiveId))
