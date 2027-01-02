@@ -3,6 +3,8 @@ package app.hermes.android
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
+import android.content.res.Configuration
+import android.content.res.Resources
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -132,8 +134,14 @@ class MobileTempRegPauseAndStabilityBatch1043Test {
     private fun fakeContext(): Context =
         object : ContextWrapper(null) {
             private val prefsByName = HashMap<String, SharedPreferences>()
+            private val xmlContext = TestXmlResources.multiLocaleContext()
 
             override fun getApplicationContext(): Context = this
+
+            override fun getResources(): Resources = xmlContext.resources
+
+            override fun createConfigurationContext(overrideConfiguration: Configuration): Context =
+                xmlContext.createConfigurationContext(overrideConfiguration)
 
             override fun getSharedPreferences(
                 name: String?,

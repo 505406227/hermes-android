@@ -200,10 +200,12 @@ internal class Android14SystemLocaleBridge(
     }
 
     override fun getSystemLocales(): List<Locale> {
-        val list = localeManager?.systemLocales ?: LocaleList.getDefault()
+        val list: LocaleList? = localeManager?.systemLocales ?: LocaleList.getDefault()
         return buildList {
-            for (i in 0 until list.size()) {
-                list[i]?.let(::add)
+            if (list != null) {
+                for (i in 0 until list.size()) {
+                    list[i]?.let(::add)
+                }
             }
             if (isEmpty()) add(Locale.getDefault())
         }
@@ -397,8 +399,20 @@ internal fun Context.forHermesLocale(locale: HermesLocale): Context {
     return createConfigurationContext(config)
 }
 
-internal fun Context.currentHermesResources(): Resources =
-    forHermesLocale(AppLocaleManager(applicationContext).effectiveLocale.value).resources
+internal fun Context.readEffectiveHermesLocale(): HermesLocale {
+    val bridge = Android14SystemLocaleBridge(applicationContext)
+    val store = SharedPreferencesLocaleStore(applicationContext)
+    val osTags = bridge.getApplicationLocaleTags()
+    val selected =
+        when {
+            osTags == null -> resolveHermesLocale(store.readSelectedTag())
+            osTags.isEmpty() -> HermesLocale.SYSTEM
+            else -> resolveHermesLocale(osTags.first())
+        }
+    return resolveEffectiveLocale(selected, bridge.getSystemLocales())
+}
+
+internal fun Context.currentHermesResources(): Resources = forHermesLocale(readEffectiveHermesLocale()).resources
 
 /**
  * Provides [LocalHermesLocale], single-locale pinned [LocalLocalizedContext], pinned

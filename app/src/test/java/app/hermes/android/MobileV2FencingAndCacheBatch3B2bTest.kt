@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.content.res.Resources
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -144,7 +146,14 @@ class MobileV2FencingAndCacheBatch3B2bTest {
 
     private fun fakeContext(prefs: SharedPreferences = InMemoryPrefs()): Context =
         object : ContextWrapper(null) {
+            private val xmlContext = TestXmlResources.multiLocaleContext()
+
             override fun getApplicationContext(): Context = this
+
+            override fun getResources(): Resources = xmlContext.resources
+
+            override fun createConfigurationContext(overrideConfiguration: Configuration): Context =
+                xmlContext.createConfigurationContext(overrideConfiguration)
 
             override fun getSharedPreferences(
                 name: String?,

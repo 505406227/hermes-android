@@ -2403,7 +2403,7 @@ internal suspend fun executeUnifiedForegroundV2Request(
                     hasActiveSessionCap = hasActiveSessionCap || outcome.confirmedPlan?.expectedSessionCapGeneration != null,
                 )
             if (legacyHandlesOp) return ForegroundV2DispatchStep.FALLBACK_LEGACY
-            val activeLocale = AppLocaleManager(context.applicationContext).effectiveLocale.value
+            val activeLocale = context.readEffectiveHermesLocale()
             val localizedRes = context.forHermesLocale(activeLocale).resources
             val enriched =
                 dispatcher.enrichConfirmationReview(
