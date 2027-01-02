@@ -1732,7 +1732,55 @@ internal class RootGroupWorkgroupOwner(
     val hasPendingOverlay: () -> Boolean,
     internal val meetingController: WorkgroupMeetingController,
     internal val memberApprovalState: GroupMemberApprovalState,
-)
+) {
+    @Composable
+    fun OverlaysHost(
+        identity: AccountIdentityHandle,
+        workspace: WorkspaceSessionHandle,
+        collaboration: CollaborationStoresHandle,
+        turnCommands: RootTurnCommands,
+        activeTarget: ActiveChatSessionTarget,
+        sessionOpener: WorkspaceSessionOpener,
+        onNewChat: () -> Unit,
+        revealDestinationChat: () -> Unit,
+    ) {
+        RootGroupAndWorkgroupOverlaysHost(
+            owner = this,
+            identity = identity,
+            workspace = workspace,
+            collaboration = collaboration,
+            turnCommands = turnCommands,
+            session = activeTarget.session,
+            currentRoom = activeTarget.room,
+            sessionOpener = sessionOpener,
+            onNewChat = onNewChat,
+            revealDestinationChat = revealDestinationChat,
+        )
+    }
+}
+
+@Composable
+internal fun rememberRootGroupWorkgroupOwner(
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    collaboration: CollaborationStoresHandle,
+    homeNav: RootHomeNavigationOwner,
+): RootGroupWorkgroupOwner {
+    val groupState =
+        rememberGroupAndWorkgroupState(
+            profiles = workspace.profiles,
+            taskAccess = workspace.taskAccess,
+            authGeneration = identity.state.authGeneration,
+        )
+    return rememberRootGroupWorkgroupOwner(
+        groupState = groupState,
+        identity = identity,
+        workspace = workspace,
+        collaboration = collaboration,
+        sessionNavigation = homeNav.sessionNavigation,
+        revealDestinationChat = homeNav::revealDestinationChat,
+    )
+}
 
 @Composable
 internal fun rememberRootGroupWorkgroupOwner(

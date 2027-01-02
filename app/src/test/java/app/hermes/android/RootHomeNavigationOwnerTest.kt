@@ -6,6 +6,8 @@ import android.content.SharedPreferences
 import android.content.res.Resources
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
+import androidx.compose.runtime.MutableState
+import androidx.compose.ui.text.TextRange
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -92,6 +94,8 @@ class RootHomeNavigationOwnerTest {
         val botPreferences: BotProfilePreferences,
         val sprint: SprintWorkspaceController,
         val drawer: DrawerState,
+        val inboxState: RootResultAndInboxState,
+        val fallbackLeaveForkCalls: () -> Int,
     )
 
     private fun withOwner(
@@ -308,6 +312,7 @@ class RootHomeNavigationOwnerTest {
                         revealWorkspaceDestinationChat(navigation, searchState, drawer, scope)
                     },
                 )
+            var fallbackLeaveForkCalls = 0
             val owner =
                 RootHomeNavigationOwner(
                     state = state,
@@ -324,12 +329,14 @@ class RootHomeNavigationOwnerTest {
                     drawer = drawer,
                     inboxState = inboxState,
                     scope = scope,
-                    leaveFork = {},
+                    leaveFork = { fallbackLeaveForkCalls++ },
                     switchTo = sessionNavigation::switchTo,
                     revealDestinationChat = {
                         revealWorkspaceDestinationChat(navigation, searchState, drawer, scope)
                     },
                     notifyKanbanIssue = {},
+                    sprint = sprint,
+                    profiles = profiles,
                 )
             val harness =
                 OwnerHarness(
@@ -341,6 +348,8 @@ class RootHomeNavigationOwnerTest {
                     botPreferences = botPreferences,
                     sprint = sprint,
                     drawer = drawer,
+                    inboxState = inboxState,
+                    fallbackLeaveForkCalls = { fallbackLeaveForkCalls },
                 )
             try {
                 profiles.refreshDirectory()
@@ -980,5 +989,264 @@ class RootHomeNavigationOwnerTest {
             owner.toggleSidebar { openCalls++ }
             assertEquals(0, openCalls)
             assertFalse(drawer.isOpen)
+        }
+
+    private fun setImeComposition(
+        session: SessionState,
+        text: String,
+        start: Int,
+        end: Int,
+    ) {
+        val editor = session.composerEditor
+        val editMethod =
+            editor.javaClass.methods.first {
+                it.name.startsWith("editWithNoSideEffects") && it.parameterCount == 1
+            }
+        editMethod.invoke(
+            editor,
+            object : Function1<androidx.compose.foundation.text.input.TextFieldBuffer, Unit> {
+                override fun invoke(buffer: androidx.compose.foundation.text.input.TextFieldBuffer) {
+                    buffer.replace(0, buffer.length, text)
+                    val setComp =
+                        buffer.javaClass.methods.first {
+                            it.name.startsWith("setComposition") && it.parameterCount == 3
+                        }
+                    setComp.invoke(buffer, start, end, null)
+                }
+            },
+        )
+        assertEquals(TextRange(start, end), editor.composition)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun setPendingModelConfirmFor(
+        sprint: SprintWorkspaceController,
+        session: SessionState,
+        physicalSessionId: String,
+        profile: String = "alpha",
+    ) {
+        val confirm =
+            SessionMutationOutcome.ConfirmationRequired(
+                targetModel = "test-model",
+                targetProvider = "test-provider",
+                summary = "Confirm switch",
+                warnings = emptyList(),
+                confirmationHandle = "local",
+            )
+        val scopeClass =
+            sprint.javaClass.declaredClasses.first {
+                it.simpleName == "PendingModelConfirmScope"
+            }
+        val scopeConstructor =
+            scopeClass.getDeclaredConstructor(
+                String::class.java,
+                String::class.java,
+                String::class.java,
+                String::class.java,
+                Long::class.javaPrimitiveType,
+                Long::class.javaPrimitiveType,
+                Long::class.javaPrimitiveType,
+            )
+        scopeConstructor.isAccessible = true
+        val confirmScope =
+            scopeConstructor.newInstance(
+                sprint.accountKey,
+                profile,
+                session.key,
+                physicalSessionId,
+                1L,
+                1L,
+                0L,
+            )
+        val confirmField = sprint.javaClass.getDeclaredField("pendingModelConfirm\$delegate")
+        confirmField.isAccessible = true
+        (confirmField.get(sprint) as MutableState<SessionMutationOutcome.ConfirmationRequired?>).value = confirm
+        val scopeField = sprint.javaClass.getDeclaredField("pendingModelConfirmScope\$delegate")
+        scopeField.isAccessible = true
+        (scopeField.get(sprint) as MutableState<Any?>).value = confirmScope
+    }
+
+    @Test
+    fun isRootPendingReviewActiveReportsTrueForEveryBlockerAndFalseWhenClear() {
+        fun active(
+            taskPreviewOpen: Boolean = false,
+            groupPendingOverlay: Boolean = false,
+            hasPendingParityAction: Boolean = false,
+            hasAssistDraft: Boolean = false,
+            accountLibraryPendingDraft: Boolean = false,
+            sharedReceiverVisible: Boolean = false,
+            hasPendingModelConfirm: Boolean = false,
+            hasPendingStandardMode: Boolean = false,
+            accountSwitching: Boolean = false,
+            updatePanelOpen: Boolean = false,
+            hasResultOverlayOrTap: Boolean = false,
+            transcriptToolsOpen: Boolean = false,
+        ): Boolean =
+            isRootPendingReviewActive(
+                taskPreviewOpen = taskPreviewOpen,
+                groupPendingOverlay = groupPendingOverlay,
+                hasPendingParityAction = hasPendingParityAction,
+                hasAssistDraft = hasAssistDraft,
+                accountLibraryPendingDraft = accountLibraryPendingDraft,
+                sharedReceiverVisible = sharedReceiverVisible,
+                hasPendingModelConfirm = hasPendingModelConfirm,
+                hasPendingStandardMode = hasPendingStandardMode,
+                accountSwitching = accountSwitching,
+                updatePanelOpen = updatePanelOpen,
+                hasResultOverlayOrTap = hasResultOverlayOrTap,
+                transcriptToolsOpen = transcriptToolsOpen,
+            )
+
+        assertFalse(active())
+        assertTrue(active(taskPreviewOpen = true))
+        assertTrue(active(groupPendingOverlay = true))
+        assertTrue(active(hasPendingParityAction = true))
+        assertTrue(active(hasAssistDraft = true))
+        assertTrue(active(accountLibraryPendingDraft = true))
+        assertTrue(active(sharedReceiverVisible = true))
+        assertTrue(active(hasPendingModelConfirm = true))
+        assertTrue(active(hasPendingStandardMode = true))
+        assertTrue(active(accountSwitching = true))
+        assertTrue(active(updatePanelOpen = true))
+        assertTrue(active(hasResultOverlayOrTap = true))
+        assertTrue(active(transcriptToolsOpen = true))
+    }
+
+    @Test
+    fun allowsShellShortcutsEnforcesAuthPageParityAndLiveImeCompositionAcrossAB() =
+        withOwner(initialPage = HomePage.Chat) {
+            val sessionA = state.trackSession("sid-ime-a", "alpha", fromNativeCreate = true)
+            val sessionB = state.trackSession("sid-ime-b", "alpha", fromNativeCreate = true)
+            val allow: () -> Boolean = { owner.allowsShellShortcuts(hasPendingReview = false) }
+
+            // Direction A (idle) -> B (composing).
+            state.currentKey = sessionA.key
+            setImeComposition(sessionB, "nihao", 0, 3)
+            assertTrue(allow())
+            state.currentKey = sessionB.key
+            assertFalse(allow())
+
+            // On Messages page, composing inside the hidden Chat editor does not block shell shortcuts.
+            navigation.page = HomePage.Messages
+            assertTrue(allow())
+            navigation.page = HomePage.Chat
+            assertFalse(allow())
+
+            // Direction A (composing) -> B (idle).
+            setImeComposition(sessionA, "abc", 0, 2)
+            sessionB.composerEditor.edit { replace(0, length, "done") }
+            state.currentKey = sessionA.key
+            assertFalse(allow())
+            state.currentKey = sessionB.key
+            assertTrue(allow())
+
+            // Fail-closed auth gates and parity blockers.
+            assertFalse(owner.allowsShellShortcuts(hasPendingReview = true))
+            parity.commandPaletteController.open()
+            assertFalse(allow())
+            parity.commandPaletteController.close()
+            assertTrue(allow())
+
+            state.logged = false
+            assertFalse(allow())
+            state.logged = true
+            assertTrue(allow())
+
+            state.authGeneration = navigation.generation + 1
+            assertFalse(allow())
+            state.authGeneration = navigation.generation
+            assertTrue(allow())
+        }
+
+    @Test
+    fun hasPendingModelConfirmForCurrentSessionTracksLiveSessionAcrossAB() =
+        withOwner(initialPage = HomePage.Chat) {
+            val sessionA = state.trackSession("sid-model-a", "alpha", fromNativeCreate = true)
+            val sessionB = state.trackSession("sid-model-b", "alpha", fromNativeCreate = true)
+            state.currentKey = sessionA.key
+            assertFalse(owner.hasPendingModelConfirmForCurrentSession())
+
+            setPendingModelConfirmFor(sprint, sessionB, physicalSessionId = "sid-model-b")
+            assertFalse(owner.hasPendingModelConfirmForCurrentSession())
+
+            state.currentKey = sessionB.key
+            assertTrue(owner.hasPendingModelConfirmForCurrentSession())
+
+            state.currentKey = sessionA.key
+            assertFalse(owner.hasPendingModelConfirmForCurrentSession())
+
+            sprint.clearPendingModelConfirm()
+            state.currentKey = sessionB.key
+            assertFalse(owner.hasPendingModelConfirmForCurrentSession())
+        }
+
+    @Test
+    fun shellCoveredAndArchiveUndoBarPolicyTrackModeWorkspaceOverlayAndDrawer() =
+        withOwner(initialPage = HomePage.Chat, initialDrawerValue = DrawerValue.Closed) {
+            assertFalse(owner.isShellCovered(overlayOpen = false))
+            assertTrue(owner.isShellCovered(overlayOpen = true))
+            assertFalse(owner.isShellCovered(taskPreviewOpen = false, transcriptToolsOpen = false))
+            assertTrue(owner.isShellCovered(taskPreviewOpen = true, transcriptToolsOpen = false))
+            assertTrue(owner.isShellCovered(taskPreviewOpen = false, transcriptToolsOpen = true))
+            assertTrue(owner.isShellCovered(taskPreviewOpen = true, transcriptToolsOpen = true))
+
+            assertTrue(owner.showsArchiveUndoBar)
+            assertFalse(owner.archiveUndoBarInListLayout)
+
+            navigation.page = HomePage.Messages
+            assertTrue(owner.archiveUndoBarInListLayout)
+
+            navigation.page = HomePage.Chat
+            drawer.snapTo(DrawerValue.Open)
+            assertTrue(owner.archiveUndoBarInListLayout)
+            drawer.snapTo(DrawerValue.Closed)
+            assertFalse(owner.archiveUndoBarInListLayout)
+
+            botPreferences.setUsageMode(UsageMode.Minimal)
+            assertFalse(owner.showsArchiveUndoBar)
+            botPreferences.setUsageMode(UsageMode.Standard)
+            assertTrue(owner.showsArchiveUndoBar)
+
+            navigation.workspace = HermesWorkspace.Directory(HomeTab.Activity)
+            assertFalse(owner.showsArchiveUndoBar)
+            navigation.workspace = null
+            assertTrue(owner.showsArchiveUndoBar)
+
+            assertTrue(inboxState.openResultsHistory())
+            assertFalse(owner.showsArchiveUndoBar)
+            inboxState.closeResultsHistory()
+            assertTrue(owner.showsArchiveUndoBar)
+        }
+
+    @Test
+    fun bindLeaveForkAndUnbindLeaveForkUseCasSemantics() =
+        withOwner {
+            var callsFirst = 0
+            var callsSecond = 0
+            val first: () -> Unit = { callsFirst++ }
+            val second: () -> Unit = { callsSecond++ }
+
+            owner.leaveFork()
+            assertEquals(1, fallbackLeaveForkCalls())
+
+            owner.bindLeaveFork(first)
+            owner.leaveFork()
+            assertEquals(1, callsFirst)
+            assertEquals(1, fallbackLeaveForkCalls())
+
+            owner.bindLeaveFork(second)
+            owner.leaveFork()
+            assertEquals(1, callsFirst)
+            assertEquals(1, callsSecond)
+
+            // Disposing a stale binding must not clobber the newer handler.
+            owner.unbindLeaveFork(first)
+            owner.leaveFork()
+            assertEquals(2, callsSecond)
+            assertEquals(1, fallbackLeaveForkCalls())
+
+            owner.unbindLeaveFork(second)
+            owner.leaveFork()
+            assertEquals(2, fallbackLeaveForkCalls())
         }
 }

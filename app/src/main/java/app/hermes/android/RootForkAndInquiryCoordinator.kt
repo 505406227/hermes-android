@@ -350,6 +350,36 @@ internal fun rememberRootForkHost(
     directory: DirectoryReadHandle,
     groups: HostedGroups,
     session: SessionState,
+    turnRuntime: RootTurnRuntime,
+    homeNav: RootHomeNavigationOwner,
+): RootForkHost {
+    val host =
+        rememberRootForkHost(
+            identity = identity,
+            workspace = workspace,
+            directory = directory,
+            groups = groups,
+            session = session,
+            navigation = homeNav.navigation,
+            turnRuntime = turnRuntime,
+            sessionOpener = homeNav.sessionNavigation,
+            revealDestinationChat = homeNav::revealDestinationChat,
+        )
+    DisposableEffect(homeNav, host.forkAction) {
+        val leave: () -> Unit = host.forkAction::leave
+        homeNav.bindLeaveFork(leave)
+        onDispose { homeNav.unbindLeaveFork(leave) }
+    }
+    return host
+}
+
+@Composable
+internal fun rememberRootForkHost(
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    directory: DirectoryReadHandle,
+    groups: HostedGroups,
+    session: SessionState,
     navigation: MobileNavigation,
     turnRuntime: RootTurnRuntime,
     sessionOpener: WorkspaceSessionOpener,

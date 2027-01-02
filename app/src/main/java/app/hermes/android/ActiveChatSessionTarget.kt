@@ -1,6 +1,5 @@
 package app.hermes.android
 
-import android.content.res.Resources
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -339,6 +338,7 @@ internal class RootActiveChatPrep(
     val mixedForkHistory: Boolean,
     val fallbackBotProfile: String?,
     val revealQuestion: (TimelineLocation?) -> Unit,
+    val retryHistory: (SessionState) -> Unit,
 )
 
 @Composable
@@ -347,10 +347,9 @@ internal fun rememberRootActiveChatPrep(
     readingRestore: ChatReadingRestorePort,
     inputTask: ChatInputTaskPort,
     coldStartRestore: ColdStartRestoreCoordinator,
-    lifecycle: Lifecycle,
+    activity: MainActivity,
     chatConnections: Map<String, Long>,
     onRequestLocation: (TimelineLocation) -> Unit,
-    resources: () -> Resources,
 ): RootActiveChatPrep {
     val state = readingRestore.state
     val session = state.current
@@ -375,7 +374,7 @@ internal fun rememberRootActiveChatPrep(
     val chatConnection = activeChatProfile?.let(chatConnections::get)
     val controlSync =
         rememberRootChatControlSync(
-            lifecycle = lifecycle,
+            lifecycle = activity.lifecycle,
             port = sessionControl,
             directoryOwner = readingRestore.directoryOwner,
             session = session,
@@ -384,7 +383,7 @@ internal fun rememberRootActiveChatPrep(
             showSessionHistory = showSessionHistory,
             showVerifiedHistory = showVerifiedHistory,
             chatConnection = chatConnection,
-            resources = resources,
+            resources = activity::currentHermesResources,
         )
     val readingSession =
         rememberRootReadingSession(
@@ -393,7 +392,7 @@ internal fun rememberRootActiveChatPrep(
             currentRoom = currentRoom,
             currentRoomSlot = currentRoomSlot,
             visibility = historyVisibility,
-            resources = resources,
+            resources = activity::currentHermesResources,
         )
     val authority =
         resolveChatSessionAuthority(
@@ -441,6 +440,10 @@ internal fun rememberRootActiveChatPrep(
                 readingSession.timelineReading.revealQuestion(location) { currentOnRequestLocation(it) }
             }
         }
+    val retryHistory: (SessionState) -> Unit =
+        remember(coldStartRestore) {
+            coldStartRestore::retryHistory
+        }
     return remember(
         target,
         authority,
@@ -450,6 +453,7 @@ internal fun rememberRootActiveChatPrep(
         historyVisibility.mixedForkHistory,
         fallbackBotProfile,
         revealQuestion,
+        retryHistory,
     ) {
         RootActiveChatPrep(
             target = target,
@@ -460,6 +464,7 @@ internal fun rememberRootActiveChatPrep(
             mixedForkHistory = historyVisibility.mixedForkHistory,
             fallbackBotProfile = fallbackBotProfile,
             revealQuestion = revealQuestion,
+            retryHistory = retryHistory,
         )
     }
 }

@@ -1,30 +1,188 @@
 package app.hermes.android
 
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 
+internal fun buildGuardedRetryHistoryAction(
+    target: ActiveChatSessionTarget,
+    taskAccess: TaskAccess,
+    onRetryHistory: (SessionState) -> Unit,
+): (SessionState) -> Unit {
+    val location = taskAccess.locate(target.session)
+    val capturedStoredSessionId = target.session.storedSessionId
+    return { candidate ->
+        if (candidate === target.session) {
+            val sameTask =
+                target.session.storedSessionId == capturedStoredSessionId &&
+                    target.ownsTask(taskAccess, location, requireActionable = false)
+            val revokedScrub =
+                location != null &&
+                    target.isAuthCurrent() &&
+                    target.session.botProfile == location.owner.profile &&
+                    target.session.sessionId == location.sessionId &&
+                    target.session.storedSessionId == capturedStoredSessionId &&
+                    target.session.historySessionId == location.historySessionId &&
+                    !target.canDisplayProfileNow(target.session.botProfile)
+            if (sameTask || revokedScrub) {
+                onRetryHistory(target.session)
+            }
+        }
+    }
+}
+
+@Stable
+internal class ChatInputSession(
+    val chatPrep: RootActiveChatPrep,
+    val choices: RootChatChoicesHandle,
+    val draftTargets: ChatDraftTargets,
+    val bubbleAction: (() -> Unit)?,
+    val structuredActions: List<ConversationAction>,
+    internal val port: ChatInputTaskPort,
+    internal val sessionControlPort: ChatSessionControlPort,
+    internal val turnCommands: RootTurnCommands,
+    internal val homeNav: RootHomeNavigationOwner,
+    internal val feedController: RootMessageFeedController,
+    internal val resultCoordinator: RootResultAndInboxCoordinator,
+    internal val forkHost: RootForkHost,
+    internal val groupOwner: RootGroupWorkgroupOwner,
+    internal val hasPendingReview: () -> Boolean,
+    internal val onSwitchServer: () -> Unit,
+) {
+    @Composable
+    fun ColumnScope.ConversationBody(
+        splitChrome: ChatSplitChromeState,
+        openTitleRenameOrNotice: (ComposerCommand, () -> Boolean) -> Unit,
+        readingState: ChatReadingSurfaceState,
+        modifier: Modifier = Modifier.weight(1f),
+    ) {
+        ChatConversationBodyHost(
+            chatPrep = chatPrep,
+            chatInput = this@ChatInputSession,
+            splitChrome = splitChrome,
+            openTitleRenameOrNotice = openTitleRenameOrNotice,
+            readingState = readingState,
+            modifier = modifier,
+        )
+    }
+}
+
 @Composable
-internal fun ChatConversationBodyHost(
+internal fun rememberChatInputSession(
     chatPrep: RootActiveChatPrep,
-    choices: RootChatChoicesHandle,
-    draftTargets: ChatDraftTargets,
-    splitChrome: ChatSplitChromeState,
-    openTitleRenameOrNotice: (ComposerCommand, () -> Boolean) -> Unit,
     port: ChatInputTaskPort,
     sessionControlPort: ChatSessionControlPort,
+    activity: MainActivity,
     turnCommands: RootTurnCommands,
     homeNav: RootHomeNavigationOwner,
-    readingState: ChatReadingSurfaceState,
-    accountLibrary: AccountLibrary,
     feedController: RootMessageFeedController,
-    resultCoordinator: RootResultAndInboxCoordinator,
+    resultHost: RootResultAndInboxHost,
     forkHost: RootForkHost,
     groupOwner: RootGroupWorkgroupOwner,
     hasPendingReview: () -> Boolean,
     onSwitchServer: () -> Unit,
-    modifier: Modifier = Modifier,
+): ChatInputSession {
+    val activeTarget = chatPrep.target
+    val choices =
+        rememberRootChatSessionChoicesHost(
+            chatPrep = chatPrep,
+            port = sessionControlPort,
+            homeNav = homeNav,
+        )
+    val draftTargets =
+        rememberChatDraftTargets(
+            target = activeTarget,
+            port = port,
+            homeNav = homeNav,
+            lifecycle = activity.lifecycle,
+            turnCommands = turnCommands,
+        )
+    val bubbleAction =
+        rememberChatBubbleAction(
+            target = activeTarget,
+            port = port,
+            activity = activity,
+            turnCommands = turnCommands,
+            homeNav = homeNav,
+            reads = resultHost.access.reads,
+            localSnapshot = feedController.localSnapshot,
+        )
+    val structuredActions =
+        buildRootStructuredActions(
+            target = activeTarget,
+            state = port.state,
+            groups = port.groups,
+            roomProfile = chatPrep.fallbackBotProfile,
+            forkContext = forkHost.forkContext,
+            destination = draftTargets.destination,
+            referenceControls = draftTargets.referenceControls,
+            transcriptTools = chatPrep.readingSession.transcriptTools,
+            forkCoordinator = forkHost.coordinator,
+            groupWorkgroup = groupOwner.groupState,
+            taskAccess = port.taskAccess,
+            showMeeting = groupOwner.showMeeting,
+        )
+    return remember(
+        chatPrep,
+        choices,
+        draftTargets,
+        bubbleAction,
+        structuredActions,
+        port,
+        sessionControlPort,
+        turnCommands,
+        homeNav,
+        feedController,
+        resultHost.coordinator,
+        forkHost,
+        groupOwner,
+        hasPendingReview,
+        onSwitchServer,
+    ) {
+        ChatInputSession(
+            chatPrep = chatPrep,
+            choices = choices,
+            draftTargets = draftTargets,
+            bubbleAction = bubbleAction,
+            structuredActions = structuredActions,
+            port = port,
+            sessionControlPort = sessionControlPort,
+            turnCommands = turnCommands,
+            homeNav = homeNav,
+            feedController = feedController,
+            resultCoordinator = resultHost.coordinator,
+            forkHost = forkHost,
+            groupOwner = groupOwner,
+            hasPendingReview = hasPendingReview,
+            onSwitchServer = onSwitchServer,
+        )
+    }
+}
+
+@Composable
+internal fun ColumnScope.ChatConversationBodyHost(
+    chatPrep: RootActiveChatPrep,
+    chatInput: ChatInputSession,
+    splitChrome: ChatSplitChromeState,
+    openTitleRenameOrNotice: (ComposerCommand, () -> Boolean) -> Unit,
+    readingState: ChatReadingSurfaceState,
+    modifier: Modifier = Modifier.weight(1f),
 ) {
+    val choices = chatInput.choices
+    val draftTargets = chatInput.draftTargets
+    val port = chatInput.port
+    val sessionControlPort = chatInput.sessionControlPort
+    val turnCommands = chatInput.turnCommands
+    val homeNav = chatInput.homeNav
+    val accountLibrary = homeNav.accountLibrary
+    val feedController = chatInput.feedController
+    val resultCoordinator = chatInput.resultCoordinator
+    val forkHost = chatInput.forkHost
+    val groupOwner = chatInput.groupOwner
+    val hasPendingReview = chatInput.hasPendingReview
+    val onSwitchServer = chatInput.onSwitchServer
     val target = chatPrep.target
     val authority = chatPrep.authority
     val readingSession = chatPrep.readingSession
@@ -33,8 +191,22 @@ internal fun ChatConversationBodyHost(
     val approvalJobSelections =
         LocalApprovalJobSelectionStore.current
             ?: remember(port.accountKey, port.state.authGeneration) { ApprovalJobSelectionStore() }
-    val onRetryHistory: (SessionState) -> Unit = readingState.retryHistory
     val session = target.session
+    val onRetryHistory: (SessionState) -> Unit =
+        remember(
+            target,
+            port.taskAccess,
+            chatPrep.retryHistory,
+            session.sessionId,
+            session.storedSessionId,
+            session.historySessionId,
+        ) {
+            buildGuardedRetryHistoryAction(
+                target = target,
+                taskAccess = port.taskAccess,
+                onRetryHistory = chatPrep.retryHistory,
+            )
+        }
     val parity = homeNav.parity
     ObserveWave2SessionArtifacts(target, port, parity)
     val mentionCandidates =
@@ -100,7 +272,7 @@ internal fun ChatConversationBodyHost(
                         focus = focus,
                         port = port,
                         turnCommands = turnCommands,
-                        onRetryHistory = { readingState.retryHistory(session) },
+                        onRetryHistory = { onRetryHistory(session) },
                         parity = parity,
                         navigation = homeNav.navigation,
                         sessionNavigation = homeNav.sessionNavigation,
@@ -117,7 +289,7 @@ internal fun ChatConversationBodyHost(
                 target = target,
                 port = port,
                 features = port.wave2.hermesFeatures(port.api),
-                onInspectDetachedProgress = { readingState.retryHistory(session) },
+                onInspectDetachedProgress = { onRetryHistory(session) },
                 onFollowGoalTurn = {
                     port.historyLoader.requestSessionHistory(session, force = true)
                     turnCommands.observeDirectorySession(session)

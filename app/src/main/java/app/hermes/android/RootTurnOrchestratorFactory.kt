@@ -12,6 +12,7 @@ import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicReference
 
 /** Identity tuple controlling when [TurnOrchestrator] is recreated. */
 internal data class TurnOwnerKey(
@@ -914,13 +915,57 @@ internal class RootTurnRuntime(
     val orchestrator: TurnOrchestrator,
     val commands: RootTurnCommands,
     val coldStartRestore: ColdStartRestoreCoordinator,
-)
+    private val mobileActionsRef: AtomicReference<MobileActionChat?> = AtomicReference(null),
+) {
+    @Composable
+    fun BindMobileActions(mobileActions: MobileActionChat?) {
+        DisposableEffect(mobileActionsRef, mobileActions) {
+            mobileActionsRef.set(mobileActions)
+            onDispose { mobileActionsRef.compareAndSet(mobileActions, null) }
+        }
+    }
+}
 
 /**
  * Remembers the account-scoped [RootTurnRuntime], reading live [DirectoryPolling] directly from
  * [DirectoryReadHandle.directoryOwner] without a duplicate `AtomicReference`, and reading dynamic
- * callbacks (`mobileActionsProvider`, `hasPendingGroupEvent`, `parity`, `onClearSearchMatches`) via
- * [rememberUpdatedState].
+ * callbacks (`mobileActions`, `hasPendingGroupEvent`, `parity`, `onClearSearchMatches`) via
+ * [rememberUpdatedState] or CAS-bound [RootTurnRuntime.BindMobileActions].
+ */
+@Composable
+internal fun rememberRootTurnRuntime(
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    directory: DirectoryReadHandle,
+    collaboration: CollaborationStoresHandle,
+    activity: MainActivity,
+    navigation: MobileNavigation,
+    parity: ParityRootState,
+    displaySettings: TranscriptDisplaySettings,
+    inboxState: RootResultAndInboxState,
+    searchState: RootSearchNavigationState,
+): RootTurnRuntime {
+    val latestInboxState = rememberUpdatedState(inboxState)
+    val latestSearchState = rememberUpdatedState(searchState)
+    return rememberRootTurnRuntimeImpl(
+        identity = identity,
+        workspace = workspace,
+        directory = directory,
+        collaboration = collaboration,
+        activity = activity,
+        navigation = navigation,
+        parity = parity,
+        displaySettings = displaySettings,
+        mobileActionsProvider = null,
+        hasPendingGroupEvent = { latestInboxState.value.requestedGroupEvent != null },
+        onClearSearchMatches = { keys, localKeys ->
+            latestSearchState.value.clearSearchMatchesForKeys(keys, localKeys)
+        },
+    )
+}
+
+/**
+ * Remembers the account-scoped [RootTurnRuntime] with explicit dynamic callback providers.
  */
 @Composable
 internal fun rememberRootTurnRuntime(
@@ -933,6 +978,34 @@ internal fun rememberRootTurnRuntime(
     parity: ParityRootState,
     displaySettings: TranscriptDisplaySettings,
     mobileActionsProvider: () -> MobileActionChat?,
+    hasPendingGroupEvent: () -> Boolean,
+    onClearSearchMatches: (Set<String>, Set<String>) -> Unit,
+): RootTurnRuntime =
+    rememberRootTurnRuntimeImpl(
+        identity = identity,
+        workspace = workspace,
+        directory = directory,
+        collaboration = collaboration,
+        activity = activity,
+        navigation = navigation,
+        parity = parity,
+        displaySettings = displaySettings,
+        mobileActionsProvider = mobileActionsProvider,
+        hasPendingGroupEvent = hasPendingGroupEvent,
+        onClearSearchMatches = onClearSearchMatches,
+    )
+
+@Composable
+private fun rememberRootTurnRuntimeImpl(
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    directory: DirectoryReadHandle,
+    collaboration: CollaborationStoresHandle,
+    activity: MainActivity,
+    navigation: MobileNavigation,
+    parity: ParityRootState,
+    displaySettings: TranscriptDisplaySettings,
+    mobileActionsProvider: (() -> MobileActionChat?)?,
     hasPendingGroupEvent: () -> Boolean,
     onClearSearchMatches: (Set<String>, Set<String>) -> Unit,
 ): RootTurnRuntime {
@@ -954,6 +1027,10 @@ internal fun rememberRootTurnRuntime(
             gatewayAuthGeneration = identity.api.nativeGateway.authenticationGeneration,
             dashboardAccount = identity.dashboardAccount,
         )
+    val mobileActionsRef =
+        remember(turnOwnerKey, activity, identity.prefs, identity.scope) {
+            AtomicReference<MobileActionChat?>(null)
+        }
 
     fun currentTurnLivePolicy(): TurnLivePolicySnapshot =
         buildRootTurnLivePolicy(
@@ -1002,7 +1079,10 @@ internal fun rememberRootTurnRuntime(
                         workspace = workspace,
                         directory = directory,
                         collaboration = collaboration,
-                        mobileActionsProvider = { latestMobileActionsProvider.value() },
+                        mobileActionsProvider = {
+                            val provider = latestMobileActionsProvider.value
+                            if (provider != null) provider() else mobileActionsRef.get()
+                        },
                         preparePhonePromptSnapshot = { settings, first, onOrdinary ->
                             preparePhonePrompt(activity, settings, first = first, onOrdinary = onOrdinary)
                         },
@@ -1065,11 +1145,12 @@ internal fun rememberRootTurnRuntime(
             groups = collaboration.groups,
             turnCommands = turnCommands,
         )
-    return remember(turnOrchestrator, turnCommands, coldStartRestore) {
+    return remember(turnOrchestrator, turnCommands, coldStartRestore, mobileActionsRef) {
         RootTurnRuntime(
             orchestrator = turnOrchestrator,
             commands = turnCommands,
             coldStartRestore = coldStartRestore,
+            mobileActionsRef = mobileActionsRef,
         )
     }
 }

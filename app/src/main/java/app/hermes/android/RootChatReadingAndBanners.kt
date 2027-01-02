@@ -61,7 +61,6 @@ internal class ChatReadingSurfaceState(
     val sessionKeys: Set<String>,
     val sessionAccess: ChatSessionAccess,
     val historyPaging: ChatHistoryPaging,
-    val retryHistory: (SessionState) -> Unit,
 )
 
 @Composable
@@ -207,15 +206,14 @@ internal fun ColumnScope.ChatReadingAndBannersHost(
     activity: MainActivity,
     homeNav: RootHomeNavigationOwner,
     referenceControls: ConversationReferences,
-    mobileActions: MobileActionChat?,
     handoffHost: RootForegroundHandoffHost,
     feedController: RootMessageFeedController,
     resultHost: RootResultAndInboxHost,
     displayChoice: TranscriptDisplayChoice?,
     hasPendingReview: () -> Boolean,
-    onRetryHistory: (SessionState) -> Unit,
     content: @Composable ColumnScope.(ChatReadingSurfaceState) -> Unit,
 ) {
+    val mobileActions = handoffHost.mobileActions
     val target = chatPrep.target
     val readingSession = chatPrep.readingSession
     val resultAccess = resultHost.access
@@ -485,7 +483,7 @@ internal fun ColumnScope.ChatReadingAndBannersHost(
                 sessionKeys = sessionKeys,
                 resultEntries = resultAccess.resultEntries,
                 displayChoice = displayChoice,
-                onRetryHistory = onRetryHistory,
+                onRetryHistory = chatPrep.retryHistory,
                 onConversationDisplayed = onConversationDisplayed,
             )
         val surfaceState =
@@ -496,7 +494,6 @@ internal fun ColumnScope.ChatReadingAndBannersHost(
                 sessionKeys = sessionKeys,
                 sessionAccess = sessionAccess,
                 historyPaging = historyPaging,
-                retryHistory = onRetryHistory,
             )
         with(this@ChatReadingAndBannersHost) { content(surfaceState) }
     }

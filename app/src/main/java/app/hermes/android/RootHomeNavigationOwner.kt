@@ -4,19 +4,25 @@ import android.content.res.Resources
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.SaveableStateHolder
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.platform.LocalResources
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicReference
 
 internal fun isChatKeyboardOwned(
     logged: Boolean,
@@ -191,6 +197,34 @@ internal fun continuePendingStandardMode(
         ?.continueOnce(navigation, state.current, switchToStandardKeepingDestination)
 }
 
+internal fun isRootPendingReviewActive(
+    taskPreviewOpen: Boolean,
+    groupPendingOverlay: Boolean,
+    hasPendingParityAction: Boolean,
+    hasAssistDraft: Boolean,
+    accountLibraryPendingDraft: Boolean,
+    sharedReceiverVisible: Boolean,
+    hasPendingModelConfirm: Boolean,
+    hasPendingStandardMode: Boolean,
+    accountSwitching: Boolean,
+    updatePanelOpen: Boolean,
+    hasResultOverlayOrTap: Boolean,
+    transcriptToolsOpen: Boolean,
+): Boolean =
+    taskPreviewOpen || groupPendingOverlay || hasPendingParityAction || hasAssistDraft ||
+        accountLibraryPendingDraft || sharedReceiverVisible || hasPendingModelConfirm ||
+        hasPendingStandardMode || accountSwitching || updatePanelOpen ||
+        hasResultOverlayOrTap || transcriptToolsOpen
+
+@Stable
+internal class RootShellReviewGate(
+    val hasPendingReview: () -> Boolean,
+    val taskPreviewOpen: Boolean,
+    val transcriptToolsOpen: Boolean,
+    val isShellCovered: Boolean,
+    val allowsShellShortcuts: () -> Boolean,
+)
+
 @Stable
 internal class RootHomeNavigationOwner(
     internal val state: ChatState,
@@ -198,16 +232,16 @@ internal class RootHomeNavigationOwner(
     internal val scheduleNavigation: ScheduleNavigation,
     internal val searchState: RootSearchNavigationState,
     internal val parity: ParityRootState,
-    private val taskAccess: TaskAccess,
-    private val accountLibrary: AccountLibrary,
+    internal val taskAccess: TaskAccess,
+    internal val accountLibrary: AccountLibrary,
     private val botPreferences: BotProfilePreferences,
     private val wave2: Wave2WorkspaceController,
     internal val sessionNavigation: SessionNavigationCoordinator,
     private val access: RootSessionAccessPolicy,
     internal val drawer: DrawerState,
     internal val inboxState: RootResultAndInboxState,
-    private val scope: CoroutineScope,
-    private val leaveFork: () -> Unit,
+    internal val scope: CoroutineScope,
+    leaveFork: () -> Unit,
     private val switchTo: (String) -> Unit,
     private val revealDestinationChat: () -> Unit,
     private val notifyKanbanIssue: (Int) -> Unit,
@@ -218,14 +252,49 @@ internal class RootHomeNavigationOwner(
             reduced = mutableStateOf(true),
             external = mutableStateOf(null),
         ),
+    val sprint: SprintWorkspaceController? = null,
+    val profiles: BotProfileStore? = null,
+    private val hasPendingParityAction: () -> Boolean = { false },
+    private val hasAssistDraft: () -> Boolean = { false },
+    private val homeStateOrNull: SaveableStateHolder? = null,
+    private val searchHostOrNull: RootSearchNavigationHost? = null,
+    private val searchHostProvider: () -> RootSearchNavigationHost? = { searchHostOrNull },
 ) {
+    private val defaultLeaveFork: () -> Unit = leaveFork
+    private val boundLeaveFork = AtomicReference<(() -> Unit)?>(null)
+
     private val minimal: Boolean
         get() = botPreferences.activeMode == UsageMode.Minimal
 
     private var cachedLibraryMinimal: Boolean? = null
     private var cachedLibraryActions: LibraryActions? = null
 
-    fun leaveFork() = leaveFork.invoke()
+    val homeState: SaveableStateHolder
+        get() = requireNotNull(homeStateOrNull) { "RootHomeNavigationOwner.homeState not bound" }
+
+    val searchHost: RootSearchNavigationHost
+        get() = requireNotNull(searchHostProvider()) { "RootHomeNavigationOwner.searchHost not bound" }
+
+    val showsArchiveUndoBar: Boolean
+        get() = !minimal && navigation.workspace == null && !inboxState.hasResultOverlay
+
+    val archiveUndoBarInListLayout: Boolean
+        get() = navigation.page != HomePage.Chat || drawer.currentValue == DrawerValue.Open
+
+    fun bindLeaveFork(fn: () -> Unit) {
+        boundLeaveFork.set(fn)
+    }
+
+    fun unbindLeaveFork(fn: () -> Unit) {
+        boundLeaveFork.compareAndSet(fn, null)
+    }
+
+    fun leaveFork() {
+        (boundLeaveFork.get() ?: defaultLeaveFork).invoke()
+    }
+
+    internal fun hasPendingModelConfirmForCurrentSession(): Boolean =
+        sprint?.pendingModelConfirmFor(state.current) != null
 
     fun revealDestinationChat() = revealDestinationChat.invoke()
 
@@ -256,13 +325,115 @@ internal class RootHomeNavigationOwner(
             wave2.splitState.activePane != null ||
             (minimal && navigation.workspace == null)
 
+    fun isShellCovered(
+        taskPreviewOpen: Boolean,
+        transcriptToolsOpen: Boolean,
+    ): Boolean = isShellCovered(overlayOpen = taskPreviewOpen || transcriptToolsOpen)
+
     fun allowsShellShortcuts(hasPendingReview: Boolean): Boolean =
-        !hasPendingReview &&
+        state.logged &&
+            state.authGeneration == navigation.generation &&
+            !hasPendingReview &&
             !parity.commandPaletteController.visible &&
             parity.review == null &&
             parity.stopRequest == null &&
             parity.errorRecoveryController.activeReport == null &&
             (navigation.page != HomePage.Chat || state.current.composerEditor.composition == null)
+
+    @Composable
+    fun rememberShellReviewGate(
+        accountSwitch: RootAccountSwitchCoordinator,
+        groupOwner: RootGroupWorkgroupOwner,
+        sharedContent: SharedContentInbox?,
+        firstQuestionUi: FirstQuestionPlacementUi,
+        taskPreview: WorkspaceTaskPreviewController,
+        updatePanel: RootUpdatePanelState,
+        transcriptTools: TranscriptToolController,
+    ): RootShellReviewGate {
+        val latestAccountSwitch by rememberUpdatedState(accountSwitch)
+        val latestGroupOwner by rememberUpdatedState(groupOwner)
+        val latestSharedContent by rememberUpdatedState(sharedContent)
+        val latestFirstQuestionUi by rememberUpdatedState(firstQuestionUi)
+        val latestTaskPreview by rememberUpdatedState(taskPreview)
+        val latestUpdatePanel by rememberUpdatedState(updatePanel)
+        val latestTranscriptTools by rememberUpdatedState(transcriptTools)
+        val hasPendingReview =
+            remember(this) {
+                {
+                    isRootPendingReviewActive(
+                        taskPreviewOpen = latestTaskPreview.isOpen,
+                        groupPendingOverlay = latestGroupOwner.hasPendingOverlay(),
+                        hasPendingParityAction = hasPendingParityAction(),
+                        hasAssistDraft = hasAssistDraft(),
+                        accountLibraryPendingDraft = accountLibrary.hasPendingDraft,
+                        sharedReceiverVisible =
+                            latestSharedContent.receiverVisible(latestFirstQuestionUi.showPicker()),
+                        hasPendingModelConfirm = hasPendingModelConfirmForCurrentSession(),
+                        hasPendingStandardMode = navigation.pendingStandard != null,
+                        accountSwitching = latestAccountSwitch.isSwitching,
+                        updatePanelOpen = latestUpdatePanel.open,
+                        hasResultOverlayOrTap = inboxState.hasResultOverlayOrTap,
+                        transcriptToolsOpen = latestTranscriptTools.isOpen,
+                    )
+                }
+            }
+        val allowsShortcuts = remember(this, hasPendingReview) { { allowsShellShortcuts(hasPendingReview()) } }
+        val taskPreviewOpen = taskPreview.isOpen
+        val transcriptToolsOpen = transcriptTools.isOpen
+        val covered = isShellCovered(taskPreviewOpen = taskPreviewOpen, transcriptToolsOpen = transcriptToolsOpen)
+        return remember(hasPendingReview, taskPreviewOpen, transcriptToolsOpen, covered, allowsShortcuts) {
+            RootShellReviewGate(
+                hasPendingReview = hasPendingReview,
+                taskPreviewOpen = taskPreviewOpen,
+                transcriptToolsOpen = transcriptToolsOpen,
+                isShellCovered = covered,
+                allowsShellShortcuts = allowsShortcuts,
+            )
+        }
+    }
+
+    @Composable
+    fun Shell(
+        workspace: WorkspaceSessionHandle,
+        activeTarget: ActiveChatSessionTarget,
+        mobileActions: MobileActionChat?,
+        reads: ConversationReads,
+        reviewGate: RootShellReviewGate,
+        content: @Composable BoxScope.() -> Unit,
+    ) {
+        val guidance = rememberRootGuidanceHost(workspace, this, activeTarget, reviewGate.hasPendingReview)
+        WorkspaceShell(
+            profiles = profiles ?: workspace.profiles,
+            library = accountLibrary,
+            mobileActions = mobileActions,
+            guidance = guidance,
+            navigation = navigation,
+            reads = reads,
+            motion = motion,
+            covered = reviewGate.isShellCovered,
+            onSelect = ::navigateTab,
+            onSearch = ::openSearch,
+            onDirectory = ::openShortcuts,
+            allowShortcuts = reviewGate.allowsShellShortcuts,
+            signedIn = state.logged,
+            content = content,
+        )
+    }
+
+    @Composable
+    fun BoxScope.ArchiveUndoOverlay(
+        archives: ArchiveChanges,
+        shelves: ShelfActions,
+        session: SessionState,
+        botLabels: Map<String, String>,
+    ) = ArchiveUndoBar(
+        history = archives,
+        actions = shelves,
+        session = session,
+        visible = showsArchiveUndoBar,
+        list = archiveUndoBarInListLayout,
+        botLabels = botLabels,
+    )
 
     private fun actionLabel(
         @StringRes resId: Int,
@@ -363,7 +534,7 @@ internal class RootHomeNavigationOwner(
             verifiedRoutes = access.verifiedRoutes,
             canDisplayProfile = access::canDisplayProfile,
             saveReadingPositionNow = access::saveReadingPositionNow,
-            leaveFork = leaveFork,
+            leaveFork = ::leaveFork,
             resumePaletteResults = parity.commandPaletteController::resumeResults,
         )
     }
@@ -600,6 +771,126 @@ internal fun rememberRootHomeNavigationOwner(
                 Toast.makeText(activity, localized.getString(reason), Toast.LENGTH_SHORT).show()
             },
             motion = motion,
+            sprint = workspace.sprint,
+            profiles = workspace.profiles,
         )
     }
+}
+
+@Composable
+internal fun rememberRootHomeNavigationOwner(
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    directory: DirectoryReadHandle,
+    collaboration: CollaborationStoresHandle,
+    activity: MainActivity,
+    turnCommands: RootTurnCommands,
+    navigation: MobileNavigation,
+    searchState: RootSearchNavigationState,
+    parity: ParityRootState,
+    inboxState: RootResultAndInboxState,
+    drawer: DrawerState? = null,
+    hasPendingParityAction: () -> Boolean = { activity.pendingParityAction != null },
+    hasAssistDraft: () -> Boolean = { activity.assistDraft != null },
+): RootHomeNavigationOwner {
+    val state = identity.state
+    val accountKey = identity.accountKey
+    val botPreferences = identity.botPreferences
+    val scope = identity.scope
+    val taskAccess = workspace.taskAccess
+    val wave2 = workspace.wave2
+    val access = workspace.access
+    val accountLibrary = collaboration.accountLibrary
+    val scheduleNavigation = remember(accountKey, state.authGeneration) { ScheduleNavigation() }
+    val homeState = key(accountKey) { rememberSaveableStateHolder() }
+    val resolvedDrawer =
+        drawer ?: key(state, state.logged, state.authGeneration) {
+            rememberDrawerState(DrawerValue.Closed)
+        }
+    val revealDestinationChat =
+        remember(navigation, searchState, resolvedDrawer, scope) {
+            { revealWorkspaceDestinationChat(navigation, searchState, resolvedDrawer, scope) }
+        }
+    val sessionNavigation =
+        rememberRootSessionNavigation(
+            identity = identity,
+            workspace = workspace,
+            directory = directory,
+            groups = collaboration.groups,
+            navigation = navigation,
+            turnCommands = turnCommands,
+            inboxState = inboxState,
+            revealDestinationChat = revealDestinationChat,
+        )
+    val searchHost =
+        rememberRootSearchNavigationHost(
+            identity = identity,
+            workspace = workspace,
+            directory = directory,
+            searchState = searchState,
+            sessionNavigation = sessionNavigation,
+            inboxState = inboxState,
+            revealDestinationChat = revealDestinationChat,
+        )
+    BindMultiSelectDrawerEffect(navigation.settingsOrigin?.selecting == true, resolvedDrawer)
+    val motion = rememberSlidingMotion(navigation.tab.ordinal)
+    val latestHasPendingParityAction by rememberUpdatedState(hasPendingParityAction)
+    val latestHasAssistDraft by rememberUpdatedState(hasAssistDraft)
+    val latestSearchHost by rememberUpdatedState(searchHost)
+    val owner =
+        remember(
+            activity,
+            state,
+            navigation,
+            scheduleNavigation,
+            searchState,
+            parity,
+            taskAccess,
+            accountLibrary,
+            botPreferences,
+            wave2,
+            sessionNavigation,
+            access,
+            workspace.sprint,
+            workspace.profiles,
+            resolvedDrawer,
+            inboxState,
+            scope,
+            motion,
+            homeState,
+            revealDestinationChat,
+        ) {
+            RootHomeNavigationOwner(
+                state = state,
+                navigation = navigation,
+                scheduleNavigation = scheduleNavigation,
+                searchState = searchState,
+                parity = parity,
+                taskAccess = taskAccess,
+                accountLibrary = accountLibrary,
+                botPreferences = botPreferences,
+                wave2 = wave2,
+                sessionNavigation = sessionNavigation,
+                access = access,
+                drawer = resolvedDrawer,
+                inboxState = inboxState,
+                scope = scope,
+                leaveFork = {},
+                switchTo = sessionNavigation::switchTo,
+                revealDestinationChat = revealDestinationChat,
+                notifyKanbanIssue = { reason ->
+                    val localized = activity.forHermesLocale(activity.localeManager.effectiveLocale.value).resources
+                    Toast.makeText(activity, localized.getString(reason), Toast.LENGTH_SHORT).show()
+                },
+                motion = motion,
+                sprint = workspace.sprint,
+                profiles = workspace.profiles,
+                hasPendingParityAction = { latestHasPendingParityAction() },
+                hasAssistDraft = { latestHasAssistDraft() },
+                homeStateOrNull = homeState,
+                searchHostProvider = { latestSearchHost },
+            )
+        }
+    owner.PendingStandardModeHost()
+    return owner
 }

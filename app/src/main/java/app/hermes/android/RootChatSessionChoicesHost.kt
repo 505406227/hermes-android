@@ -348,13 +348,15 @@ internal fun RootContextUsageDialogHost(
 
 @Composable
 internal fun rememberRootChatSessionChoicesHost(
-    target: ActiveChatSessionTarget,
+    chatPrep: RootActiveChatPrep,
     port: ChatSessionControlPort,
-    controlSync: RootChatControlSync,
-    authority: ChatSessionAuthoritySnapshot,
-    parity: ParityRootState,
-    navigation: MobileNavigation,
+    homeNav: RootHomeNavigationOwner,
 ): RootChatChoicesHandle {
+    val target = chatPrep.target
+    val controlSync = chatPrep.controlSync
+    val authority = chatPrep.authority
+    val parity = homeNav.parity
+    val navigation = homeNav.navigation
     val choicesState = controlSync.choicesState
     val state = port.state
     val activeRuntimeIssue = target.profile?.let { port.capabilitySnapshots[it]?.runtimeIssue }

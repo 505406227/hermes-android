@@ -510,7 +510,11 @@ internal fun rememberWorkspaceTaskPreviewController(
     navigation: MobileNavigation,
     workspace: HermesWorkspace?,
     taskAccess: TaskAccess,
-): WorkspaceTaskPreviewController =
-    remember(navigation, workspace, taskAccess) {
-        WorkspaceTaskPreviewController()
-    }
+): WorkspaceTaskPreviewController {
+    val controller =
+        remember(navigation, workspace, taskAccess) {
+            WorkspaceTaskPreviewController()
+        }
+    controller.Sheet()
+    return controller
+}

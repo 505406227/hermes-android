@@ -176,19 +176,19 @@ internal fun resolveChatTopBarTitleState(
 internal fun ColumnScope.ChatTopBarChromeHost(
     chatPrep: RootActiveChatPrep,
     port: ChatTopBarChromePort,
-    choices: RootChatChoicesHandle,
+    chatInput: ChatInputSession,
     splitChrome: ChatSplitChromeState,
     homeNav: RootHomeNavigationOwner,
     feedController: RootMessageFeedController,
     resultHost: RootResultAndInboxHost,
     displaySettings: TranscriptDisplaySettings,
-    searchHost: RootSearchNavigationHost,
     firstQuestionBanner: @Composable () -> Unit,
-    bubbleAction: (() -> Unit)?,
-    structuredActions: List<ConversationAction>,
     openSidebar: () -> Unit,
     content: @Composable ColumnScope.(openTitleRenameOrNotice: (ComposerCommand, () -> Boolean) -> Unit) -> Unit,
 ) {
+    val choices = chatInput.choices
+    val bubbleAction = chatInput.bubbleAction
+    val structuredActions = chatInput.structuredActions
     val target = chatPrep.target
     val transcriptTools = chatPrep.readingSession.transcriptTools
     val session = target.session
@@ -428,7 +428,7 @@ internal fun ColumnScope.ChatTopBarChromeHost(
         RootTopSearchDropdownHost(
             controller = homeNav.parity.commandPaletteController,
             searchState = homeNav.searchState,
-            searchHost = searchHost,
+            searchHost = homeNav.searchHost,
             navigation = navigation,
             state = port.state,
             session = port.state.current,

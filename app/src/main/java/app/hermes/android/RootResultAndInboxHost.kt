@@ -627,13 +627,7 @@ internal class RootResultAndInboxHost(
     val coordinator: RootResultAndInboxCoordinator,
     val inboxItems: List<InboxItem>,
     val pendingGroupBanner: @Composable () -> Unit,
-    private val hiddenRoomsContent: @Composable () -> Unit,
-) {
-    @Composable
-    fun HiddenRoomsHost() {
-        hiddenRoomsContent()
-    }
-}
+)
 
 @Composable
 internal fun rememberRootResultAndInboxHost(
@@ -1533,22 +1527,21 @@ internal fun rememberRootResultAndInboxHost(
         )
     }
 
+    RootHiddenResultAndRoomsHost(
+        resultInbox = resultInbox,
+        groups = groups,
+        access = sessionAccess,
+        minimal = minimal,
+        homeNav = homeNav,
+        coordinator = resultCoordinator,
+        pendingGroups = pendingGroups,
+    )
+
     return RootResultAndInboxHost(
         access = resultAccess,
         coordinator = resultCoordinator,
         inboxItems = inboxItems,
         pendingGroupBanner = pendingGroupBanner,
-        hiddenRoomsContent = {
-            RootHiddenResultAndRoomsHost(
-                resultInbox = resultInbox,
-                groups = groups,
-                access = sessionAccess,
-                minimal = minimal,
-                homeNav = homeNav,
-                coordinator = resultCoordinator,
-                pendingGroups = pendingGroups,
-            )
-        },
     )
 }
 

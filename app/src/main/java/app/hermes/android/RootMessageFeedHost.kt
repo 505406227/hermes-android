@@ -181,6 +181,84 @@ internal class RootMessageFeedController(
 
     val deliveriesCount: Int
         get() = deliveriesCountProvider()
+
+    @Composable
+    fun HomeAndDrawerHost(
+        identity: AccountIdentityHandle,
+        workspace: WorkspaceSessionHandle,
+        directory: DirectoryReadHandle,
+        collaboration: CollaborationStoresHandle,
+        botCreator: DashboardBotCreator,
+        homeNav: RootHomeNavigationOwner,
+        handoffHost: RootForegroundHandoffHost,
+        resultHost: RootResultAndInboxHost,
+        transcriptTools: TranscriptToolController,
+        showMeeting: (WorkgroupOrigin, WorkgroupProposal?) -> Unit,
+        content: @Composable (openSidebar: () -> Unit) -> Unit,
+    ) {
+        RootHomeAndDrawerHost(
+            identity = identity,
+            workspace = workspace,
+            directory = directory,
+            collaboration = collaboration,
+            botCreator = botCreator,
+            homeState = homeNav.homeState,
+            feedController = this,
+            homeNav = homeNav,
+            handoffHost = handoffHost,
+            directoryFilters = directory.filters,
+            searchHost = homeNav.searchHost,
+            resultHost = resultHost,
+            transcriptTools = transcriptTools,
+            showMeeting = showMeeting,
+            content = content,
+        )
+    }
+}
+
+@Composable
+internal fun rememberRootMessageFeed(
+    activity: MainActivity,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    directory: DirectoryReadHandle,
+    groups: HostedGroups,
+    accountSwitch: RootAccountSwitchCoordinator,
+    dashboard: DashboardSessions,
+    searchHost: RootSearchNavigationHost,
+    resultHost: RootResultAndInboxHost,
+    homeNav: RootHomeNavigationOwner,
+    turnCommands: RootTurnCommands,
+    groupWorkgroup: GroupAndWorkgroupState,
+    currentRoom: HostedGroupRoom?,
+): RootMessageFeedController {
+    val widget = rememberWorkspaceWidgetEnabled(activity, identity.dashboardAccount)
+    val controller =
+        rememberRootMessageFeed(
+            identity = identity,
+            workspace = workspace,
+            directory = directory,
+            groups = groups,
+            accountSwitch = accountSwitch,
+            dashboard = dashboard,
+            searchHost = searchHost,
+            resultHost = resultHost,
+            homeNav = homeNav,
+            turnCommands = turnCommands,
+            groupWorkgroup = groupWorkgroup,
+            currentRoom = currentRoom,
+            widgetEnabled = widget,
+        )
+    WorkspaceWidgetBridge(
+        activity = activity,
+        identity = identity,
+        workspace = workspace,
+        homeNav = homeNav,
+        feedController = controller,
+        inboxItems = resultHost.inboxItems,
+        visible = widget,
+    )
+    return controller
 }
 
 @Composable

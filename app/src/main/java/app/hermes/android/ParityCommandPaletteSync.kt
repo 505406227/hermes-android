@@ -199,7 +199,6 @@ internal fun RootParityAndDeepLinkTailHost(
     turnCommands: RootTurnCommands,
     coldStartRestore: ColdStartRestoreCoordinator,
     activity: MainActivity,
-    searchHost: RootSearchNavigationHost,
     updatePanel: RootUpdatePanelState,
     resultHost: RootResultAndInboxHost,
     chatPrep: RootActiveChatPrep,
@@ -245,6 +244,7 @@ internal fun RootParityAndDeepLinkTailHost(
     val scheduleNavigation = homeNav.scheduleNavigation
     val sessionNavigation = homeNav.sessionNavigation
     val searchState = homeNav.searchState
+    val searchHost = homeNav.searchHost
     val ctx = LocalContext.current
 
     fun openBotDraft(

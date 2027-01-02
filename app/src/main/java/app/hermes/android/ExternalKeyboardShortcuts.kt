@@ -461,7 +461,7 @@ internal fun handleChatExternalShortcut(
         evaluateExternalShortcutGuard(
             action = action,
             hasPendingReview = hasPendingReview,
-            hasComposition = session.composerEditor.composition != null,
+            hasComposition = state.current.composerEditor.composition != null,
             drawerOpen = drawerOpen,
             chatOwnsKeyboard = chatOwnsKeyboard,
         )
@@ -534,7 +534,7 @@ internal fun Modifier.chatExternalKeyboardShortcuts(
     target: ActiveChatSessionTarget,
     activity: MainActivity,
     homeNav: RootHomeNavigationOwner,
-    port: ChatInputTaskPort,
+    profiles: BotProfileStore,
     transcriptTools: TranscriptToolController,
     authorizedBots: List<Pair<String, String>>,
     openSidebar: () -> Unit,
@@ -544,13 +544,14 @@ internal fun Modifier.chatExternalKeyboardShortcuts(
     val latestAuthorizedBots by rememberUpdatedState(authorizedBots)
     val latestOpenSidebar by rememberUpdatedState(openSidebar)
     val latestHasPendingReview by rememberUpdatedState(hasPendingReview)
+    val latestProfiles by rememberUpdatedState(profiles)
     return hermesExternalKeyboardShortcuts(
         onAction = { action ->
             handleChatExternalShortcut(
                 action = action,
                 context = activity,
                 shortcutLocale = shortcutLocale,
-                state = port.state,
+                state = homeNav.state,
                 session = target.session,
                 uiAuth = target.capturedAuth,
                 minimal = target.minimal,
@@ -563,14 +564,14 @@ internal fun Modifier.chatExternalKeyboardShortcuts(
                         latestHasPendingReview,
                     ),
                 authorizedBots = latestAuthorizedBots,
-                profiles = port.profiles,
+                profiles = latestProfiles,
                 parity = homeNav.parity,
-                taskAccess = port.taskAccess,
+                taskAccess = homeNav.taskAccess,
                 navigation = homeNav.navigation,
                 transcriptTools = transcriptTools,
                 onCloseDrawer = {
                     if (target.isAuthCurrent()) {
-                        port.scope.launch { homeNav.drawer.close() }
+                        homeNav.scope.launch { homeNav.drawer.close() }
                     }
                 },
                 onToggleSidebar = { homeNav.toggleSidebar(latestOpenSidebar) },

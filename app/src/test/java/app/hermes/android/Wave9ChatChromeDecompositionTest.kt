@@ -28,6 +28,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -1253,8 +1254,30 @@ class Wave9ChatChromeDecompositionTest {
                 assertTrue(session.messages.any { it.role == "user" && it.plainText == "follow up" } || session.live != null)
                 session.live = null
                 session.nativePending = null
+            } finally {
+                conn.close()
+            }
+        }
 
-                // Live turn steer guard rejects revoked profile without sending any frame.
+    @Test
+    fun bubbleEntryDenialRejectsRevokedProfileWithoutFramesOrQueue() =
+        runTest {
+            val commands =
+                createWave8TestTurnCommands(
+                    state = state,
+                    prefs = prefs,
+                    accountKey = account,
+                    historyLoader = historyLoader,
+                    chatContract = { NativeChatContract.PlainDesktop },
+                )
+            val freshTarget = buildTarget()
+            val wire =
+                AuthoritySocketFixture(
+                    owner = NativeUploadOwner(account, profile),
+                    target = RunningTarget(profile, "sid-1", "epoch", NativeAdmission("turn", 4)),
+                ) { _, _ -> JSONObject().put("status", "queued") }
+            val conn = wire.attach()
+            try {
                 val stream =
                     NativeTurnStream(NativeCheckpoint(epoch = "epoch", admissionId = "turn")).apply {
                         connection = conn
@@ -1268,7 +1291,7 @@ class Wave9ChatChromeDecompositionTest {
                         target = freshTarget,
                         state = state,
                         session = session,
-                        text = "steer blocked",
+                        text = "entry revoked steer",
                         preference = RunningInput.Interject,
                         turnCommands = commands,
                     )
@@ -1279,6 +1302,205 @@ class Wave9ChatChromeDecompositionTest {
                 conn.close()
             }
         }
+
+    @Test
+    fun bubblePostEntryRevocationStopsSteerReportsAccessAndPausesQueue() =
+        runTest {
+            val storageScope = AccountStorageScope.forAccount(api.origin, requireNotNull(api.identity))
+            val accountA = DashboardAccount(api, storageScope, "acct-a")
+            val hookTarget = buildTarget()
+            val hookWire =
+                AuthoritySocketFixture(
+                    owner = NativeUploadOwner(account, profile),
+                    target = RunningTarget(profile, "sid-1", "epoch", NativeAdmission("turn", 4)),
+                ) { _, _ -> JSONObject().put("status", "queued") }
+            val hookConn = hookWire.attach()
+            try {
+                val stream =
+                    NativeTurnStream(NativeCheckpoint(epoch = "epoch", admissionId = "turn")).apply {
+                        connection = hookConn
+                        bind("turn", 4L)
+                    }
+                session.live = LiveTurn().apply { native = stream }
+                assertTrue(
+                    isChatBubbleAllowed(
+                        target = hookTarget,
+                        candidate = session,
+                        groups = groups,
+                        currentDashboardAccount = accountA,
+                        expectedDashboardAccount = accountA,
+                    ),
+                )
+                assertEquals(ComposerAction.Interject, session.bubbleAction(RunningInput.Interject))
+                hookWire.frames.clear()
+                // Revoke right after entry passes inside deliverBubbleText's steer hook.
+                deliverBubbleText(
+                    session = session,
+                    text = "post-entry hook revoke",
+                    preference = RunningInput.Interject,
+                    steer = { turn, card ->
+                        refreshRoster(listOf("other"))
+                        steerPrompt(
+                            state = state,
+                            session = session,
+                            turn = turn,
+                            raw = "post-entry hook revoke",
+                            cardId = card,
+                            allowSend = {
+                                hookTarget.canChatNow(session.botProfile) && !hookTarget.isDeniedNow(session)
+                            },
+                        )
+                    },
+                    start = { error("Should route to steer, not start") },
+                )
+                assertTrue(hookWire.methods.none { it == "session.steer" })
+                assertTrue(hookWire.frames.isEmpty())
+                assertTrue(session.queue.paused)
+                assertEquals(1, session.queue.entries.size)
+                assertTrue(session.feedback.hasIssue(SessionIssue.Access))
+            } finally {
+                hookConn.close()
+            }
+
+            // Suspended post-stage steerPrompt revocation using StandardTestDispatcher.
+            refreshRoster(listOf(profile, "other"))
+            val standard = StandardTestDispatcher()
+            Dispatchers.setMain(standard)
+            val deferredState = ChatState(ComposerDraftStore(prefs)).apply { logged = true }
+            val deferredWire =
+                AuthoritySocketFixture(
+                    owner = NativeUploadOwner(account, profile),
+                    target = RunningTarget(profile, "sid-deferred", "epoch", NativeAdmission("turn-d", 4)),
+                ) { _, _ -> JSONObject().put("status", "queued") }
+            val deferredConn = deferredWire.attach()
+            try {
+                val deferredSession = deferredState.trackSession("sid-deferred", profile, fromNativeCreate = true)
+                deferredSession.storedSessionId = "sid-deferred"
+                deferredState.currentKey = deferredSession.key
+                val deferredTarget =
+                    ActiveChatSessionTarget(
+                        state = deferredState,
+                        session = deferredSession,
+                        capturedAuth = deferredState.authGeneration,
+                        profile = profile,
+                        room = null,
+                        minimal = false,
+                        showVerifiedHistory = true,
+                        showSessionHistory = true,
+                        isPrivateAuthority = true,
+                        access = access,
+                        crossesForkBoundary = historyLoader::crossesForkBoundary,
+                    )
+                val deferredStream =
+                    NativeTurnStream(NativeCheckpoint(epoch = "epoch", admissionId = "turn-d")).apply {
+                        connection = deferredConn
+                        bind("turn-d", 4L)
+                    }
+                deferredSession.live = LiveTurn().apply { native = deferredStream }
+                deferredWire.frames.clear()
+                val staged =
+                    deliverBubbleText(
+                        session = deferredSession,
+                        text = "post-stage revoke",
+                        preference = RunningInput.Interject,
+                        steer = { turn, card ->
+                            steerPrompt(
+                                state = deferredState,
+                                session = deferredSession,
+                                turn = turn,
+                                raw = "post-stage revoke",
+                                cardId = card,
+                                allowSend = {
+                                    deferredTarget.canChatNow(deferredSession.botProfile) &&
+                                        !deferredTarget.isDeniedNow(deferredSession)
+                                },
+                            )
+                        },
+                        start = { error("Should route to steer, not start") },
+                    )
+                assertTrue(staged)
+                assertNotNull(deferredSession.queue.steering)
+                refreshRoster(listOf("other"))
+                standard.scheduler.runCurrent()
+                assertTrue(deferredWire.methods.none { it == "session.steer" })
+                assertTrue(deferredWire.frames.isEmpty())
+                assertTrue(deferredSession.queue.paused)
+                assertNull(deferredSession.queue.steering)
+                assertEquals(1, deferredSession.queue.entries.size)
+                assertEquals("任务或网络已变化。原文已保留。", deferredSession.queueNotice)
+            } finally {
+                deferredConn.close()
+                deferredState.appScope.cancel()
+                Dispatchers.setMain(Dispatchers.Unconfined)
+            }
+        }
+
+    @Test
+    fun guardedRetryHistoryBlocksReboundSidWhileAllowingSameTargetAndRevokedScrub() {
+        val retried = mutableListOf<SessionState>()
+        val target = buildTarget()
+        val retry =
+            buildGuardedRetryHistoryAction(
+                target = target,
+                taskAccess = taskAccess,
+                onRetryHistory = { retried += it },
+            )
+        val otherSession = state.trackSession("sid-other", profile, fromNativeCreate = true)
+
+        // Legal same-target retry succeeds.
+        retry(session)
+        assertEquals(1, retried.size)
+        assertSame(session, retried.single())
+
+        // Different SessionState instance is rejected.
+        retry(otherSession)
+        assertEquals(1, retried.size)
+
+        // Rebound sessionId while authorized must not pull history for the new SID.
+        session.sessionId = "sid-2"
+        retry(session)
+        assertEquals(1, retried.size)
+        session.sessionId = "sid-1"
+
+        // Rebound storedSessionId while authorized must not pull history for the new SID.
+        session.storedSessionId = "sid-stored-2"
+        retry(session)
+        assertEquals(1, retried.size)
+        session.storedSessionId = "sid-1"
+
+        // Revoked profile on exact original SID stays allowed for history scrub.
+        refreshRoster(listOf("other"))
+        retry(session)
+        assertEquals(2, retried.size)
+
+        // Revoked profile after rebinding sessionId or storedSessionId is blocked.
+        session.sessionId = "sid-2"
+        retry(session)
+        assertEquals(2, retried.size)
+        session.sessionId = "sid-1"
+        session.storedSessionId = "sid-stored-2"
+        retry(session)
+        assertEquals(2, retried.size)
+        session.storedSessionId = "sid-1"
+
+        // Auth generation drift blocks even revoked scrub.
+        state.authGeneration += 1
+        retry(session)
+        assertEquals(2, retried.size)
+        state.authGeneration -= 1
+
+        // Target composed without a valid TaskLocation never invokes retry.
+        val draftSession = state.trackSession("sid-draft", null, fromNativeCreate = true)
+        val draftTarget = buildTarget(session = draftSession, profile = null)
+        val draftRetry =
+            buildGuardedRetryHistoryAction(
+                target = draftTarget,
+                taskAccess = taskAccess,
+                onRetryHistory = { retried += it },
+            )
+        draftRetry(draftSession)
+        assertEquals(2, retried.size)
+    }
 
     @Test
     fun homeNavAllowsShellShortcutsTracksLiveSessionCompositionAndIsShellCovered() {

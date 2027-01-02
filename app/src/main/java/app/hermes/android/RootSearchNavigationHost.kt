@@ -11,6 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -390,11 +391,28 @@ internal fun rememberRootSearchNavigationHost(
     workspace: WorkspaceSessionHandle,
     directory: DirectoryReadHandle,
     homeNav: RootHomeNavigationOwner,
+): RootSearchNavigationHost =
+    rememberRootSearchNavigationHost(
+        identity = identity,
+        workspace = workspace,
+        directory = directory,
+        searchState = homeNav.searchState,
+        sessionNavigation = homeNav.sessionNavigation,
+        inboxState = homeNav.inboxState,
+        revealDestinationChat = homeNav::revealDestinationChat,
+    )
+
+@Composable
+internal fun rememberRootSearchNavigationHost(
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    directory: DirectoryReadHandle,
+    searchState: RootSearchNavigationState,
+    sessionNavigation: SessionNavigationCoordinator,
+    inboxState: RootResultAndInboxState,
+    revealDestinationChat: () -> Unit,
 ): RootSearchNavigationHost {
-    val searchState = homeNav.searchState
-    val sessionNavigation = homeNav.sessionNavigation
-    val inboxState = homeNav.inboxState
-    val revealDestinationChat = homeNav::revealDestinationChat
+    val latestRevealDestinationChat by rememberUpdatedState(revealDestinationChat)
     val api = identity.api
     val accountKey = identity.accountKey
     val state = identity.state
@@ -555,7 +573,7 @@ internal fun rememberRootSearchNavigationHost(
         val target = state.current
         if (target.botProfile != hitProfile || !sessionQuery.canRead(hit) || !canStillList()) return
         val request = TimelineLocation(target.key, hit.messageId).boundTo(target)
-        revealDestinationChat()
+        latestRevealDestinationChat()
         val generation = state.authGeneration
         val qualifiedStoredKey = hit.entry.storedSessionId
         val startEpoch = searchState.currentSearchInvalidationEpoch(qualifiedStoredKey)

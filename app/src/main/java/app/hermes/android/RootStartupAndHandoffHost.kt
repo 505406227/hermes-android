@@ -550,6 +550,67 @@ internal fun RootStartupEntryEffects(
 }
 
 @Stable
+internal class RootStartupHost(
+    private val identity: AccountIdentityHandle,
+    private val workspace: WorkspaceSessionHandle,
+    private val activity: MainActivity,
+    private val activeTarget: ActiveChatSessionTarget,
+    private val homeNav: RootHomeNavigationOwner,
+    private val resultLock: AndroidPhoneLock,
+) {
+    @Composable
+    fun rememberForegroundHandoff(
+        feedController: RootMessageFeedController,
+        mobileActions: MobileActionChat?,
+        hasPendingReview: () -> Boolean,
+    ): RootForegroundHandoffHost =
+        rememberRootForegroundHandoffHost(
+            identity = identity,
+            workspace = workspace,
+            activity = activity,
+            activeTarget = activeTarget,
+            homeNav = homeNav,
+            feedController = feedController,
+            resultLock = resultLock,
+            mobileActions = mobileActions,
+            hasPendingReview = hasPendingReview,
+        )
+}
+
+@Composable
+internal fun rememberRootStartupHost(
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    groups: HostedGroups,
+    activity: MainActivity,
+    activeTarget: ActiveChatSessionTarget,
+    homeNav: RootHomeNavigationOwner,
+    initialPage: HomePage?,
+    resultLock: AndroidPhoneLock,
+): RootStartupHost {
+    RootStartupEntryEffects(
+        identity = identity,
+        workspace = workspace,
+        groups = groups,
+        activity = activity,
+        activeTarget = activeTarget,
+        homeNav = homeNav,
+        initialPage = initialPage,
+        resultLock = resultLock,
+    )
+    return remember(identity, workspace, activity, activeTarget, homeNav, resultLock) {
+        RootStartupHost(
+            identity = identity,
+            workspace = workspace,
+            activity = activity,
+            activeTarget = activeTarget,
+            homeNav = homeNav,
+            resultLock = resultLock,
+        )
+    }
+}
+
+@Stable
 internal class RootForegroundHandoffCoordinator(
     private val context: Context,
     private val scope: CoroutineScope,
@@ -770,6 +831,7 @@ internal class RootForegroundHandoffHost(
     private val canShowAction: (String) -> Boolean,
     private val privateChatAction: () -> Boolean,
     private val recoverAction: (ForegroundHandoffItem, ForegroundHandoffRetry, () -> Boolean) -> HandoffRecovery,
+    val mobileActions: MobileActionChat?,
 ) {
     fun accountReady(): Boolean = accountReadyAction()
 
@@ -972,5 +1034,6 @@ internal fun rememberRootForegroundHandoffHost(
         canShowAction = ::canShowHandoff,
         privateChatAction = ::handoffPrivateChat,
         recoverAction = ::recoverHandoff,
+        mobileActions = mobileActions,
     )
 }

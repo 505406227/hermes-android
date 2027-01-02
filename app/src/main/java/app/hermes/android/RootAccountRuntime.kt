@@ -83,6 +83,7 @@ internal class WorkspaceSessionHandle(
     val workspaces: WorkspaceReadStores,
 ) {
     val primaryBot: String? get() = profiles.directory?.defaultProfile
+    val botLabels: Map<String, String> get() = profiles.summaries.mapValues { (k, v) -> v.label.ifBlank { k } }
 }
 
 @Stable
@@ -112,6 +113,7 @@ internal class DirectoryReadHandle(
     val resultInbox: ResultInboxStore,
     val conversationReads: RootConversationReads,
     val environment: AccountLiveEnvironment,
+    val filters: SessionDirectoryFilterState = SessionDirectoryFilterState(),
 )
 
 @Stable
@@ -148,6 +150,7 @@ internal class RootAccountScope(
     private val observerResources: RootAccountObserverResources,
     private val distributionClient: AgentDistributionClient?,
     private val profileClient: BotProfileClient,
+    private val clearSearchRef: AtomicReference<((Set<String>, Set<String>) -> Unit)?> = AtomicReference(null),
 ) {
     private val chatChromeRuntime =
         object : ChatSessionControlPort, ChatSplitWorkspacePort, ChatTopBarChromePort {
@@ -326,6 +329,29 @@ internal class RootAccountScope(
         activity: MainActivity,
         turnRuntime: RootTurnRuntime,
         inviteGroup: Boolean,
+        homeNav: RootHomeNavigationOwner,
+    ) {
+        val searchState = homeNav.searchState
+        DisposableEffect(clearSearchRef, searchState) {
+            val callback = searchState::clearSearchMatchesForKeys
+            clearSearchRef.set(callback)
+            onDispose { clearSearchRef.compareAndSet(callback, null) }
+        }
+        BindRuntimeObservers(
+            activity = activity,
+            turnRuntime = turnRuntime,
+            inviteGroup = inviteGroup,
+            directoryFilters = directory.filters,
+            searchState = searchState,
+            onDirectorySession = homeNav.sessionNavigation::directorySession,
+        )
+    }
+
+    @Composable
+    fun BindRuntimeObservers(
+        activity: MainActivity,
+        turnRuntime: RootTurnRuntime,
+        inviteGroup: Boolean,
         directoryFilters: SessionDirectoryFilterState,
         searchState: RootSearchNavigationState,
         onDirectorySession: (DirectorySession) -> SessionState,
@@ -357,6 +383,41 @@ internal class RootAccountScope(
  * through [rememberUpdatedState] / [collectAsState] so handles remain stable across credential or
  * environment updates.
  */
+@Composable
+internal fun rememberRootAccountScope(
+    activity: MainActivity,
+    api: Api,
+    state: ChatState,
+    searchDatabaseName: String,
+    prefs: SharedPreferences,
+    accountKey: String,
+    dashboardAccount: DashboardAccount?,
+    botPreferences: BotProfilePreferences,
+    recorder: VoiceAudioRecorderBackend?,
+    navigation: MobileNavigation,
+    parity: ParityRootState,
+    onSignOut: (String?) -> Unit,
+): RootAccountScope {
+    val directoryFilters = rememberSessionDirectoryFilterState(state.authGeneration)
+    val clearSearchRef = remember { AtomicReference<((Set<String>, Set<String>) -> Unit)?>(null) }
+    return rememberRootAccountScope(
+        activity = activity,
+        api = api,
+        state = state,
+        searchDatabaseName = searchDatabaseName,
+        prefs = prefs,
+        accountKey = accountKey,
+        dashboardAccount = dashboardAccount,
+        botPreferences = botPreferences,
+        recorder = recorder,
+        navigation = navigation,
+        parity = parity,
+        directoryFilters = directoryFilters,
+        clearSearchRef = clearSearchRef,
+        onSignOut = onSignOut,
+    )
+}
+
 @Composable
 internal fun rememberRootAccountScope(
     activity: MainActivity,
@@ -651,7 +712,17 @@ internal fun rememberRootAccountScope(
             AccountLiveEnvironment(api, state, connectionState, capabilityReads, networkState, chatConnectionsState, forkLinksState)
         }
     val directoryHandle =
-        remember(directoryOwner, localSearch, organization, archives, markers, resultInbox, conversationReads, liveEnvironment) {
+        remember(
+            directoryOwner,
+            localSearch,
+            organization,
+            archives,
+            markers,
+            resultInbox,
+            conversationReads,
+            liveEnvironment,
+            directoryFilters,
+        ) {
             DirectoryReadHandle(
                 directoryOwner,
                 localSearch,
@@ -661,6 +732,7 @@ internal fun rememberRootAccountScope(
                 resultInbox,
                 conversationReads,
                 liveEnvironment,
+                directoryFilters,
             )
         }
     val collaborationHandle =
@@ -720,6 +792,7 @@ internal fun rememberRootAccountScope(
         observerResources,
         agentDistributionClient,
         botProfileClient,
+        clearSearchRef,
     ) {
         RootAccountScope(
             identity = identityHandle,
@@ -732,6 +805,7 @@ internal fun rememberRootAccountScope(
             observerResources = observerResources,
             distributionClient = agentDistributionClient,
             profileClient = botProfileClient,
+            clearSearchRef = clearSearchRef,
         )
     }
 }

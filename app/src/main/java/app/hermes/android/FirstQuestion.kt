@@ -267,6 +267,48 @@ internal class FirstQuestionPlacementUi(
 }
 
 @Composable
+internal fun FirstQuestionPlacementUi.Banner(
+    sharedContent: SharedContentInbox?,
+    session: SessionState,
+    state: ChatState,
+) {
+    FirstQuestionBannerHost(
+        placement = host,
+        sharedContent = sharedContent,
+        visible = inline,
+        direct = direct,
+        shareLocale = shareLocale,
+        accountLabel = ::shareAccountLabel,
+        session = session,
+        state = state,
+        canPlace = ::canPlace,
+    )
+}
+
+@Composable
+internal fun evaluateFirstQuestionPlacement(
+    activity: MainActivity,
+    directory: DirectoryReadHandle,
+    activeTarget: ActiveChatSessionTarget,
+    sharedContent: SharedContentInbox?,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    groups: HostedGroups,
+    navigation: MobileNavigation,
+): FirstQuestionPlacementUi =
+    evaluateFirstQuestionPlacement(
+        sharedContent = sharedContent,
+        dashboard = activity.dashboard,
+        identity = identity,
+        workspace = workspace,
+        groups = groups,
+        accountInfo = directory.environment.connectionState.accountInfo,
+        navigation = navigation,
+        session = activeTarget.session,
+        currentRoom = activeTarget.room,
+    )
+
+@Composable
 internal fun evaluateFirstQuestionPlacement(
     sharedContent: SharedContentInbox?,
     dashboard: DashboardSessions,

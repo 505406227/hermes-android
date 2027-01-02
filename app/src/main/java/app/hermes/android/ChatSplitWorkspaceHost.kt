@@ -348,6 +348,9 @@ internal fun ChatSplitWorkspaceHost(
     compactActiveSession: (() -> Unit)?,
     homeNav: RootHomeNavigationOwner,
     openScheduledInquiry: (ScheduledInquiry, Int, String?) -> Boolean,
+    activity: MainActivity,
+    openSidebar: () -> Unit,
+    hasPendingReview: () -> Boolean,
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.(ChatSplitChromeState) -> Unit,
 ) {
@@ -363,7 +366,16 @@ internal fun ChatSplitWorkspaceHost(
             .fillMaxSize()
             .systemBarsPadding()
             .imePadding()
-            .then(modifier),
+            .chatExternalKeyboardShortcuts(
+                target = target,
+                activity = activity,
+                homeNav = homeNav,
+                profiles = port.profiles,
+                transcriptTools = chatPrep.readingSession.transcriptTools,
+                authorizedBots = authorizedBotPairs(port.access.verifiedRoutes, port.profiles.summaries),
+                openSidebar = openSidebar,
+                hasPendingReview = hasPendingReview,
+            ).then(modifier),
     ) {
         val chatHeight = maxHeight
         val splitAvailability =

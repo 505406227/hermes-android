@@ -12,23 +12,20 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
@@ -39,7 +36,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.withContext
 
 /** 插话气泡的无障碍与样式标记（Part.Note 只作 UI 标记，不进 plainText） */
 internal const val INTERJECT_LABEL = "插话"
@@ -274,7 +271,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         val inbox = SharedContentInbox(this@MainActivity, prefs, state.appScope)
-        val avatars = BotAvatarBook(this@MainActivity, account.storage)
+        val avatars = BotAvatarBook(this@MainActivity, account.storage, preloadScope = state.appScope)
     }
 
     private var workspace: Workspace? = null
@@ -287,6 +284,7 @@ class MainActivity : ComponentActivity() {
         if (workspace?.account !== account) {
             workspace?.let {
                 it.state.lockAccount()
+                it.avatars.close()
                 assistDraft = null
                 pendingParityAction = null
                 pendingQuickReplyReturn = null
@@ -306,12 +304,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        PhoneAssistService.initStoppedAutonomousStore(this)
         installSelfAppInputWindowCallback(window)
         if (loginTabs.restore(savedInstanceState)) {
             Toast.makeText(this, "上次授权已中断。如未登录，请重新发起授权。", Toast.LENGTH_LONG).show()
         }
         lifecycleScope.launch(Dispatchers.IO) {
+            PhoneAssistService.initStoppedAutonomousStore(applicationContext)
             try {
                 PendingDownloads(applicationContext).recover()
             } catch (cancelled: CancellationException) {
@@ -376,8 +374,14 @@ class MainActivity : ComponentActivity() {
                     if (current == null) {
                         LaunchedEffect(Unit) {
                             WorkspaceWidgets.clear(this@MainActivity)
-                            SystemIntegrationShortcuts.clearAccountShortcuts(this@MainActivity)
-                            HermesQuickTilePrefs.updateRuntimeStatus(this@MainActivity, signedIn = false, activeRunCount = 0)
+                            withContext(Dispatchers.IO) {
+                                SystemIntegrationShortcuts.clearAccountShortcuts(this@MainActivity)
+                                HermesQuickTilePrefs.updateRuntimeStatus(
+                                    this@MainActivity,
+                                    signedIn = false,
+                                    activeRunCount = 0,
+                                )
+                            }
                         }
                         if (introduction != null) {
                             ProjectWelcome(
@@ -457,11 +461,16 @@ class MainActivity : ComponentActivity() {
         val storage = account.storage
         LaunchedEffect(account.storage.key) {
             if (dashboard.account === account) {
-                applyPendingFirstLaunchNotificationOptIn(this@MainActivity, account)
+                withContext(Dispatchers.IO) {
+                    applyPendingFirstLaunchNotificationOptIn(this@MainActivity, account)
+                }
             }
         }
         LaunchedEffect(unassigned.batches) {
             if (dashboard.account === account) current.inbox.acceptUnassigned(unassigned, storage.identity)
+        }
+        val offerClaimLegacy by produceState(false, storage) {
+            value = withContext(Dispatchers.IO) { dashboard.migration.canClaimLegacy(storage) }
         }
         CompositionLocalProvider(
             LocalPreviewBook provides remember(storage.key) { PreviewBook(storage.key) },
@@ -485,7 +494,7 @@ class MainActivity : ComponentActivity() {
                 dashboardAccount = account,
                 accountPreferences = current.preferences,
                 onClaimLegacy =
-                    if (remember(storage) { dashboard.migration.canClaimLegacy(storage) }) {
+                    if (offerClaimLegacy) {
                         { dashboard.requestClaim(account) }
                     } else {
                         null
@@ -712,6 +721,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         // Activity 级作用域（加载更多等善后动作）随 Activity 一起收尾
         workspace?.state?.dispose()
+        workspace?.avatars?.close()
         super.onDestroy()
     }
 
@@ -749,470 +759,264 @@ internal fun Root(
         val ctx = LocalContext.current
         val displaySettings = rememberTranscriptDisplay(prefs)
         val botPreferences = accountPreferences ?: remember(prefs, api, accountKey) { BotProfilePreferences(prefs, accountKey) }
-        val scheduleNavigation = remember(accountKey, state.authGeneration) { ScheduleNavigation() }
-        val navigation =
-            rememberMobileNavigation(
-                accountKey,
-                initialPage,
-                state.authGeneration,
-                botPreferences.lastMessageTabIsGroups(),
-            )
-        val homeState = key(accountKey) { rememberSaveableStateHolder() }
+        val navigation = rememberMobileNavigation(accountKey, initialPage, state.authGeneration, botPreferences.lastMessageTabIsGroups())
         val parity = rememberParityRootState(ctx, api, accountKey, navigation)
-        val directoryFilters = rememberSessionDirectoryFilterState(state.authGeneration)
-        val clearSearchRef = remember { AtomicReference<((Set<String>, Set<String>) -> Unit)?>(null) }
         val accountScope =
             rememberRootAccountScope(
-                activity,
-                api,
-                state,
-                searchDatabaseName,
-                prefs,
-                accountKey,
-                dashboardAccount,
-                botPreferences,
-                recorder,
-                navigation,
-                parity,
-                directoryFilters,
-                clearSearchRef,
-                onSignOut,
+                activity = activity,
+                api = api,
+                state = state,
+                searchDatabaseName = searchDatabaseName,
+                prefs = prefs,
+                accountKey = accountKey,
+                dashboardAccount = dashboardAccount,
+                botPreferences = botPreferences,
+                recorder = recorder,
+                navigation = navigation,
+                parity = parity,
+                onSignOut = onSignOut,
             )
         val identity = accountScope.identity
-        val workspaceHandle = accountScope.workspace
+        val workspace = accountScope.workspace
         val directory = accountScope.directory
         val collaboration = accountScope.collaboration
         val searchState = rememberRootSearchNavigationState(state, navigation, directory.localSearch)
-        DisposableEffect(clearSearchRef, searchState) {
-            val callback = searchState::clearSearchMatchesForKeys
-            clearSearchRef.set(callback)
-            onDispose { clearSearchRef.compareAndSet(callback, null) }
-        }
-        val groupWorkgroup =
-            rememberGroupAndWorkgroupState(workspaceHandle.profiles, workspaceHandle.taskAccess, state.authGeneration)
-        val drawer = key(state, state.logged, state.authGeneration) { rememberDrawerState(DrawerValue.Closed) }
-
-        fun revealDestinationChat() = revealWorkspaceDestinationChat(navigation, searchState, drawer, identity.scope)
-
-        val inboxState = rememberBoundRootInboxState(activity, identity, workspaceHandle, directory, collaboration)
-        val mobileActions =
-            rememberRootMobileActionChat(
-                identity,
-                workspaceHandle,
-                collaboration.groups,
-                navigation,
-                parity,
-                inboxState,
-                drawer,
-                ::revealDestinationChat,
-            )
+        val inboxState = rememberBoundRootInboxState(activity, identity, workspace, directory, collaboration)
         val turnRuntime =
             rememberRootTurnRuntime(
-                identity,
-                workspaceHandle,
-                directory,
-                collaboration,
-                activity,
-                navigation,
-                parity,
-                displaySettings,
-                mobileActionsProvider = { mobileActions },
-                hasPendingGroupEvent = { inboxState.requestedGroupEvent != null },
-                onClearSearchMatches = searchState::clearSearchMatchesForKeys,
+                identity = identity,
+                workspace = workspace,
+                directory = directory,
+                collaboration = collaboration,
+                activity = activity,
+                navigation = navigation,
+                parity = parity,
+                displaySettings = displaySettings,
+                inboxState = inboxState,
+                searchState = searchState,
             )
-        val sessionNavigation =
-            rememberRootSessionNavigation(
-                identity,
-                workspaceHandle,
-                directory,
-                collaboration.groups,
-                navigation,
-                turnRuntime.commands,
-                inboxState,
-                ::revealDestinationChat,
+        val homeNav =
+            rememberRootHomeNavigationOwner(
+                identity = identity,
+                workspace = workspace,
+                directory = directory,
+                collaboration = collaboration,
+                activity = activity,
+                turnCommands = turnRuntime.commands,
+                navigation = navigation,
+                searchState = searchState,
+                parity = parity,
+                inboxState = inboxState,
             )
-        val groupOwner =
-            rememberRootGroupWorkgroupOwner(
-                groupWorkgroup,
-                identity,
-                workspaceHandle,
-                collaboration,
-                sessionNavigation,
-                ::revealDestinationChat,
-            )
+        val mobileActions = rememberRootMobileActionChat(identity, workspace, collaboration.groups, homeNav)
+        turnRuntime.BindMobileActions(mobileActions)
+        val groupOwner = rememberRootGroupWorkgroupOwner(identity, workspace, collaboration, homeNav)
+        accountScope.BindRuntimeObservers(activity, turnRuntime, groupOwner.groupState.inviteGroup, homeNav)
         val chatPrep =
             rememberRootActiveChatPrep(
-                accountScope.chatSessionControl,
-                accountScope.chatReadingRestore,
-                accountScope.chatInputTask,
-                turnRuntime.coldStartRestore,
-                activity.lifecycle,
-                directory.environment.chatConnections,
-                inboxState::requestLocation,
-                activity::currentHermesResources,
+                sessionControl = accountScope.chatSessionControl,
+                readingRestore = accountScope.chatReadingRestore,
+                inputTask = accountScope.chatInputTask,
+                coldStartRestore = turnRuntime.coldStartRestore,
+                activity = activity,
+                chatConnections = directory.environment.chatConnections,
+                onRequestLocation = inboxState::requestLocation,
             )
         val activeTarget = chatPrep.target
         val session = activeTarget.session
         val currentRoom = activeTarget.room
-        val transcriptTools = chatPrep.readingSession.transcriptTools
-        val forkHost =
-            rememberRootForkHost(
-                identity,
-                workspaceHandle,
-                directory,
-                collaboration.groups,
-                session,
-                navigation,
-                turnRuntime,
-                sessionNavigation,
-                ::revealDestinationChat,
-            )
-        val homeNav =
-            rememberRootHomeNavigationOwner(
-                activity,
-                identity,
-                workspaceHandle,
-                collaboration.accountLibrary,
-                navigation,
-                scheduleNavigation,
-                searchState,
-                parity,
-                sessionNavigation,
-                drawer,
-                inboxState,
-                forkHost.forkAction::leave,
-                ::revealDestinationChat,
-            )
-        val searchHost = rememberRootSearchNavigationHost(identity, workspaceHandle, directory, homeNav)
-        accountScope.BindRuntimeObservers(
-            activity,
-            turnRuntime,
-            groupWorkgroup.inviteGroup,
-            directoryFilters,
-            searchState,
-            sessionNavigation::directorySession,
-        )
+        val forkHost = rememberRootForkHost(identity, workspace, directory, collaboration.groups, session, turnRuntime, homeNav)
         val firstQuestionUi =
             evaluateFirstQuestionPlacement(
-                sharedContent,
-                activity.dashboard,
-                identity,
-                workspaceHandle,
-                collaboration.groups,
-                directory.environment.connectionState.accountInfo,
-                navigation,
-                session,
-                currentRoom,
+                activity = activity,
+                directory = directory,
+                activeTarget = activeTarget,
+                sharedContent = sharedContent,
+                identity = identity,
+                workspace = workspace,
+                groups = collaboration.groups,
+                navigation = navigation,
             )
         val resultHost =
             rememberRootResultAndInboxHost(
-                identity,
-                workspaceHandle,
-                directory,
-                collaboration,
-                activity,
-                homeNav,
-                chatPrep,
-                forkHost.branchCount,
+                identity = identity,
+                workspace = workspace,
+                directory = directory,
+                collaboration = collaboration,
+                activity = activity,
+                homeNav = homeNav,
+                chatPrep = chatPrep,
+                branchCount = forkHost.branchCount,
             )
-        homeNav.PendingStandardModeHost()
-        resultHost.HiddenRoomsHost()
-        RootStartupEntryEffects(
-            identity,
-            workspaceHandle,
-            collaboration.groups,
-            activity,
-            activeTarget,
-            homeNav,
-            initialPage,
-            resultHost.coordinator.resultLock,
-        )
-        homeNav.BackToMessagesHandler(groupWorkgroup)
+        val startupHost =
+            rememberRootStartupHost(
+                identity = identity,
+                workspace = workspace,
+                groups = collaboration.groups,
+                activity = activity,
+                activeTarget = activeTarget,
+                homeNav = homeNav,
+                initialPage = initialPage,
+                resultLock = resultHost.coordinator.resultLock,
+            )
+        homeNav.BackToMessagesHandler(groupOwner.groupState)
         val updatePanel = rememberRootUpdatePanelState(api.origin.toString(), state.authGeneration)
-        val taskPreview = rememberWorkspaceTaskPreviewController(navigation, navigation.workspace, workspaceHandle.taskAccess)
-        taskPreview.Sheet()
-
-        fun hasPendingReview(): Boolean =
-            taskPreview.isOpen ||
-                groupOwner.hasPendingOverlay() ||
-                activity.pendingParityAction != null ||
-                activity.assistDraft != null ||
-                collaboration.accountLibrary.hasPendingDraft ||
-                sharedContent.receiverVisible(firstQuestionUi.showPicker()) ||
-                workspaceHandle.sprint.pendingModelConfirmFor(session) != null ||
-                navigation.pendingStandard != null ||
-                accountScope.accountSwitch.isSwitching ||
-                updatePanel.open ||
-                inboxState.hasResultOverlayOrTap ||
-                transcriptTools.isOpen
-
-        val guidance = rememberRootGuidanceHost(workspaceHandle, homeNav, activeTarget, ::hasPendingReview)
+        val taskPreview = rememberWorkspaceTaskPreviewController(navigation, navigation.workspace, workspace.taskAccess)
+        val reviewGate =
+            homeNav.rememberShellReviewGate(
+                accountSwitch = accountScope.accountSwitch,
+                groupOwner = groupOwner,
+                sharedContent = sharedContent,
+                firstQuestionUi = firstQuestionUi,
+                taskPreview = taskPreview,
+                updatePanel = updatePanel,
+                transcriptTools = chatPrep.readingSession.transcriptTools,
+            )
         accountScope.ProvideAccountClients {
-            WorkspaceShell(
-                profiles = workspaceHandle.profiles,
-                library = collaboration.accountLibrary,
-                mobileActions = mobileActions,
-                guidance = guidance,
-                navigation = navigation,
-                reads = resultHost.access.reads,
-                motion = homeNav.motion,
-                covered = homeNav.isShellCovered(overlayOpen = taskPreview.isOpen || transcriptTools.isOpen),
-                onSelect = homeNav::navigateTab,
-                onSearch = homeNav::openSearch,
-                onDirectory = homeNav::openShortcuts,
-                allowShortcuts = { homeNav.allowsShellShortcuts(hasPendingReview()) },
-                signedIn = state.logged,
-            ) {
-                val widget = rememberWorkspaceWidgetEnabled(activity, dashboardAccount)
+            homeNav.Shell(workspace, activeTarget, mobileActions, resultHost.access.reads, reviewGate) {
                 val feedController =
                     rememberRootMessageFeed(
-                        identity,
-                        workspaceHandle,
-                        directory,
-                        collaboration.groups,
-                        accountScope.accountSwitch,
-                        activity.dashboard,
-                        searchHost,
-                        resultHost,
-                        homeNav,
-                        turnRuntime.commands,
-                        groupWorkgroup,
-                        currentRoom,
-                        widget,
+                        activity = activity,
+                        identity = identity,
+                        workspace = workspace,
+                        directory = directory,
+                        groups = collaboration.groups,
+                        accountSwitch = accountScope.accountSwitch,
+                        dashboard = activity.dashboard,
+                        searchHost = homeNav.searchHost,
+                        resultHost = resultHost,
+                        homeNav = homeNav,
+                        turnCommands = turnRuntime.commands,
+                        groupWorkgroup = groupOwner.groupState,
+                        currentRoom = currentRoom,
                     )
-                homeNav.KeyboardAdjacentNavigationEffect(activeTarget, feedController, ::hasPendingReview)
-                val handoffHost =
-                    rememberRootForegroundHandoffHost(
-                        identity,
-                        workspaceHandle,
-                        activity,
-                        activeTarget,
-                        homeNav,
-                        feedController,
-                        resultHost.coordinator.resultLock,
-                        mobileActions,
-                        ::hasPendingReview,
-                    )
-                WorkspaceWidgetBridge(
-                    activity,
-                    identity,
-                    workspaceHandle,
-                    homeNav,
-                    feedController,
-                    resultHost.inboxItems,
-                    widget,
-                )
-                RootHomeAndDrawerHost(
-                    identity,
-                    workspaceHandle,
-                    directory,
-                    collaboration,
-                    accountScope.botCreator,
-                    homeState,
-                    feedController,
-                    homeNav,
-                    handoffHost,
-                    directoryFilters,
-                    searchHost,
-                    resultHost,
-                    transcriptTools,
-                    groupOwner.showMeeting,
+                homeNav.KeyboardAdjacentNavigationEffect(activeTarget, feedController, reviewGate.hasPendingReview)
+                val handoffHost = startupHost.rememberForegroundHandoff(feedController, mobileActions, reviewGate.hasPendingReview)
+                feedController.HomeAndDrawerHost(
+                    identity = identity,
+                    workspace = workspace,
+                    directory = directory,
+                    collaboration = collaboration,
+                    botCreator = accountScope.botCreator,
+                    homeNav = homeNav,
+                    handoffHost = handoffHost,
+                    resultHost = resultHost,
+                    transcriptTools = chatPrep.readingSession.transcriptTools,
+                    showMeeting = groupOwner.showMeeting,
                 ) { openSidebar ->
-                    val choices =
-                        rememberRootChatSessionChoicesHost(
-                            activeTarget,
-                            accountScope.chatSessionControl,
-                            chatPrep.controlSync,
-                            chatPrep.authority,
-                            parity,
-                            navigation,
-                        )
-                    val draftTargets =
-                        rememberChatDraftTargets(
-                            activeTarget,
-                            accountScope.chatInputTask,
-                            homeNav,
-                            activity.lifecycle,
-                            turnRuntime.commands,
-                        )
-                    val bubbleAction =
-                        rememberChatBubbleAction(
-                            activeTarget,
-                            accountScope.chatInputTask,
-                            activity,
-                            turnRuntime.commands,
-                            homeNav,
-                            resultHost.access.reads,
-                            feedController.localSnapshot,
-                        )
-                    val structuredActions =
-                        buildRootStructuredActions(
-                            target = activeTarget,
-                            state = state,
-                            groups = collaboration.groups,
-                            roomProfile = chatPrep.fallbackBotProfile,
-                            forkContext = forkHost.forkContext,
-                            destination = draftTargets.destination,
-                            referenceControls = draftTargets.referenceControls,
-                            transcriptTools = transcriptTools,
-                            forkCoordinator = forkHost.coordinator,
-                            groupWorkgroup = groupWorkgroup,
-                            taskAccess = workspaceHandle.taskAccess,
-                            showMeeting = groupOwner.showMeeting,
+                    val chatInput =
+                        rememberChatInputSession(
+                            chatPrep = chatPrep,
+                            port = accountScope.chatInputTask,
+                            sessionControlPort = accountScope.chatSessionControl,
+                            activity = activity,
+                            turnCommands = turnRuntime.commands,
+                            homeNav = homeNav,
+                            feedController = feedController,
+                            resultHost = resultHost,
+                            forkHost = forkHost,
+                            groupOwner = groupOwner,
+                            hasPendingReview = reviewGate.hasPendingReview,
+                            onSwitchServer = onSwitchServer,
                         )
                     ChatSplitWorkspaceHost(
-                        chatPrep,
-                        accountScope.chatSplitWorkspace,
-                        choices.compactActiveSession,
-                        homeNav,
-                        forkHost.coordinator::openScheduledInquiry,
-                        modifier =
-                            Modifier.chatExternalKeyboardShortcuts(
-                                activeTarget,
-                                activity,
-                                homeNav,
-                                accountScope.chatInputTask,
-                                transcriptTools,
-                                authorizedBotPairs(workspaceHandle.access.verifiedRoutes, workspaceHandle.profiles.summaries),
-                                openSidebar,
-                                ::hasPendingReview,
-                            ),
+                        chatPrep = chatPrep,
+                        port = accountScope.chatSplitWorkspace,
+                        compactActiveSession = chatInput.choices.compactActiveSession,
+                        homeNav = homeNav,
+                        openScheduledInquiry = forkHost.coordinator::openScheduledInquiry,
+                        activity = activity,
+                        openSidebar = openSidebar,
+                        hasPendingReview = reviewGate.hasPendingReview,
                     ) { splitChrome ->
                         ChatTopBarChromeHost(
-                            chatPrep,
-                            accountScope.chatTopBarChrome,
-                            choices,
-                            splitChrome,
-                            homeNav,
-                            feedController,
-                            resultHost,
-                            displaySettings,
-                            searchHost,
-                            firstQuestionBanner = {
-                                FirstQuestionBannerHost(
-                                    firstQuestionUi.host,
-                                    sharedContent,
-                                    firstQuestionUi.inline,
-                                    firstQuestionUi.direct,
-                                    firstQuestionUi.shareLocale,
-                                    firstQuestionUi::shareAccountLabel,
-                                    session,
-                                    state,
-                                    firstQuestionUi::canPlace,
-                                )
-                            },
-                            bubbleAction,
-                            structuredActions,
-                            openSidebar,
+                            chatPrep = chatPrep,
+                            port = accountScope.chatTopBarChrome,
+                            chatInput = chatInput,
+                            splitChrome = splitChrome,
+                            homeNav = homeNav,
+                            feedController = feedController,
+                            resultHost = resultHost,
+                            displaySettings = displaySettings,
+                            firstQuestionBanner = { firstQuestionUi.Banner(sharedContent, session, state) },
+                            openSidebar = openSidebar,
                         ) { openTitleRenameOrNotice ->
                             ChatReadingAndBannersHost(
-                                chatPrep,
-                                splitChrome,
-                                accountScope.chatReadingRestore,
-                                activity,
-                                homeNav,
-                                draftTargets.referenceControls,
-                                mobileActions,
-                                handoffHost,
-                                feedController,
-                                resultHost,
-                                displaySettings.choice,
-                                ::hasPendingReview,
-                                turnRuntime.coldStartRestore::retryHistory,
+                                chatPrep = chatPrep,
+                                splitChrome = splitChrome,
+                                port = accountScope.chatReadingRestore,
+                                activity = activity,
+                                homeNav = homeNav,
+                                referenceControls = chatInput.draftTargets.referenceControls,
+                                handoffHost = handoffHost,
+                                feedController = feedController,
+                                resultHost = resultHost,
+                                displayChoice = displaySettings.choice,
+                                hasPendingReview = reviewGate.hasPendingReview,
                             ) { readingState ->
-                                ChatConversationBodyHost(
-                                    chatPrep,
-                                    choices,
-                                    draftTargets,
-                                    splitChrome,
-                                    openTitleRenameOrNotice,
-                                    accountScope.chatInputTask,
-                                    accountScope.chatSessionControl,
-                                    turnRuntime.commands,
-                                    homeNav,
-                                    readingState,
-                                    collaboration.accountLibrary,
-                                    feedController,
-                                    resultHost.coordinator,
-                                    forkHost,
-                                    groupOwner,
-                                    ::hasPendingReview,
-                                    onSwitchServer,
-                                    Modifier.weight(1f),
-                                )
+                                with(chatInput) { ConversationBody(splitChrome, openTitleRenameOrNotice, readingState) }
                             }
                         }
                     }
                 }
-                ArchiveUndoBar(
-                    directory.archives,
-                    feedController.shelves,
-                    session,
-                    visible = !identity.minimal && navigation.workspace == null && !inboxState.showResults && inboxState.openResult == null,
-                    list = navigation.page != HomePage.Chat || drawer.currentValue == DrawerValue.Open,
-                    botLabels = workspaceHandle.profiles.summaries.mapValues { (k, v) -> v.label.ifBlank { k } },
+                with(homeNav) { ArchiveUndoOverlay(directory.archives, feedController.shelves, session, workspace.botLabels) }
+                groupOwner.OverlaysHost(
+                    identity = identity,
+                    workspace = workspace,
+                    collaboration = collaboration,
+                    turnCommands = turnRuntime.commands,
+                    activeTarget = activeTarget,
+                    sessionOpener = homeNav.sessionNavigation,
+                    onNewChat = homeNav.sessionNavigation::newChat,
+                    revealDestinationChat = homeNav::revealDestinationChat,
                 )
-                RootGroupAndWorkgroupOverlaysHost(
-                    groupOwner,
-                    identity,
-                    workspaceHandle,
-                    collaboration,
-                    turnRuntime.commands,
-                    session,
-                    currentRoom,
-                    sessionNavigation,
-                    sessionNavigation::newChat,
-                    homeNav::revealDestinationChat,
-                )
-                DetachedSearchMatchOverlay(searchState, workspaceHandle.access)
+                DetachedSearchMatchOverlay(searchState, workspace.access)
                 RootWorkspaceLayerHost(
-                    identity,
-                    workspaceHandle,
-                    directory,
-                    collaboration,
-                    accountScope.botCreator,
-                    accountScope.accountSwitch,
-                    activity,
-                    homeNav,
-                    forkHost,
-                    resultHost,
-                    groupWorkgroup,
-                    taskPreview,
-                    feedController,
-                    handoffHost,
-                    displaySettings,
-                    homeState,
-                    ::hasPendingReview,
-                    onSwitchServer,
-                    onClaimLegacy,
+                    identity = identity,
+                    workspace = workspace,
+                    directory = directory,
+                    collaboration = collaboration,
+                    botCreator = accountScope.botCreator,
+                    accountSwitch = accountScope.accountSwitch,
+                    activity = activity,
+                    homeNav = homeNav,
+                    forkHost = forkHost,
+                    resultHost = resultHost,
+                    groupWorkgroup = groupOwner.groupState,
+                    taskPreview = taskPreview,
+                    feedController = feedController,
+                    handoffHost = handoffHost,
+                    displaySettings = displaySettings,
+                    hasPendingReview = reviewGate.hasPendingReview,
+                    onSwitchServer = onSwitchServer,
+                    onClaimLegacy = onClaimLegacy,
                 )
                 RootTransferDestinationOverlay(
-                    identity,
-                    workspaceHandle,
-                    collaboration,
-                    activity,
-                    homeNav,
-                    firstQuestionUi,
-                    sharedContent,
-                    currentRoom,
-                    resultHost.coordinator::privateDraftRecipient,
+                    identity = identity,
+                    workspace = workspace,
+                    collaboration = collaboration,
+                    activity = activity,
+                    homeNav = homeNav,
+                    firstQuestionUi = firstQuestionUi,
+                    sharedContent = sharedContent,
+                    currentRoom = currentRoom,
+                    privateDraftRecipient = resultHost.coordinator::privateDraftRecipient,
                 )
                 RootParityAndDeepLinkTailHost(
-                    identity,
-                    workspaceHandle,
-                    directory,
-                    collaboration,
-                    turnRuntime.commands,
-                    turnRuntime.coldStartRestore,
-                    activity,
-                    searchHost,
-                    updatePanel,
-                    resultHost,
-                    chatPrep,
-                    forkHost.coordinator,
-                    feedController.batchAccess,
-                    homeNav,
-                    onSwitchServer,
+                    identity = identity,
+                    workspace = workspace,
+                    directory = directory,
+                    collaboration = collaboration,
+                    turnCommands = turnRuntime.commands,
+                    coldStartRestore = turnRuntime.coldStartRestore,
+                    activity = activity,
+                    updatePanel = updatePanel,
+                    resultHost = resultHost,
+                    chatPrep = chatPrep,
+                    forkCoordinator = forkHost.coordinator,
+                    batchAccess = feedController.batchAccess,
+                    homeNav = homeNav,
+                    onSwitchServer = onSwitchServer,
                 )
             }
         }

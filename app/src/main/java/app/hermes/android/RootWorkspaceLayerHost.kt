@@ -10,7 +10,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 
@@ -111,13 +110,13 @@ internal fun RootWorkspaceLayerHost(
     feedController: RootMessageFeedController,
     handoffHost: RootForegroundHandoffHost,
     displaySettings: TranscriptDisplaySettings,
-    homeState: SaveableStateHolder,
     hasPendingReview: () -> Boolean,
     onSwitchServer: () -> Unit,
     onClaimLegacy: (() -> Unit)?,
 ) {
     val state = identity.state
     val navigation = homeNav.navigation
+    val homeState = homeNav.homeState
     val scheduleNavigation = homeNav.scheduleNavigation
     val parity = homeNav.parity
     val settingsHomeScroll = key(identity.accountKey, state.authGeneration) { rememberScrollState() }

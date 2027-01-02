@@ -259,6 +259,7 @@ internal fun rememberRootGuidanceHost(
     val guideRequests by parity.serverRequestRouter.pendingRequests.collectAsState()
     val guideEligible by rememberUpdatedState<() -> Boolean> {
         state.logged &&
+            state.authGeneration == navigation.generation &&
             state.current === session &&
             profiles.directoryVerified &&
             showSessionHistory &&

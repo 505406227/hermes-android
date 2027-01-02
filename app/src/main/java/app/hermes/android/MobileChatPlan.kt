@@ -218,6 +218,24 @@ internal fun rememberRootMobileActionChat(
     identity: AccountIdentityHandle,
     workspace: WorkspaceSessionHandle,
     groups: HostedGroups,
+    homeNav: RootHomeNavigationOwner,
+): MobileActionChat? =
+    rememberRootMobileActionChat(
+        identity = identity,
+        workspace = workspace,
+        groups = groups,
+        navigation = homeNav.navigation,
+        parity = homeNav.parity,
+        inboxState = homeNav.inboxState,
+        drawer = homeNav.drawer,
+        revealDestinationChat = homeNav::revealDestinationChat,
+    )
+
+@Composable
+internal fun rememberRootMobileActionChat(
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    groups: HostedGroups,
     navigation: MobileNavigation,
     parity: ParityRootState,
     inboxState: RootResultAndInboxState,
