@@ -24,6 +24,16 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
 /** One explicit grant. A tool call borrows the foreground window; idle time never reads the screen. */
+internal fun foregroundReadAttempts(wait: Boolean): Int = if (wait) 10 else 3
+
+internal fun foregroundReadStepDelayMs(wait: Boolean): Long = if (wait) 110L else 60L
+
+internal fun resolveScreenReadRejectionCode(reason: ScreenReadRejection): String =
+    when (reason) {
+        ScreenReadRejection.Restricted -> "not_allowed"
+        ScreenReadRejection.Unavailable -> "no_window"
+    }
+
 internal sealed interface NextScrollDecision {
     data class Continue(
         val target: PhoneElement,
@@ -966,7 +976,15 @@ internal class ScreenGuideSession(
             val available = allowedApps()
             if (paused) return pausedError()
             if (call.request.has("app")) available.namedWindow(call, page).failure?.let { return it }
-            val frame = reader.read() ?: return pausedOr(::unavailable)
+            val frame =
+                when (val outcome = reader.readWithOutcome()) {
+                    is ScreenReadOutcome.Frame -> outcome.frame
+                    is ScreenReadOutcome.Rejected ->
+                        return when (outcome.reason) {
+                            ScreenReadRejection.Restricted -> pausedOr(::restricted)
+                            ScreenReadRejection.Unavailable -> pausedOr(::unavailable)
+                        }
+                }
             if (paused) return pausedError()
             if (!live() || frame.packageName != page.pkg || frame.window != page.id) return pausedOr(::stale)
             if (call.name == "get_window_state" || call.name == "get_desktop_state") {
@@ -1001,10 +1019,11 @@ internal class ScreenGuideSession(
     }
 
     private suspend fun foreground(wait: Boolean): GuideWindow? {
-        val attempts = if (wait) 10 else 1
+        val attempts = foregroundReadAttempts(wait)
+        val stepDelayMs = foregroundReadStepDelayMs(wait)
         repeat(attempts) { i ->
-            if (i > 0) delay(110)
-            if (!live()) return null
+            if (i > 0) delay(stepDelayMs)
+            if (paused || !live()) return null
             service.guideFocus(this, acquire = true)?.let { return it }
         }
         return null

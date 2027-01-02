@@ -738,4 +738,44 @@ class ScreenGuidePlanTest {
         assertTrue(isProtectedSensitivePage(sequenceOf("不要把验证码发给陌生人", "123456"), hasVisibleEditable = false))
         assertTrue(isProtectedSensitivePage(sequenceOf("验证码：123456"), hasVisibleEditable = false))
     }
+
+    @Test
+    fun screenReadOutcomeAndForegroundRetryHelpersMapRejectionsCleanly() {
+        val frame =
+            PhoneFrame(
+                window = 7,
+                display = 0,
+                rotation = 0,
+                elements = emptyList(),
+                truncated = false,
+                packageName = "com.example.reader",
+            )
+        assertEquals(frame, ScreenReadOutcome.Frame(frame).frameOrNull())
+        assertNull(ScreenReadOutcome.Rejected(ScreenReadRejection.Restricted).frameOrNull())
+        assertNull(ScreenReadOutcome.Rejected(ScreenReadRejection.Unavailable).frameOrNull())
+        assertEquals("not_allowed", resolveScreenReadRejectionCode(ScreenReadRejection.Restricted))
+        assertEquals("no_window", resolveScreenReadRejectionCode(ScreenReadRejection.Unavailable))
+        assertEquals(3, foregroundReadAttempts(wait = false))
+        assertEquals(60L, foregroundReadStepDelayMs(wait = false))
+        assertEquals(10, foregroundReadAttempts(wait = true))
+        assertEquals(110L, foregroundReadStepDelayMs(wait = true))
+
+        var attempts = 0
+        val recovered =
+            runBoundedReadAttempts {
+                attempts++
+                if (attempts < 2) ReadAttemptResult.Retry else ReadAttemptResult.Done("ok")
+            }
+        assertEquals("ok", recovered)
+        assertEquals(2, attempts)
+
+        var exhaustedAttempts = 0
+        val exhausted =
+            runBoundedReadAttempts<String> {
+                exhaustedAttempts++
+                ReadAttemptResult.Retry
+            }
+        assertNull(exhausted)
+        assertEquals(3, exhaustedAttempts)
+    }
 }

@@ -233,10 +233,32 @@ private val visualTinySplitPrivate = Regex("""(?i)支付|付款|转账|轉帳|�
 
 private val visualEditableSplitPrivate = Regex("""(?i)密码|密碼|password""")
 
+private inline fun hasContiguousShortRunMatch(
+    labels: List<String>,
+    maxLen: Int,
+    match: (String) -> Boolean,
+): Boolean {
+    val run = StringBuilder()
+    var count = 0
+    for (label in labels) {
+        if (label.length <= maxLen) {
+            for (ch in label) {
+                if (!ch.isWhitespace()) run.append(ch)
+            }
+            count++
+        } else {
+            if (count >= 2 && match(run.toString())) return true
+            run.setLength(0)
+            count = 0
+        }
+    }
+    return count >= 2 && match(run.toString())
+}
+
 /**
  * Checks genuinely protected screens using short labels (length <= 120) and catches sensitive words
- * split across tiny sibling nodes or OCR fragments without false-positiving on long chat text,
- * 40-char git hashes, or ordinary URLs.
+ * split across contiguous tiny sibling nodes or OCR fragments without false-positiving on long chat
+ * text, 40-char git hashes, ordinary URLs, or distant unrelated short labels separated by prose.
  */
 internal fun unsafeVisualText(
     labels: List<String>,
@@ -249,16 +271,16 @@ internal fun unsafeVisualText(
             norm.takeIf { it.isNotEmpty() && it.length <= MAX_PROTECTED_PAGE_LABEL_LENGTH }
         }
     if (isProtectedSensitivePage(shortNormalized.asSequence(), hasVisibleEditable)) return true
-    val shortFragments = shortNormalized.filter { it.length <= 8 }
-    if (shortFragments.size >= 2) {
-        val joined = shortFragments.joinToString("").filterNot(Char::isWhitespace)
-        if (visualSplitPrivate.containsMatchIn(joined)) return true
-        if (hasVisibleEditable && visualEditableSplitPrivate.containsMatchIn(joined)) return true
+    if (
+        hasContiguousShortRunMatch(shortNormalized, maxLen = 8) { joined ->
+            visualSplitPrivate.containsMatchIn(joined) ||
+                (hasVisibleEditable && visualEditableSplitPrivate.containsMatchIn(joined))
+        }
+    ) {
+        return true
     }
-    val tinyFragments = shortNormalized.filter { it.length <= 3 }
-    if (tinyFragments.size >= 2) {
-        val tinyJoined = tinyFragments.joinToString("").filterNot(Char::isWhitespace)
-        if (visualTinySplitPrivate.containsMatchIn(tinyJoined)) return true
+    if (hasContiguousShortRunMatch(shortNormalized, maxLen = 3, visualTinySplitPrivate::containsMatchIn)) {
+        return true
     }
     return false
 }
