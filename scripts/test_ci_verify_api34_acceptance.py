@@ -270,6 +270,22 @@ class CiVerifyApi34AcceptanceTest(unittest.TestCase):
             self.assertEqual(1, summary["skipped"])
             self.assertTrue(any("skipped=1" in p for p in problems))
 
+    def test_non_finite_float_time_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "junit"
+            _write_passing_layout(root)
+            bad = root / "01-upgrade-phase1/TEST-phase1.xml"
+            bad.write_text(
+                '<?xml version="1.0" encoding="utf-8"?>'
+                '<testsuite name="s" tests="1" failures="0" errors="0" skipped="0" time="nan">'
+                f'<testcase classname="{PHASE1.split("#")[0]}" name="{PHASE1.split("#")[1]}" time="nan"/>'
+                "</testsuite>\n",
+                encoding="utf-8",
+            )
+            summary, problems = verifier.verify_api34_acceptance(root, head_sha="deadbeef")
+            self.assertFalse(summary["passed"])
+            self.assertTrue(any("non-finite" in p for p in problems))
+
     def test_failure_child_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "junit"

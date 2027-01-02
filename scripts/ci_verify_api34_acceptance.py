@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import subprocess
 import sys
@@ -125,8 +126,8 @@ def _parse_float(value: str | None, field: str, label: str) -> float:
         parsed = float(value)
     except ValueError as exc:
         raise ValueError(f"{label}: invalid float for {field}={value!r}") from exc
-    if parsed < 0:
-        raise ValueError(f"{label}: negative value for {field}={parsed}")
+    if not math.isfinite(parsed) or parsed < 0:
+        raise ValueError(f"{label}: invalid non-finite or negative value for {field}={value!r}")
     return parsed
 
 

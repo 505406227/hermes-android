@@ -55,8 +55,10 @@ class OverwriteUpgradePhase2DeviceTest {
             val currentPid = Process.myPid()
 
             assertTrue(
-                "Expected upgraded versionCode > $baseVersionCode, got ${newInfo.longVersionCode}",
-                newInfo.longVersionCode > baseVersionCode,
+                "Expected upgraded versionCode > $baseVersionCode and >= " +
+                    "${OverwriteUpgradeCiSupport.TARGET_VERSION_CODE}, got ${newInfo.longVersionCode}",
+                newInfo.longVersionCode > baseVersionCode &&
+                    newInfo.longVersionCode >= OverwriteUpgradeCiSupport.TARGET_VERSION_CODE,
             )
             assertEquals(
                 "Overwrite upgrade must preserve firstInstallTime",

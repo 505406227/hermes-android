@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       run_emulator_api34:
-        description: "Run Android 14 (API 34) x86_64 instrumented smoke tests"
+        description: "Run Android 14 (API 34) x86_64 6-scenario acceptance and InstallationTest"
         type: boolean
         default: false
 
@@ -551,10 +551,11 @@ jobs:
             fi
 
             if [[ "$p1_rc" -eq 0 ]]; then
-              adb shell dumpsys package app.hermes.android.debug | grep -q "versionCode=53 " || {
+              dumpsys_out="$(adb shell dumpsys package app.hermes.android.debug 2>&1)"
+              if ! printf '%s\n' "$dumpsys_out" | grep -Eq 'versionCode=53([[:space:]]|$)'; then
                 echo "::error::Phase 1 did not leave versionCode=53 installed for overwrite upgrade!"
                 overall_rc=1
-              }
+              fi
               adb shell am force-stop app.hermes.android.debug || overall_rc=1
               rm -rf app/build/outputs/androidTest-results/connected app/build/reports/androidTests/connected
               python -B scripts/ci_step_summary.py run \
@@ -602,6 +603,7 @@ jobs:
           --summary
 
       - name: Verify x86_64 APK architecture, WebRTC library and 16 KiB alignment
+        if: ${{ !cancelled() }}
         run: |
           mkdir -p build/ci-reports
           python -B scripts/ci_step_summary.py run \
@@ -613,13 +615,20 @@ jobs:
 
       - name: Write step summary
         if: always()
-        run: >-
-          python -B scripts/ci_step_summary.py summarize
-          --title "Android 14 (API 34) x86_64 Emulator Check"
-          --timings build/ci-reports/timings-api34.jsonl
-          --gradle-log build/ci-reports/gradle-api34.log
-          --profile-dir build/reports/profile
-          --abi-json build/ci-reports/abi-x86_64.json
+        run: |
+          python -B scripts/ci_step_summary.py summarize \
+            --title "Android 14 (API 34) x86_64 Emulator Check" \
+            --timings build/ci-reports/timings-api34.jsonl \
+            --profile-dir build/reports/profile \
+            --abi-json build/ci-reports/abi-x86_64.json
+          for phase in p1 p2 p3; do
+            log="build/ci-reports/gradle-api34-${phase}.log"
+            if [[ -f "$log" ]]; then
+              python -B scripts/ci_step_summary.py summarize \
+                --title "API 34 Gradle Log (${phase})" \
+                --gradle-log "$log"
+            fi
+          done
 
       - name: Upload API 34 emulator JUnit and acceptance reports
         if: always()
@@ -632,7 +641,7 @@ jobs:
             build/ci-reports/api34-html
             build/ci-reports/api34-acceptance.json
             build/ci-reports/abi-x86_64.json
-            build/ci-reports/gradle-api34.log
+            build/ci-reports/gradle-api34*.log
 
       - name: Upload API 34 Gradle profile reports
         if: always()
