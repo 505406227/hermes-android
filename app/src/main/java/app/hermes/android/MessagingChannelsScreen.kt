@@ -18,6 +18,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -71,22 +72,92 @@ internal fun MessagingChannelsScreen(
     SelfAppControlGuard.ProtectScreen()
     ProtectSetupSecrets(active = true)
     SecureDialogWindowEffect()
+    val saveScopeKey = "${client.scopeKey.length}:${client.scopeKey}|${profile.orEmpty()}"
+    var lastClientRef by remember { mutableStateOf(client) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var selectedTabName by rememberSaveable { mutableStateOf(ChannelFilterTab.ALL.name) }
+    var selectedPlatformId by rememberSaveable(saveScopeKey) { mutableStateOf<String?>(null) }
+    var showTelegramQuickSetup by rememberSaveable(saveScopeKey) { mutableStateOf(false) }
+    var showWhatsAppQuickSetup by rememberSaveable(saveScopeKey) { mutableStateOf(false) }
+    var telegramPendingApplyIds by rememberSaveable(saveScopeKey, stateSaver = pendingPairingIdsSaver) { mutableStateOf(emptySet()) }
+    var whatsAppPendingApplyIds by rememberSaveable(saveScopeKey, stateSaver = pendingPairingIdsSaver) { mutableStateOf(emptySet()) }
+    var manualPlatform by rememberSaveable(saveScopeKey) { mutableStateOf("telegram") }
+    var manualCode by rememberSaveable(saveScopeKey) { mutableStateOf("") }
+    LaunchedEffect(client) {
+        if (lastClientRef !== client) {
+            lastClientRef = client
+            selectedPlatformId = null
+            showTelegramQuickSetup = false
+            showWhatsAppQuickSetup = false
+            manualPlatform = "telegram"
+            manualCode = ""
+        }
+    }
+    val clientMatchesActive = lastClientRef === client
+
+    key(client, profile) {
+        MessagingChannelsScreenContent(
+            client = client,
+            profile = profile,
+            onBack = onBack,
+            beforeWrite = beforeWrite,
+            query = query,
+            onQueryChange = { query = it },
+            selectedTabName = selectedTabName,
+            onSelectedTabNameChange = { selectedTabName = it },
+            selectedPlatformId = if (clientMatchesActive) selectedPlatformId else null,
+            onSelectedPlatformIdChange = { selectedPlatformId = it },
+            showTelegramQuickSetup = clientMatchesActive && showTelegramQuickSetup,
+            onShowTelegramQuickSetupChange = { showTelegramQuickSetup = it },
+            showWhatsAppQuickSetup = clientMatchesActive && showWhatsAppQuickSetup,
+            onShowWhatsAppQuickSetupChange = { showWhatsAppQuickSetup = it },
+            telegramPendingApplyIds = telegramPendingApplyIds,
+            onTelegramPendingApplyIdsChange = { telegramPendingApplyIds = it },
+            whatsAppPendingApplyIds = whatsAppPendingApplyIds,
+            onWhatsAppPendingApplyIdsChange = { whatsAppPendingApplyIds = it },
+            manualPlatform = if (clientMatchesActive) manualPlatform else "telegram",
+            onManualPlatformChange = { manualPlatform = it },
+            manualCode = if (clientMatchesActive) manualCode else "",
+            onManualCodeChange = { manualCode = it },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MessagingChannelsScreenContent(
+    client: MessagingChannelsClient,
+    profile: String?,
+    onBack: () -> Unit,
+    beforeWrite: () -> Unit,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    selectedTabName: String,
+    onSelectedTabNameChange: (String) -> Unit,
+    selectedPlatformId: String?,
+    onSelectedPlatformIdChange: (String?) -> Unit,
+    showTelegramQuickSetup: Boolean,
+    onShowTelegramQuickSetupChange: (Boolean) -> Unit,
+    showWhatsAppQuickSetup: Boolean,
+    onShowWhatsAppQuickSetupChange: (Boolean) -> Unit,
+    telegramPendingApplyIds: Set<String>,
+    onTelegramPendingApplyIdsChange: (Set<String>) -> Unit,
+    whatsAppPendingApplyIds: Set<String>,
+    onWhatsAppPendingApplyIdsChange: (Set<String>) -> Unit,
+    manualPlatform: String,
+    onManualPlatformChange: (String) -> Unit,
+    manualCode: String,
+    onManualCodeChange: (String) -> Unit,
+) {
     val scope = rememberCoroutineScope()
-    var snapshot by remember(profile) { mutableStateOf<MessagingPlatformsSnapshot?>(null) }
-    var pairing by remember(profile) { mutableStateOf<PairingSnapshot?>(null) }
-    var pairingError by remember(profile) { mutableStateOf<String?>(null) }
-    var relay by remember(profile) { mutableStateOf<RelayLinksSnapshot?>(null) }
-    var relayError by remember(profile) { mutableStateOf<String?>(null) }
+    var snapshot by remember { mutableStateOf<MessagingPlatformsSnapshot?>(null) }
+    var pairing by remember { mutableStateOf<PairingSnapshot?>(null) }
+    var pairingError by remember { mutableStateOf<String?>(null) }
+    var relay by remember { mutableStateOf<RelayLinksSnapshot?>(null) }
+    var relayError by remember { mutableStateOf<String?>(null) }
     var refreshing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var banner by remember { mutableStateOf<String?>(null) }
-    var query by rememberSaveable { mutableStateOf("") }
-    var selectedTabName by rememberSaveable { mutableStateOf(ChannelFilterTab.ALL.name) }
-    var selectedPlatformId by rememberSaveable { mutableStateOf<String?>(null) }
-    var showTelegramQuickSetup by rememberSaveable(profile) { mutableStateOf(false) }
-    var showWhatsAppQuickSetup by rememberSaveable(profile) { mutableStateOf(false) }
-    var telegramPendingApplyIds by rememberSaveable(profile, stateSaver = pendingPairingIdsSaver) { mutableStateOf(emptySet()) }
-    var whatsAppPendingApplyIds by rememberSaveable(profile, stateSaver = pendingPairingIdsSaver) { mutableStateOf(emptySet()) }
     var installingCatalogName by remember { mutableStateOf<String?>(null) }
     var revision by remember { mutableIntStateOf(0) }
 
@@ -156,9 +227,9 @@ internal fun MessagingChannelsScreen(
             platform = editingPlatform,
             profile = profile,
             beforeWrite = beforeWrite,
-            onBack = { selectedPlatformId = null },
-            onOpenTelegramQuickSetup = { showTelegramQuickSetup = true },
-            onOpenWhatsAppQuickSetup = { showWhatsAppQuickSetup = true },
+            onBack = { onSelectedPlatformIdChange(null) },
+            onOpenTelegramQuickSetup = { onShowTelegramQuickSetupChange(true) },
+            onOpenWhatsAppQuickSetup = { onShowWhatsAppQuickSetupChange(true) },
             onUpdated = { message ->
                 banner = message
                 revision++
@@ -186,14 +257,14 @@ internal fun MessagingChannelsScreen(
                     text = "Telegram 快速配置",
                     leadingIcon = AppIconName.Sparkle,
                     style = HermesButtonStyle.Primary,
-                    onClick = { showTelegramQuickSetup = true },
+                    onClick = { onShowTelegramQuickSetupChange(true) },
                     modifier = Modifier.testTag("channels-telegram-quick-setup"),
                 )
                 HermesButton(
                     text = "WhatsApp 扫码绑定",
                     leadingIcon = AppIconName.Share,
                     style = HermesButtonStyle.Tonal,
-                    onClick = { showWhatsAppQuickSetup = true },
+                    onClick = { onShowWhatsAppQuickSetupChange(true) },
                     modifier = Modifier.testTag("channels-whatsapp-quick-setup"),
                 )
             }
@@ -201,7 +272,7 @@ internal fun MessagingChannelsScreen(
             val searchFocus = LocalFocusManager.current
             CatalogSearchBar(
                 query = query,
-                onQueryChange = { query = it },
+                onQueryChange = onQueryChange,
                 placeholder = "搜索 Telegram、飞书、微信、Discord、邮件...",
                 inputModifier = Modifier.testTag("channels-search"),
                 onSearch = { searchFocus.clearFocus() },
@@ -224,7 +295,7 @@ internal fun MessagingChannelsScreen(
                         label = tab.label,
                         selected = tab == selectedTab,
                         count = count,
-                        onClick = { selectedTabName = tab.name },
+                        onClick = { onSelectedTabNameChange(tab.name) },
                     )
                 }
             }
@@ -243,6 +314,10 @@ internal fun MessagingChannelsScreen(
                     pairingError = pairingError,
                     relay = relay,
                     relayError = relayError,
+                    manualPlatform = manualPlatform,
+                    onManualPlatformChange = onManualPlatformChange,
+                    manualCode = manualCode,
+                    onManualCodeChange = onManualCodeChange,
                     onChanged = { msg ->
                         banner = msg
                         revision++
@@ -295,7 +370,7 @@ internal fun MessagingChannelsScreen(
                                     AppIcon(AppIconName.ChevronRight, size = 16.dp)
                                 }
                             },
-                            onClick = { selectedPlatformId = item.id },
+                            onClick = { onSelectedPlatformIdChange(item.id) },
                         )
                     }
                 }
@@ -350,7 +425,9 @@ internal fun MessagingChannelsScreen(
                                             scope.launch {
                                                 try {
                                                     beforeWrite()
+                                                    if (!isActive) return@launch
                                                     val res = client.installCatalogPlatform(item.name, profile)
+                                                    if (!isActive) return@launch
                                                     if (res.ok) {
                                                         banner =
                                                             if (res.restartRequired) {
@@ -365,9 +442,9 @@ internal fun MessagingChannelsScreen(
                                                 } catch (cancelled: CancellationException) {
                                                     throw cancelled
                                                 } catch (failure: Exception) {
-                                                    error = failure.message ?: "安装渠道插件失败"
+                                                    if (isActive) error = failure.message ?: "安装渠道插件失败"
                                                 } finally {
-                                                    installingCatalogName = null
+                                                    if (isActive) installingCatalogName = null
                                                 }
                                             }
                                         },
@@ -387,8 +464,8 @@ internal fun MessagingChannelsScreen(
             profile = profile,
             beforeWrite = beforeWrite,
             pendingApplyPairingIds = telegramPendingApplyIds,
-            onPendingApplyPairingIdsChange = { telegramPendingApplyIds = it },
-            onDismiss = { showTelegramQuickSetup = false },
+            onPendingApplyPairingIdsChange = onTelegramPendingApplyIdsChange,
+            onDismiss = { onShowTelegramQuickSetupChange(false) },
             onCompleted = {
                 banner = "Telegram 快速配置已完成"
                 revision++
@@ -401,8 +478,8 @@ internal fun MessagingChannelsScreen(
             profile = profile,
             beforeWrite = beforeWrite,
             pendingApplyPairingIds = whatsAppPendingApplyIds,
-            onPendingApplyPairingIdsChange = { whatsAppPendingApplyIds = it },
-            onDismiss = { showWhatsAppQuickSetup = false },
+            onPendingApplyPairingIdsChange = onWhatsAppPendingApplyIdsChange,
+            onDismiss = { onShowWhatsAppQuickSetupChange(false) },
             onCompleted = {
                 banner = "WhatsApp 扫码绑定已完成"
                 revision++
@@ -536,16 +613,41 @@ private fun MessagingPlatformDetailScreen(
     onUpdated: (String) -> Unit,
     beforeWrite: () -> Unit = {},
 ) {
+    key(client, profile, platform.id) {
+        MessagingPlatformDetailScreenContent(
+            client = client,
+            platform = platform,
+            profile = profile,
+            onBack = onBack,
+            onOpenTelegramQuickSetup = onOpenTelegramQuickSetup,
+            onOpenWhatsAppQuickSetup = onOpenWhatsAppQuickSetup,
+            onUpdated = onUpdated,
+            beforeWrite = beforeWrite,
+        )
+    }
+}
+
+@Composable
+private fun MessagingPlatformDetailScreenContent(
+    client: MessagingChannelsClient,
+    platform: MessagingPlatformItem,
+    profile: String?,
+    onBack: () -> Unit,
+    onOpenTelegramQuickSetup: () -> Unit,
+    onOpenWhatsAppQuickSetup: () -> Unit,
+    onUpdated: (String) -> Unit,
+    beforeWrite: () -> Unit = {},
+) {
     ProtectSetupSecrets(active = true)
     SecureDialogWindowEffect()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var enabled by remember(platform.id) { mutableStateOf(platform.enabled) }
-    var lastRemoteEnabled by remember(platform.id) { mutableStateOf(platform.enabled) }
-    var enabledDirty by remember(platform.id) { mutableStateOf(false) }
-    var enabledConflict by remember(platform.id) { mutableStateOf(false) }
+    var enabled by remember { mutableStateOf(platform.enabled) }
+    var lastRemoteEnabled by remember { mutableStateOf(platform.enabled) }
+    var enabledDirty by remember { mutableStateOf(false) }
+    var enabledConflict by remember { mutableStateOf(false) }
     val initialValues =
-        remember(platform.id) {
+        remember {
             mutableStateMapOf<String, String>().apply {
                 platform.envVars.forEach { field ->
                     put(field.key, if (field.isList && field.value != null) field.value else "")
@@ -553,7 +655,7 @@ private fun MessagingPlatformDetailScreen(
             }
         }
     val draftValues =
-        remember(platform.id) {
+        remember {
             mutableStateMapOf<String, String>().apply {
                 platform.envVars.forEach { field ->
                     // Never populate secret fields with redacted preview strings!
@@ -565,9 +667,9 @@ private fun MessagingPlatformDetailScreen(
                 }
             }
         }
-    val dirtyKeys = remember(platform.id) { mutableStateMapOf<String, Boolean>() }
-    val clearedKeys = remember(platform.id) { mutableStateMapOf<String, Boolean>() }
-    var conflictKeys by remember(platform.id) { mutableStateOf(emptySet<String>()) }
+    val dirtyKeys = remember { mutableStateMapOf<String, Boolean>() }
+    val clearedKeys = remember { mutableStateMapOf<String, Boolean>() }
+    var conflictKeys by remember { mutableStateOf(emptySet<String>()) }
     LaunchedEffect(platform.id, platform.envVars) {
         val merged =
             mergeRefreshedMessagingChannelValues(
@@ -592,7 +694,7 @@ private fun MessagingPlatformDetailScreen(
         }
         lastRemoteEnabled = platform.enabled
     }
-    var showAdvanced by rememberSaveable(platform.id) { mutableStateOf(false) }
+    var showAdvanced by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var testResult by remember { mutableStateOf<MessagingPlatformTestResult?>(null) }
@@ -622,6 +724,7 @@ private fun MessagingPlatformDetailScreen(
         scope.launch {
             try {
                 beforeWrite()
+                if (!isActive) return@launch
                 val res =
                     client.updatePlatform(
                         platformId = platform.id,
@@ -630,6 +733,7 @@ private fun MessagingPlatformDetailScreen(
                         clearEnvKeys = clearList,
                         profile = profile,
                     )
+                if (!isActive) return@launch
                 if (!res.ok || res.platform != platform.id) {
                     error = "服务端未返回明确保存确认，当前草稿已保留，请刷新核对。"
                     return@launch
@@ -665,9 +769,9 @@ private fun MessagingPlatformDetailScreen(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                error = failure.message ?: "保存渠道配置失败"
+                if (isActive) error = failure.message ?: "保存渠道配置失败"
             } finally {
-                busy = false
+                if (isActive) busy = false
             }
         }
     }
@@ -878,13 +982,15 @@ private fun MessagingPlatformDetailScreen(
                     scope.launch {
                         try {
                             beforeWrite()
-                            testResult = client.testPlatform(platform.id, profile)
+                            if (!isActive) return@launch
+                            val res = client.testPlatform(platform.id, profile)
+                            if (isActive) testResult = res
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (failure: Exception) {
-                            error = failure.message ?: "连通性测试失败"
+                            if (isActive) error = failure.message ?: "连通性测试失败"
                         } finally {
-                            busy = false
+                            if (isActive) busy = false
                         }
                     }
                 },
@@ -983,6 +1089,174 @@ private fun EnvVarFieldRow(
     }
 }
 
+internal sealed interface RelayLinkPollStepResult {
+    data class ContinueWaiting(
+        val statusText: String,
+    ) : RelayLinkPollStepResult
+
+    data class Linked(
+        val message: String,
+    ) : RelayLinkPollStepResult
+
+    data class Terminated(
+        val message: String,
+    ) : RelayLinkPollStepResult
+}
+
+private fun localizeServiceIssue(issue: ServiceIssue): String =
+    when (issue) {
+        ServiceIssue.OFFLINE -> "设备当前离线"
+        ServiceIssue.APP_RESTRICTED -> "应用网络访问受限"
+        ServiceIssue.CAPTIVE_PORTAL -> "当前网络需要登录认证"
+        ServiceIssue.DNS -> "无法解析服务器地址"
+        ServiceIssue.CONNECTION -> "无法连接服务器"
+        ServiceIssue.TLS -> "安全连接校验失败"
+        ServiceIssue.TIMEOUT -> "请求超时"
+        ServiceIssue.INTERRUPTED -> "连接已中断"
+        ServiceIssue.AUTHENTICATION -> "登录已失效，请重新登录后再绑定"
+        ServiceIssue.PERMISSION -> "无权查询绑定状态"
+        ServiceIssue.RATE_LIMITED -> "请求过于频繁"
+        ServiceIssue.SERVER -> "服务端暂时异常"
+        ServiceIssue.UNSUPPORTED -> "当前服务端不支持查询中继绑定状态"
+        ServiceIssue.REJECTED -> "服务端拒绝了该查询请求"
+        ServiceIssue.INVALID_RESPONSE -> "服务端返回了无效响应"
+        ServiceIssue.GATEWAY_STOPPED -> "网关当前未运行"
+    }
+
+internal fun resolveRelayLinkPollStep(
+    platform: String,
+    code: String,
+    result: RelayLinkPollResult,
+): RelayLinkPollStepResult =
+    when (classifyRelayLinkStatus(result.status)) {
+        RelayLinkPollOutcome.LINKED -> {
+            val target =
+                result.displayName?.takeIf(String::isNotBlank)
+                    ?: result.platformUserId?.takeIf(String::isNotBlank)
+            val message =
+                if (target != null) {
+                    "已完成 $platform 中继绑定：$target"
+                } else {
+                    "已完成 $platform 中继绑定"
+                }
+            RelayLinkPollStepResult.Linked(message)
+        }
+        RelayLinkPollOutcome.PENDING ->
+            RelayLinkPollStepResult.ContinueWaiting("正在等待你在 $platform 中发送指令完成绑定…")
+        RelayLinkPollOutcome.EXPIRED ->
+            RelayLinkPollStepResult.Terminated("绑定码已过期，请重新生成")
+        RelayLinkPollOutcome.NOT_FOUND ->
+            RelayLinkPollStepResult.Terminated("未找到该绑定码，可能已失效，请重新生成")
+        RelayLinkPollOutcome.TERMINAL_ERROR -> {
+            val safeStatus =
+                sanitizeFreeTextHostPaths(result.status)
+                    .trim()
+                    .take(64)
+                    .ifBlank { "未知" }
+            RelayLinkPollStepResult.Terminated("绑定已终止（状态：$safeStatus），请重新生成")
+        }
+    }
+
+internal sealed interface RelayLinkPollFailureAction {
+    data class Stop(
+        val message: String,
+    ) : RelayLinkPollFailureAction
+
+    data class Retry(
+        val warning: String,
+        val delayMs: Long,
+    ) : RelayLinkPollFailureAction
+}
+
+internal fun resolveRelayLinkPollFailure(
+    failure: Throwable,
+    defaultRetryDelayMs: Long = 3_000L,
+    nowMs: Long = System.currentTimeMillis(),
+    nowElapsedMs: Long = System.nanoTime() / 1_000_000L,
+): RelayLinkPollFailureAction {
+    if (failure is ServiceReadDeferred) {
+        when (failure.issue) {
+            ServiceIssue.AUTHENTICATION,
+            ServiceIssue.PERMISSION,
+            ServiceIssue.UNSUPPORTED,
+            -> return RelayLinkPollFailureAction.Stop(localizeServiceIssue(failure.issue))
+            else -> {
+                val delayMs =
+                    resolveOnboardingPollRetryDelayMs(
+                        failure = failure,
+                        defaultMs = defaultRetryDelayMs,
+                        nowMs = nowMs,
+                        nowElapsedMs = nowElapsedMs,
+                    )
+                return RelayLinkPollFailureAction.Retry(
+                    warning = "暂无法查询绑定状态（${localizeServiceIssue(failure.issue)}），将在 ${(delayMs + 999L) / 1_000L} 秒后重试",
+                    delayMs = delayMs,
+                )
+            }
+        }
+    }
+    if (failure is AuthRefreshBackoffApiException || failure is AuthRefreshBackoffException) {
+        val detail =
+            failure.message
+                ?.takeIf(String::isNotBlank)
+                ?.let { sanitizeFreeTextHostPaths(it).take(160) }
+                ?: "认证状态正在刷新"
+        val delayMs =
+            resolveOnboardingPollRetryDelayMs(
+                failure = failure,
+                defaultMs = defaultRetryDelayMs,
+                nowMs = nowMs,
+                nowElapsedMs = nowElapsedMs,
+            )
+        return RelayLinkPollFailureAction.Retry(
+            warning = "暂无法查询绑定状态（$detail），将在 ${(delayMs + 999L) / 1_000L} 秒后重试",
+            delayMs = delayMs,
+        )
+    }
+    val detail =
+        failure.message
+            ?.takeIf(String::isNotBlank)
+            ?.let { sanitizeFreeTextHostPaths(it).take(160) }
+    val suffix = detail?.let { "：$it" }.orEmpty()
+    if (failure is ApiException) {
+        when (failure.httpCode) {
+            401 -> return RelayLinkPollFailureAction.Stop("登录已失效，请重新登录后再绑定$suffix")
+            403 -> return RelayLinkPollFailureAction.Stop("无权查询绑定状态$suffix")
+            404 -> return RelayLinkPollFailureAction.Stop("未找到该绑定码，可能已失效，请重新生成")
+            410 -> return RelayLinkPollFailureAction.Stop("绑定码已过期，请重新生成")
+            405, 501 -> return RelayLinkPollFailureAction.Stop("当前服务端不支持查询中继绑定状态$suffix")
+            400, 422 -> return RelayLinkPollFailureAction.Stop("绑定请求或绑定码无效$suffix")
+            407 -> return RelayLinkPollFailureAction.Stop("代理认证失败，已停止等待$suffix")
+            else ->
+                if (!failure.retryable) {
+                    return RelayLinkPollFailureAction.Stop("无法继续查询绑定状态，已停止等待$suffix")
+                }
+        }
+    }
+    val delayMs =
+        resolveOnboardingPollRetryDelayMs(
+            failure = failure,
+            defaultMs = defaultRetryDelayMs,
+            nowMs = nowMs,
+            nowElapsedMs = nowElapsedMs,
+        )
+    return RelayLinkPollFailureAction.Retry(
+        warning = "暂无法查询绑定状态（${detail ?: "网络或服务暂时不可用"}），将在 ${(delayMs + 999L) / 1_000L} 秒后重试",
+        delayMs = delayMs,
+    )
+}
+
+internal fun resolveSafeRelayDmLink(
+    issuedDmLink: String?,
+    platformDmLink: String?,
+): String? {
+    val candidate =
+        issuedDmLink?.trim()?.takeIf(String::isNotEmpty)
+            ?: platformDmLink?.trim()?.takeIf(String::isNotEmpty)
+            ?: return null
+    return candidate.takeIf(::isSafeHttpsDocsUrl)
+}
+
 @Composable
 private fun MessagingPairingAndRelaySection(
     client: MessagingChannelsClient,
@@ -991,18 +1265,72 @@ private fun MessagingPairingAndRelaySection(
     pairingError: String?,
     relay: RelayLinksSnapshot?,
     relayError: String?,
+    manualPlatform: String,
+    onManualPlatformChange: (String) -> Unit,
+    manualCode: String,
+    onManualCodeChange: (String) -> Unit,
     onChanged: (String) -> Unit,
     onError: (String) -> Unit,
     beforeWrite: () -> Unit = {},
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var manualPlatform by rememberSaveable { mutableStateOf("telegram") }
-    var manualCode by rememberSaveable { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var confirmClearPending by remember(profile) { mutableStateOf(false) }
-    var confirmRevoke by remember(profile) { mutableStateOf<PairingApprovedUser?>(null) }
-    var confirmUnlinkRelay by remember(profile) { mutableStateOf<RelayLinkedAccount?>(null) }
-    var activeRelayCode by remember(profile) { mutableStateOf<RelayLinkCodeResult?>(null) }
+    var busy by remember(client, profile) { mutableStateOf(false) }
+    var confirmClearPending by remember(client, profile) { mutableStateOf(false) }
+    var confirmRevoke by remember(client, profile) { mutableStateOf<PairingApprovedUser?>(null) }
+    var confirmUnlinkRelay by remember(client, profile) { mutableStateOf<RelayLinkedAccount?>(null) }
+    var activeRelayCode by remember(client, profile) { mutableStateOf<RelayLinkCodeResult?>(null) }
+    var relayPollGeneration by remember(client, profile) { mutableIntStateOf(0) }
+    var relayPollStatus by remember(client, profile) { mutableStateOf<String?>(null) }
+    var relayPollError by remember(client, profile) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(client, profile, activeRelayCode?.code, relayPollGeneration) {
+        val issued = activeRelayCode ?: return@LaunchedEffect
+        val code = issued.code
+        val capturedGen = relayPollGeneration
+        while (isActive) {
+            try {
+                val res = client.pollRelayLinkState(code)
+                if (capturedGen != relayPollGeneration || activeRelayCode?.code != code) break
+                when (val step = resolveRelayLinkPollStep(issued.platform, code, res)) {
+                    is RelayLinkPollStepResult.Linked -> {
+                        activeRelayCode = null
+                        relayPollStatus = null
+                        relayPollError = null
+                        onChanged(step.message)
+                        break
+                    }
+                    is RelayLinkPollStepResult.Terminated -> {
+                        activeRelayCode = null
+                        relayPollStatus = null
+                        relayPollError = step.message
+                        break
+                    }
+                    is RelayLinkPollStepResult.ContinueWaiting -> {
+                        relayPollStatus = step.statusText
+                        relayPollError = null
+                        delay(2_500L)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (capturedGen != relayPollGeneration || activeRelayCode?.code != code) break
+                when (val action = resolveRelayLinkPollFailure(failure, defaultRetryDelayMs = 3_000L)) {
+                    is RelayLinkPollFailureAction.Stop -> {
+                        activeRelayCode = null
+                        relayPollStatus = null
+                        relayPollError = action.message
+                        break
+                    }
+                    is RelayLinkPollFailureAction.Retry -> {
+                        relayPollError = action.warning
+                        delay(action.delayMs)
+                    }
+                }
+            }
+        }
+    }
 
     SettingsSectionHeader("待审批配对请求 (${pairing?.pending?.size ?: 0})")
     pairingError?.let {
@@ -1031,6 +1359,7 @@ private fun MessagingPairingAndRelaySection(
                                 scope.launch {
                                     try {
                                         beforeWrite()
+                                        if (!isActive) return@launch
                                         val res =
                                             client.approvePairing(
                                                 req.platform,
@@ -1038,6 +1367,7 @@ private fun MessagingPairingAndRelaySection(
                                                 code = req.code,
                                                 profile = profile,
                                             )
+                                        if (!isActive) return@launch
                                         if (!res.ok) {
                                             onError("服务端未确认批准 ${req.platform} 用户配对，请刷新核对")
                                         } else {
@@ -1047,9 +1377,9 @@ private fun MessagingPairingAndRelaySection(
                                     } catch (cancelled: CancellationException) {
                                         throw cancelled
                                     } catch (ex: Exception) {
-                                        onError(ex.message ?: "批准配对失败")
+                                        if (isActive) onError(ex.message ?: "批准配对失败")
                                     } finally {
-                                        busy = false
+                                        if (isActive) busy = false
                                     }
                                 }
                             },
@@ -1075,14 +1405,14 @@ private fun MessagingPairingAndRelaySection(
     ) {
         OutlinedTextField(
             value = manualPlatform,
-            onValueChange = { manualPlatform = it },
+            onValueChange = onManualPlatformChange,
             label = { Text("平台") },
             singleLine = true,
             modifier = Modifier.weight(0.9f),
         )
         OutlinedTextField(
             value = manualCode,
-            onValueChange = { manualCode = it },
+            onValueChange = onManualCodeChange,
             label = { Text("配对码") },
             singleLine = true,
             modifier = Modifier.weight(1.1f),
@@ -1096,11 +1426,13 @@ private fun MessagingPairingAndRelaySection(
                 scope.launch {
                     try {
                         beforeWrite()
+                        if (!isActive) return@launch
                         val res = client.approvePairing(manualPlatform, code = manualCode, profile = profile)
+                        if (!isActive) return@launch
                         if (!res.ok) {
                             onError("服务端未确认批准 $manualPlatform 配对码，请核对后重试")
                         } else {
-                            manualCode = ""
+                            onManualCodeChange("")
                             val approvedLabel = res.username ?: res.userId
                             val suffix = approvedLabel?.let { "：$it" }.orEmpty()
                             onChanged("已批准 $manualPlatform 配对码$suffix")
@@ -1108,9 +1440,9 @@ private fun MessagingPairingAndRelaySection(
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (ex: Exception) {
-                        onError(ex.message ?: "批准配对码失败")
+                        if (isActive) onError(ex.message ?: "批准配对码失败")
                     } finally {
-                        busy = false
+                        if (isActive) busy = false
                     }
                 }
             },
@@ -1140,7 +1472,12 @@ private fun MessagingPairingAndRelaySection(
         }
     }
 
-    if (!relayError.isNullOrBlank() || (relay != null && relay.platforms.isNotEmpty())) {
+    if (
+        activeRelayCode != null ||
+        !relayError.isNullOrBlank() ||
+        !relayPollError.isNullOrBlank() ||
+        (relay != null && relay.platforms.isNotEmpty())
+    ) {
         SettingsSectionHeader("团队网关中继绑定 (Relay)")
         relayError?.let {
             SettingsNoticeCard(
@@ -1148,11 +1485,63 @@ private fun MessagingPairingAndRelaySection(
                 tone = if (relay != null) HermesBadgeTone.Warning else HermesBadgeTone.Danger,
             )
         }
-        activeRelayCode?.let { issued ->
-            SettingsNoticeCard(
-                text = "请在 ${issued.platform} 中向共享 Bot 发送：${issued.command}",
-                tone = HermesBadgeTone.Primary,
-            )
+        val currentRelayCode = activeRelayCode
+        if (currentRelayCode != null) {
+            val issuedPlatform = relay?.platforms?.firstOrNull { it.platform == currentRelayCode.platform }
+            val safeDmLink = resolveSafeRelayDmLink(currentRelayCode.dmLink, issuedPlatform?.botDmLink)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SettingsNoticeCard(
+                    text = "请在 ${currentRelayCode.platform} 中向共享 Bot 发送：${currentRelayCode.command}",
+                    tone = HermesBadgeTone.Primary,
+                )
+                Text(
+                    text = relayPollStatus ?: "正在等待你在 ${currentRelayCode.platform} 中发送指令完成绑定…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                relayPollError?.let { warning ->
+                    SettingsNoticeCard(
+                        text = warning,
+                        tone = HermesBadgeTone.Warning,
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (safeDmLink != null) {
+                        HermesButton(
+                            text = "打开 Bot 对话",
+                            style = HermesButtonStyle.Tonal,
+                            leadingIcon = AppIconName.Browser,
+                            onClick = {
+                                if (!openExternalDocsUrl(context, safeDmLink)) {
+                                    onError("无法打开机器人对话链接，请检查浏览器设置")
+                                }
+                            },
+                            modifier = Modifier.testTag("relay-open-dm-link"),
+                        )
+                    }
+                    HermesButton(
+                        text = "取消等待",
+                        style = HermesButtonStyle.Text,
+                        onClick = {
+                            relayPollGeneration++
+                            activeRelayCode = null
+                            relayPollStatus = null
+                            relayPollError = null
+                        },
+                        modifier = Modifier.testTag("relay-cancel-wait"),
+                    )
+                }
+            }
+        } else {
+            relayPollError?.let { terminalMessage ->
+                SettingsNoticeCard(
+                    text = terminalMessage,
+                    tone = HermesBadgeTone.Danger,
+                )
+            }
         }
         relay?.platforms.orEmpty().forEach { rp ->
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1169,16 +1558,31 @@ private fun MessagingPairingAndRelaySection(
                         onClick = {
                             if (busy) return@HermesButton
                             busy = true
+                            val capturedGenBefore = relayPollGeneration
                             scope.launch {
+                                var issuedGen: Int? = null
                                 try {
                                     beforeWrite()
-                                    activeRelayCode = client.requestRelayLink(rp.platform)
+                                    if (!isActive || capturedGenBefore != relayPollGeneration) return@launch
+                                    val gen = ++relayPollGeneration
+                                    issuedGen = gen
+                                    activeRelayCode = null
+                                    relayPollStatus = null
+                                    relayPollError = null
+                                    val issued = client.requestRelayLink(rp.platform)
+                                    if (isActive && gen == relayPollGeneration) {
+                                        activeRelayCode = issued
+                                        relayPollStatus = "正在等待你在 ${issued.platform} 中发送指令完成绑定…"
+                                        relayPollError = null
+                                    }
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } catch (ex: Exception) {
-                                    onError(ex.message ?: "生成中继绑定码失败")
+                                    if (isActive && (issuedGen ?: capturedGenBefore) == relayPollGeneration) {
+                                        onError(ex.message ?: "生成中继绑定码失败")
+                                    }
                                 } finally {
-                                    busy = false
+                                    if (isActive) busy = false
                                 }
                             }
                         },
@@ -1217,14 +1621,15 @@ private fun MessagingPairingAndRelaySection(
                 scope.launch {
                     try {
                         beforeWrite()
+                        if (!isActive) return@launch
                         val cleared = client.clearPendingPairing(profile)
-                        onChanged("已清空 $cleared 条待审批请求")
+                        if (isActive) onChanged("已清空 $cleared 条待审批请求")
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (ex: Exception) {
-                        onError(ex.message ?: "清空待审批失败")
+                        if (isActive) onError(ex.message ?: "清空待审批失败")
                     } finally {
-                        busy = false
+                        if (isActive) busy = false
                     }
                 }
             },
@@ -1245,7 +1650,9 @@ private fun MessagingPairingAndRelaySection(
                 scope.launch {
                     try {
                         beforeWrite()
+                        if (!isActive) return@launch
                         val revoked = client.revokePairing(user.platform, user.userId, profile = profile)
+                        if (!isActive) return@launch
                         if (!revoked) {
                             onError("服务端未确认撤销 ${user.userId} 的配对授权，请刷新核对")
                         } else {
@@ -1254,9 +1661,9 @@ private fun MessagingPairingAndRelaySection(
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (ex: Exception) {
-                        onError(ex.message ?: "撤销授权失败")
+                        if (isActive) onError(ex.message ?: "撤销授权失败")
                     } finally {
-                        busy = false
+                        if (isActive) busy = false
                     }
                 }
             },
@@ -1277,7 +1684,9 @@ private fun MessagingPairingAndRelaySection(
                 scope.launch {
                     try {
                         beforeWrite()
+                        if (!isActive) return@launch
                         val unlinked = client.unlinkRelayAccount(acc.platform, acc.platformUserId)
+                        if (!isActive) return@launch
                         if (!unlinked) {
                             onError("服务端未确认解绑 ${acc.platform} 账号，请刷新核对")
                         } else {
@@ -1286,9 +1695,9 @@ private fun MessagingPairingAndRelaySection(
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (ex: Exception) {
-                        onError(ex.message ?: "解绑失败")
+                        if (isActive) onError(ex.message ?: "解绑失败")
                     } finally {
-                        busy = false
+                        if (isActive) busy = false
                     }
                 }
             },

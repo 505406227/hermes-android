@@ -384,4 +384,168 @@ class MessagingChannelsScreenDiffTest {
                 }
             }
         }
+
+    @Test
+    fun relayLinkPollStepFailureActionsAndSafeDmLinkHandleTerminalAuthAndBackoff() {
+        val linkedByName =
+            resolveRelayLinkPollStep(
+                platform = "telegram",
+                code = "CODE9",
+                result = RelayLinkPollResult("CODE9", "completed", platformUserId = "u-42", displayName = "Alice"),
+            )
+        assertEquals(RelayLinkPollStepResult.Linked("已完成 telegram 中继绑定：Alice"), linkedByName)
+
+        val linkedByUser =
+            resolveRelayLinkPollStep(
+                platform = "telegram",
+                code = "CODE9",
+                result = RelayLinkPollResult("CODE9", "confirmed", platformUserId = "u-42", displayName = " "),
+            )
+        assertEquals(RelayLinkPollStepResult.Linked("已完成 telegram 中继绑定：u-42"), linkedByUser)
+
+        val linkedByCode =
+            resolveRelayLinkPollStep(
+                platform = "telegram",
+                code = "CODE9",
+                result = RelayLinkPollResult("CODE9", "linked", platformUserId = null, displayName = null),
+            )
+        assertEquals(RelayLinkPollStepResult.Linked("已完成 telegram 中继绑定"), linkedByCode)
+
+        val pendingStep = resolveRelayLinkPollStep("telegram", "CODE9", RelayLinkPollResult("CODE9", "pending"))
+        assertTrue(pendingStep is RelayLinkPollStepResult.ContinueWaiting)
+        val waitingStep = resolveRelayLinkPollStep("telegram", "CODE9", RelayLinkPollResult("CODE9", "waiting"))
+        assertTrue(waitingStep is RelayLinkPollStepResult.ContinueWaiting)
+        assertEquals(
+            RelayLinkPollStepResult.Terminated("绑定码已过期，请重新生成"),
+            resolveRelayLinkPollStep("telegram", "CODE9", RelayLinkPollResult("CODE9", "expired")),
+        )
+        assertEquals(
+            RelayLinkPollStepResult.Terminated("未找到该绑定码，可能已失效，请重新生成"),
+            resolveRelayLinkPollStep("telegram", "CODE9", RelayLinkPollResult("CODE9", "not_found")),
+        )
+        assertEquals(
+            RelayLinkPollStepResult.Terminated("绑定已终止（状态：bogus_state），请重新生成"),
+            resolveRelayLinkPollStep("telegram", "CODE9", RelayLinkPollResult("CODE9", "bogus_state")),
+        )
+        val longPathStatus = "/home/alice/secret/" + "x".repeat(100)
+        val sanitizedTerminal =
+            resolveRelayLinkPollStep("telegram", "CODE9", RelayLinkPollResult("CODE9", longPathStatus))
+                as RelayLinkPollStepResult.Terminated
+        assertFalse(sanitizedTerminal.message.contains("/home/alice"))
+        val extractedStatus =
+            sanitizedTerminal.message
+                .substringAfter("状态：")
+                .substringBefore("）")
+        assertTrue(extractedStatus.length <= 64)
+
+        val stop401 =
+            resolveRelayLinkPollFailure(
+                MessagingChannelsHttpException("expired token", httpCode = 401, retryable = false, maybeAccepted = false),
+            ) as RelayLinkPollFailureAction.Stop
+        assertTrue(stop401.message.contains("登录已失效"))
+        assertTrue(stop401.message.contains("expired token"))
+
+        val stop403 =
+            resolveRelayLinkPollFailure(
+                MessagingChannelsHttpException("", httpCode = 403, retryable = false, maybeAccepted = false),
+            ) as RelayLinkPollFailureAction.Stop
+        assertTrue(stop403.message.contains("无权查询绑定状态"))
+        assertFalse(stop403.message.contains("登录已失效"))
+
+        assertEquals(
+            RelayLinkPollFailureAction.Stop("未找到该绑定码，可能已失效，请重新生成"),
+            resolveRelayLinkPollFailure(
+                MessagingChannelsHttpException("missing", httpCode = 404, retryable = false, maybeAccepted = false),
+            ),
+        )
+        assertEquals(
+            RelayLinkPollFailureAction.Stop("绑定码已过期，请重新生成"),
+            resolveRelayLinkPollFailure(
+                MessagingChannelsHttpException("expired", httpCode = 410, retryable = false, maybeAccepted = false),
+            ),
+        )
+
+        val stop400 =
+            resolveRelayLinkPollFailure(
+                ApiException("无效的绑定码：../bad", httpCode = 400, retryable = false),
+            ) as RelayLinkPollFailureAction.Stop
+        assertTrue(stop400.message.contains("绑定请求或绑定码无效"))
+
+        val stop405 =
+            resolveRelayLinkPollFailure(
+                ApiException("method not allowed", httpCode = 405, retryable = false),
+            ) as RelayLinkPollFailureAction.Stop
+        assertTrue(stop405.message.contains("不支持"))
+
+        val stop422 =
+            resolveRelayLinkPollFailure(
+                ApiException("unprocessable", httpCode = 422, retryable = false),
+            ) as RelayLinkPollFailureAction.Stop
+        assertTrue(stop422.message.contains("绑定请求或绑定码无效"))
+
+        val stop501 =
+            resolveRelayLinkPollFailure(
+                ApiException("not implemented", httpCode = 501, retryable = false),
+            ) as RelayLinkPollFailureAction.Stop
+        assertTrue(stop501.message.contains("不支持"))
+
+        val stopNonRetryable =
+            resolveRelayLinkPollFailure(
+                ApiException("fatal", httpCode = 418, retryable = false),
+            ) as RelayLinkPollFailureAction.Stop
+        assertTrue(stopNonRetryable.message.contains("无法继续查询绑定状态"))
+
+        assertEquals(
+            RelayLinkPollFailureAction.Stop("登录已失效，请重新登录后再绑定"),
+            resolveRelayLinkPollFailure(ServiceReadDeferred(ServiceIssue.AUTHENTICATION, retryAtMs = null)),
+        )
+        assertEquals(
+            RelayLinkPollFailureAction.Stop("无权查询绑定状态"),
+            resolveRelayLinkPollFailure(ServiceReadDeferred(ServiceIssue.PERMISSION, retryAtMs = null)),
+        )
+        assertEquals(
+            RelayLinkPollFailureAction.Stop("当前服务端不支持查询中继绑定状态"),
+            resolveRelayLinkPollFailure(ServiceReadDeferred(ServiceIssue.UNSUPPORTED, retryAtMs = null)),
+        )
+
+        val retry429 =
+            resolveRelayLinkPollFailure(
+                MessagingChannelsHttpException(
+                    message = "slow down",
+                    httpCode = 429,
+                    retryable = true,
+                    maybeAccepted = false,
+                    retryAfterHeader = "15",
+                ),
+            ) as RelayLinkPollFailureAction.Retry
+        assertEquals(15_000L, retry429.delayMs)
+        assertTrue(retry429.warning.contains("15 秒"))
+
+        val retry503Default =
+            resolveRelayLinkPollFailure(
+                MessagingChannelsHttpException("busy", httpCode = 503, retryable = true, maybeAccepted = false),
+            ) as RelayLinkPollFailureAction.Retry
+        assertEquals(3_000L, retry503Default.delayMs)
+
+        val retryDeferred =
+            resolveRelayLinkPollFailure(
+                failure = ServiceReadDeferred(ServiceIssue.RATE_LIMITED, retryAtMs = 1_010_000L),
+                nowElapsedMs = 1_000_000L,
+            ) as RelayLinkPollFailureAction.Retry
+        assertEquals(10_000L, retryDeferred.delayMs)
+        assertTrue(retryDeferred.warning.contains("请求过于频繁"))
+        assertFalse(retryDeferred.warning.contains("RATE_LIMITED"))
+
+        val retryAuthBackoff =
+            resolveRelayLinkPollFailure(
+                AuthRefreshBackoffApiException(AuthRefreshBackoffException(httpCode = 429, retryAfterMs = 6_000L)),
+            ) as RelayLinkPollFailureAction.Retry
+        assertEquals(6_000L, retryAuthBackoff.delayMs)
+
+        assertEquals("https://t.me/TeamHermesBot", resolveSafeRelayDmLink("https://t.me/TeamHermesBot", "https://t.me/OtherBot"))
+        assertEquals("https://t.me/OtherBot", resolveSafeRelayDmLink("   ", "https://t.me/OtherBot"))
+        assertEquals(null, resolveSafeRelayDmLink("javascript:alert(1)", "https://t.me/OtherBot"))
+        assertEquals(null, resolveSafeRelayDmLink(null, "http://insecure.example/bot"))
+        assertEquals(null, resolveSafeRelayDmLink("", null))
+    }
 }

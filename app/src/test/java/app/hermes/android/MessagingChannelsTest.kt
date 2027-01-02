@@ -682,4 +682,96 @@ class MessagingChannelsTest {
                 assertTrue(waStartMissingId.maybeAccepted)
             }
         }
+
+    @Test
+    fun relayLinkPollHandles410And404InvalidJsonAuthErrorsAndClassifiesAllStatuses() =
+        runTest {
+            MockWebServer().use { server ->
+                val client = MessagingChannelsClient(server.url("/"), httpClient)
+
+                server.enqueue(MockResponse().setResponseCode(410).setBody("""{"detail":"expired"}"""))
+                val expired = client.pollRelayLinkState("EXP1")
+                assertEquals("EXP1", expired.code)
+                assertEquals("expired", expired.status)
+                assertEquals("/api/messaging/relay/link/EXP1", server.takeRequest().path)
+
+                server.enqueue(MockResponse().setResponseCode(404).setBody("""{"detail":"not found"}"""))
+                val notFound = client.pollRelayLinkState("MISS1")
+                assertEquals("MISS1", notFound.code)
+                assertEquals("not_found", notFound.status)
+                assertEquals("/api/messaging/relay/link/MISS1", server.takeRequest().path)
+
+                server.enqueue(MockResponse().setResponseCode(200).setBody("not-json"))
+                val badJsonErr = runCatching { client.pollRelayLinkState("BAD1") }.exceptionOrNull() as ApiException
+                assertEquals(502, badJsonErr.httpCode)
+                assertFalse(badJsonErr is MessagingChannelsHttpException)
+                assertTrue(badJsonErr.retryable)
+                server.takeRequest()
+
+                server.enqueue(MockResponse().setResponseCode(401).setBody("""{"detail":"unauthorized"}"""))
+                val auth401 = runCatching { client.pollRelayLinkState("AUTH401") }.exceptionOrNull() as MessagingChannelsHttpException
+                assertEquals(401, auth401.httpCode)
+                server.takeRequest()
+
+                server.enqueue(MockResponse().setResponseCode(403).setBody("""{"detail":"forbidden"}"""))
+                val auth403 = runCatching { client.pollRelayLinkState("AUTH403") }.exceptionOrNull() as MessagingChannelsHttpException
+                assertEquals(403, auth403.httpCode)
+                server.takeRequest()
+
+                server.enqueue(
+                    MockResponse()
+                        .setResponseCode(429)
+                        .setHeader("Retry-After", "12")
+                        .setBody("""{"detail":"slow down"}"""),
+                )
+                val rate429 = runCatching { client.pollRelayLinkState("RATE429") }.exceptionOrNull() as MessagingChannelsHttpException
+                assertEquals(429, rate429.httpCode)
+                assertEquals("12", rate429.retryAfterHeader)
+                server.takeRequest()
+
+                server.enqueue(MockResponse().setResponseCode(503).setBody("""{"detail":"unavailable"}"""))
+                val err503 = runCatching { client.pollRelayLinkState("ERR503") }.exceptionOrNull() as MessagingChannelsHttpException
+                assertEquals(503, err503.httpCode)
+                server.takeRequest()
+
+                server.enqueue(
+                    MockResponse().setResponseCode(200).setBody(
+                        """{"status":"linked","platform_user_id":"888","display_name":"Alice"}""",
+                    ),
+                )
+                val linked = client.pollRelayLinkState("GOOD1")
+                assertEquals("GOOD1", linked.code)
+                assertEquals("linked", linked.status)
+                assertEquals("888", linked.platformUserId)
+                assertEquals("Alice", linked.displayName)
+                server.takeRequest()
+
+                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"code":"../evil","command":"/link ../evil"}"""))
+                val unsafeCodeErr = runCatching { client.requestRelayLink("telegram") }.exceptionOrNull() as ApiException
+                assertEquals(400, unsafeCodeErr.httpCode)
+                server.takeRequest()
+            }
+
+            assertEquals(RelayLinkPollOutcome.LINKED, classifyRelayLinkStatus("linked"))
+            assertEquals(RelayLinkPollOutcome.LINKED, classifyRelayLinkStatus(" LINKED "))
+            assertEquals(RelayLinkPollOutcome.LINKED, classifyRelayLinkStatus("completed"))
+            assertEquals(RelayLinkPollOutcome.LINKED, classifyRelayLinkStatus("Confirmed"))
+
+            assertEquals(RelayLinkPollOutcome.PENDING, classifyRelayLinkStatus("pending"))
+            assertEquals(RelayLinkPollOutcome.PENDING, classifyRelayLinkStatus(" waiting "))
+
+            assertEquals(RelayLinkPollOutcome.EXPIRED, classifyRelayLinkStatus("expired"))
+            assertEquals(RelayLinkPollOutcome.EXPIRED, classifyRelayLinkStatus("EXPIRED"))
+
+            assertEquals(RelayLinkPollOutcome.NOT_FOUND, classifyRelayLinkStatus("not_found"))
+            assertEquals(RelayLinkPollOutcome.NOT_FOUND, classifyRelayLinkStatus("NOT_FOUND"))
+
+            assertEquals(RelayLinkPollOutcome.TERMINAL_ERROR, classifyRelayLinkStatus("cancelled"))
+            assertEquals(RelayLinkPollOutcome.TERMINAL_ERROR, classifyRelayLinkStatus("revoked"))
+            assertEquals(RelayLinkPollOutcome.TERMINAL_ERROR, classifyRelayLinkStatus("error"))
+            assertEquals(RelayLinkPollOutcome.TERMINAL_ERROR, classifyRelayLinkStatus("failed"))
+            assertEquals(RelayLinkPollOutcome.TERMINAL_ERROR, classifyRelayLinkStatus(""))
+            assertEquals(RelayLinkPollOutcome.TERMINAL_ERROR, classifyRelayLinkStatus("   "))
+            assertEquals(RelayLinkPollOutcome.TERMINAL_ERROR, classifyRelayLinkStatus("unknown_future_status"))
+        }
 }
