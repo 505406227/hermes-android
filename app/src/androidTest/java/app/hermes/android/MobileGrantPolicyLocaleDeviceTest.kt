@@ -237,25 +237,45 @@ class MobileGrantPolicyLocaleDeviceTest {
             multiLocaleTestContext.resources.configuration.locales
                 .size(),
         )
-        // Without single-locale pinning, secondary zh-Hans-CN bleeds through for a key missing in German.
-        assertEquals("中文次选不应命中", multiLocaleTestContext.getString(probeId))
+        // Confirm the test APK carries both the default English fallback and the Chinese probe string.
         assertEquals(
             "中文次选不应命中",
             multiLocaleTestContext.forHermesLocale(HermesLocale.ZH_CN).getString(probeId),
         )
+        val pinnedDe = multiLocaleTestContext.forHermesLocale(HermesLocale.DE)
         assertEquals(
-            "English fallback probe",
-            multiLocaleTestContext.forHermesLocale(HermesLocale.DE).getString(probeId),
+            1,
+            pinnedDe.resources.configuration.locales
+                .size(),
         )
+        assertEquals(
+            "de",
+            pinnedDe.resources.configuration.locales[0]
+                .language,
+        )
+        assertEquals("English fallback probe", pinnedDe.getString(probeId))
 
+        var composeLocaleCount = -1
+        var composeLocaleLang = ""
         ui.setContent {
             CompositionLocalProvider(LocalContext provides multiLocaleTestContext) {
                 ProvideHermesLocaleLayoutDirection(effectiveLocale = HermesLocale.DE) {
+                    val pinnedRes = LocalResources.current
+                    composeLocaleCount =
+                        pinnedRes.configuration.locales
+                            .size()
+                    composeLocaleLang =
+                        pinnedRes.configuration.locales[0]
+                            .language
                     Text(stringResource(probeId))
                 }
             }
         }
         ui.onNodeWithText("English fallback probe").assertIsDisplayed()
         ui.onNodeWithText("中文次选不应命中").assertDoesNotExist()
+        ui.runOnIdle {
+            assertEquals(1, composeLocaleCount)
+            assertEquals("de", composeLocaleLang)
+        }
     }
 }
