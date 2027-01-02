@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.content.Context
+import android.content.Intent
 import android.content.res.Resources
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -19,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -256,6 +258,7 @@ internal class DashboardSessions(
             }
         }
     private val termuxAuthGeneration = AtomicLong(0L)
+    private val termuxLaunchDeviceId = UUID.randomUUID().toString()
 
     private fun beginTermuxAuth(): Long = termuxAuthGeneration.incrementAndGet()
 
@@ -323,6 +326,8 @@ internal class DashboardSessions(
     var companionTermux by mutableStateOf(termuxStore.read())
         private set
     var companionTermuxError by mutableStateOf<String?>(null)
+        private set
+    internal var companionTermuxLaunchResult by mutableStateOf<TermuxRunCommandDispatchResult?>(null)
         private set
     val isCompanionTermuxConnected: Boolean get() = api?.termuxEndpoint != null
     private var reminderExits by mutableStateOf(ReminderExitReviews())
@@ -1371,6 +1376,7 @@ internal class DashboardSessions(
         }
         companionTermuxError =
             if (clearFailed) resourcesProvider().getString(R.string.termux_companion_error_clear_failed) else null
+        companionTermuxLaunchResult = null
         if (clearCredentials) credentialRevision++
     }
 
@@ -1381,7 +1387,105 @@ internal class DashboardSessions(
     ) {
         disconnectCompanionTermux(clearCredentials = clearCredentials, targetOrigin = targetOrigin)
         termuxStore.setEnabled(false)
+        termuxStore.setLaunchManagementOptIn(false)
         companionTermux = termuxStore.read()
+        companionTermuxLaunchResult = null
+    }
+
+    /** Persists optional Termux RUN_COMMAND launch opt-in; turning off never stops Termux. */
+    fun setCompanionTermuxLaunchOptIn(optIn: Boolean) {
+        termuxStore.setLaunchManagementOptIn(optIn)
+        companionTermux = termuxStore.read()
+        if (!optIn) {
+            companionTermuxLaunchResult = null
+        }
+    }
+
+    internal fun termuxLaunchScope(rawUrl: String): TermuxRunCommandScope {
+        val origin =
+            (
+                validateTermuxLoopbackEndpoint(
+                    rawUrl = rawUrl,
+                    hasExplicitEndpointAuth = true,
+                    authConfiguredForOrigin = true,
+                ) as? TermuxEndpointValidation.Accepted
+            )?.origin
+        val activeAccount = account?.takeIf { origin != null && it.api.termuxEndpoint?.origin == origin }
+        val userId =
+            activeAccount?.storage?.identity?.userId
+                ?: origin?.let {
+                    runCatching {
+                        KeystoreNativeCredentialStore(
+                            context = context,
+                            origin = it.toString(),
+                            prefsName = TERMUX_COMPANION_CREDENTIAL_PREFS,
+                        ).read()?.userId
+                    }.getOrNull()
+                }
+                ?: TERMUX_LOCAL_SETUP_USER
+        val botScope = activeAccount?.api?.nativeGateway?.currentProfile?.takeIf(String::isNotBlank) ?: "default"
+        return TermuxRunCommandScope(
+            userId = userId,
+            botScope = botScope,
+            deviceId = termuxLaunchDeviceId,
+        )
+    }
+
+    /**
+     * Issues a single-action, 60-second in-memory [TermuxRunCommandGrant], authorizes and
+     * dispatches it immediately via [dispatchTermuxGatewayAction], and discards the grant.
+     */
+    internal fun runCompanionTermuxGatewayAction(
+        action: TermuxGatewayAction,
+        rawUrl: String,
+        scopeOverride: TermuxRunCommandScope? = null,
+        nowEpochMs: Long = System.currentTimeMillis(),
+        capabilityProvider: () -> TermuxRunCommandCapability = { inspectTermuxRunCommandCapability(context) },
+        serviceStarter: (Intent) -> Unit = { context.startService(it) },
+    ): TermuxRunCommandDispatchResult {
+        val validation =
+            when (
+                val checked =
+                    validateTermuxLoopbackEndpoint(
+                        rawUrl = rawUrl,
+                        hasExplicitEndpointAuth = true,
+                        authConfiguredForOrigin = true,
+                    )
+            ) {
+                is TermuxEndpointValidation.Accepted -> checked
+                is TermuxEndpointValidation.Rejected -> {
+                    val result = TermuxRunCommandDispatchResult.InvalidEndpoint(checked.reason)
+                    companionTermuxLaunchResult = result
+                    return result
+                }
+            }
+        val optIn = termuxStore.read().launchManagementOptIn
+        val scope = scopeOverride ?: termuxLaunchScope(validation.origin.toString())
+        val grant =
+            TermuxRunCommandGrant(
+                userId = scope.userId,
+                botScope = scope.botScope,
+                deviceId = scope.deviceId,
+                targetOrigin = validation.origin,
+                allowedActions = setOf(action),
+                expiresAtEpochMs = nowEpochMs + TERMUX_RUN_COMMAND_GRANT_TTL_MS,
+                userOptedIn = optIn,
+            )
+        val result =
+            dispatchTermuxGatewayAction(
+                context = context,
+                action = action,
+                grant = grant,
+                userId = scope.userId,
+                botScope = scope.botScope,
+                deviceId = scope.deviceId,
+                targetOrigin = validation.origin,
+                nowEpochMs = nowEpochMs,
+                capabilityProvider = capabilityProvider,
+                serviceStarter = serviceStarter,
+            )
+        companionTermuxLaunchResult = result
+        return result
     }
 
     private fun termuxEndpointRejectionMessage(reason: TermuxEndpointRejection): String =
@@ -1651,6 +1755,7 @@ internal class DashboardSessions(
         phoneStartupBots = null
         switchGate.invalidate()
         invalidateTermuxAuth()
+        companionTermuxLaunchResult = null
         switching = null
         val retired = secondary.values.toList()
         secondary.clear()
@@ -1684,6 +1789,7 @@ internal class DashboardSessions(
     companion object {
         internal const val SWITCH_CANCELLED = "切换已取消。"
         private const val DEFER_CLAIM = "dashboard_defer_legacy_claim"
+        private const val TERMUX_LOCAL_SETUP_USER = "local-setup"
 
         @Volatile private var instance: DashboardSessions? = null
 

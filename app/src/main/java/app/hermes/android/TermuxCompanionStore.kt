@@ -17,6 +17,7 @@ internal data class TermuxCompanionConfig(
     val endpointUrl: String? = null,
     val enabled: Boolean = false,
     val explicitAuthConfirmed: Boolean = false,
+    val launchManagementOptIn: Boolean = false,
 )
 
 internal class TermuxCompanionStore internal constructor(
@@ -56,6 +57,7 @@ internal class TermuxCompanionStore internal constructor(
                     remove(KEY_ENDPOINT)
                     putBoolean(KEY_ENABLED, false)
                     putBoolean(KEY_AUTH_CONFIRMED, false)
+                    putBoolean(KEY_LAUNCH_OPT_IN, false)
                 }
                 return@synchronized TermuxCompanionConfig()
             }
@@ -64,6 +66,7 @@ internal class TermuxCompanionStore internal constructor(
                 endpointUrl = canonical,
                 enabled = canonical != null && safeBoolean(KEY_ENABLED),
                 explicitAuthConfirmed = canonical != null && safeBoolean(KEY_AUTH_CONFIRMED),
+                launchManagementOptIn = safeBoolean(KEY_LAUNCH_OPT_IN),
             )
         }
 
@@ -73,10 +76,15 @@ internal class TermuxCompanionStore internal constructor(
         explicitAuthConfirmed: Boolean,
     ) {
         synchronized(prefs) {
+            val previousEndpoint = safeString(KEY_ENDPOINT)
+            val newEndpoint = accepted.origin.toString()
             prefs.edit(commit = true) {
-                putString(KEY_ENDPOINT, accepted.origin.toString())
+                putString(KEY_ENDPOINT, newEndpoint)
                 putBoolean(KEY_ENABLED, enabled)
                 putBoolean(KEY_AUTH_CONFIRMED, explicitAuthConfirmed)
+                if (previousEndpoint != null && previousEndpoint != newEndpoint) {
+                    putBoolean(KEY_LAUNCH_OPT_IN, false)
+                }
             }
         }
     }
@@ -89,12 +97,21 @@ internal class TermuxCompanionStore internal constructor(
         }
     }
 
+    fun setLaunchManagementOptIn(optIn: Boolean) {
+        synchronized(prefs) {
+            prefs.edit(commit = true) {
+                putBoolean(KEY_LAUNCH_OPT_IN, optIn)
+            }
+        }
+    }
+
     fun clear() {
         synchronized(prefs) {
             prefs.edit(commit = true) {
                 remove(KEY_ENDPOINT)
                 putBoolean(KEY_ENABLED, false)
                 putBoolean(KEY_AUTH_CONFIRMED, false)
+                putBoolean(KEY_LAUNCH_OPT_IN, false)
             }
         }
     }
@@ -103,5 +120,6 @@ internal class TermuxCompanionStore internal constructor(
         const val KEY_ENDPOINT = "endpoint"
         const val KEY_ENABLED = "enabled"
         const val KEY_AUTH_CONFIRMED = "explicit_auth_confirmed"
+        const val KEY_LAUNCH_OPT_IN = "launch_management_opt_in"
     }
 }

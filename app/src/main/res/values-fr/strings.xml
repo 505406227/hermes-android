@@ -43,4 +43,31 @@
     <string name="termux_companion_error_sign_in_failed">La connexion à la passerelle Termux a échoué. Veuillez réessayer.</string>
     <string name="termux_companion_error_cancelled">Connexion annulée car l\'état de la connexion a changé.</string>
     <string name="termux_companion_error_clear_failed">Impossible de terminer l\'effacement des identifiants Termux et des droits de contrôle.</string>
+    <string name="termux_launch_section_title">Gestion du lancement Termux (facultatif)</string>
+    <string name="termux_launch_opt_in_label">Autoriser les actions RUN_COMMAND facultatives</string>
+    <string name="termux_launch_opt_in_hint">Désactivé par défaut. La connexion en boucle locale fonctionne sans cette option. Déconnecter, désactiver ou couper cette option n\'arrête jamais Termux.</string>
+    <string name="termux_launch_termux_installed">Application Termux : installée</string>
+    <string name="termux_launch_termux_missing">Application Termux : non installée</string>
+    <string name="termux_launch_perm_granted">Autorisation RUN_COMMAND : accordée</string>
+    <string name="termux_launch_perm_missing">Autorisation RUN_COMMAND : non accordée</string>
+    <string name="termux_launch_request_perm">Autoriser RUN_COMMAND</string>
+    <string name="termux_launch_open_app_settings">Ouvrir les paramètres de l\'app</string>
+    <string name="termux_launch_props_note">Configuration Termux : ajoutez allow-external-apps=true dans ~/.termux/termux.properties puis redémarrez Termux. Android ne propose aucun raccourci vers ce fichier interne.</string>
+    <string name="termux_launch_action_status">Vérifier l\'état</string>
+    <string name="termux_launch_action_start">Démarrer la passerelle</string>
+    <string name="termux_launch_action_stop">Arrêter la passerelle</string>
+    <string name="termux_launch_confirm_start_title">Confirmer le démarrage de la passerelle Termux</string>
+    <string name="termux_launch_confirm_stop_title">Confirmer l\'arrêt de la passerelle Termux</string>
+    <string name="termux_launch_confirm_details">Cible : %1$s\nCommande : %2$s\nPortée : %3$s / %4$s / %5$s</string>
+    <string name="termux_launch_confirm_start_impact">Exécute cette commande fixe en arrière-plan dans Termux pour démarrer la passerelle locale à cette adresse.</string>
+    <string name="termux_launch_confirm_stop_impact">Exécute cette commande fixe en arrière-plan dans Termux pour arrêter la passerelle locale et fermer les connexions actives.</string>
+    <string name="termux_launch_confirm_proceed">Confirmer et envoyer</string>
+    <string name="termux_launch_confirm_cancel">Annuler</string>
+    <string name="termux_launch_result_dispatched">Commande %1$s envoyée à Termux. Elle s\'exécute en arrière-plan sans renvoyer de code de sortie ici.</string>
+    <string name="termux_launch_result_termux_missing">Termux n\'est pas installé sur cet appareil.</string>
+    <string name="termux_launch_result_perm_required">L\'autorisation RUN_COMMAND est requise avant d\'envoyer des actions à Termux.</string>
+    <string name="termux_launch_result_blocked">Termux a bloqué la commande ou le lancement en arrière-plan a échoué. Vérifiez allow-external-apps=true dans ~/.termux/termux.properties et les limites de batterie.</string>
+    <string name="termux_launch_result_denied">Action refusée par la politique de lancement (%1$s).</string>
+    <string name="termux_launch_settings_unavailable">Impossible d\'ouvrir les paramètres de l\'application sur cet appareil.</string>
+    <string name="termux_launch_scope_mismatch_origin">L\'adresse a changé après l\'ouverture de la confirmation. Vérifiez la nouvelle cible avant d\'envoyer.</string>
 </resources>
