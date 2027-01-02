@@ -1,5 +1,6 @@
 package app.hermes.android.runtime
 
+import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -11,12 +12,18 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
+import java.security.SecureRandom
 import java.util.Base64
 import java.util.Locale
+import java.util.concurrent.CancellationException
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -29,8 +36,14 @@ import java.util.concurrent.atomic.AtomicInteger
  *   close`), and zero redirects.
  * - Atomically swaps each single-use `clientTicket` for its paired private `upstreamTicket` (never
  *   exposing `upstreamTicket` to `:app`).
- * - Tags every live client+upstream socket pair with [AuthenticatedTicket] and closes matching
- *   pairs immediately on targeted revocation without disrupting Hermes or unrelated valid grants.
+ * - Tags every live client+upstream socket pair with [AuthenticatedTicket]. On targeted
+ *   revocation, immediately closes every matching client socket first, then sends native Hermes
+ *   `prompt.cancel` / `session.interrupt` (with `session.resume` generation-refresh fallback) on
+ *   the victim's uncompressed upstream WebSocket before closing upstream — leaving Hermes and
+ *   unrelated valid grants untouched.
+ * - Lock order (strictly acyclic): `stateLock` -> `pair.pairLock` (leaf); `pair.sessionLock`
+ *   (leaf), `pair.upstreamWriteLock` (upstream writes only), and `pair.writeLock` (client writes
+ *   only) are never nested under `stateLock` or each other.
  * - Returns honest counters: exact `revokedTicketRejects` from `401` rejections and `0` for
  *   unobserved active/completed/cancelled turn counts.
  */
@@ -40,6 +53,7 @@ internal class LoopbackTicketGatekeeper(
     private val authActiveCheck: (AuthenticatedTicket) -> Boolean,
 ) {
     private val stateLock = Any()
+    private val wsRandom = SecureRandom()
     private val running = AtomicBoolean(false)
     private val stopRequested = AtomicBoolean(false)
     private val revokedTicketRejects = AtomicInteger(0)
@@ -119,7 +133,9 @@ internal class LoopbackTicketGatekeeper(
                     grantMatch || genMatch
                 }
             }
-        victims.forEach { it.closeAndStop() }
+        // Cut off all revoked clients immediately before issuing any upstream cancel RPCs.
+        victims.forEach { it.closeClientOnly() }
+        victims.forEach { cancelAndCloseVictim(it) }
     }
 
     fun stopAndAwait(): Int {
@@ -174,12 +190,18 @@ internal class LoopbackTicketGatekeeper(
                     runCatching { client.close() }
                     continue
                 }
-            synchronized(stateLock) {
-                if (stopRequested.get()) {
-                    pair.closeAndStop()
-                    return
+            val shouldCloseImmediately =
+                synchronized(stateLock) {
+                    if (stopRequested.get()) {
+                        true
+                    } else {
+                        activePairs.add(pair)
+                        false
+                    }
                 }
-                activePairs.add(pair)
+            if (shouldCloseImmediately) {
+                pair.closeAndStop()
+                return
             }
             try {
                 connectionExecutor.execute {
@@ -284,6 +306,11 @@ internal class LoopbackTicketGatekeeper(
             } else {
                 false
             }
+        val connectionTokens = connectionHeaderTokens(request)
+        if ("content-length" in connectionTokens || "transfer-encoding" in connectionTokens) {
+            writeJsonError(pair, 400, "Bad Request", "invalid_connection_header")
+            return
+        }
         val clientTicket = request.singleHeader(TICKET_HEADER).orEmpty()
         val consumed = ticketConsumer(clientTicket, false)
         if (consumed == null) {
@@ -298,11 +325,6 @@ internal class LoopbackTicketGatekeeper(
                 revokedTicketRejects.incrementAndGet()
                 writeJsonError(pair, 401, "Unauthorized", "unauthorized")
             }
-            return
-        }
-        val connectionTokens = connectionHeaderTokens(request)
-        if ("content-length" in connectionTokens || "transfer-encoding" in connectionTokens) {
-            writeJsonError(pair, 400, "Bad Request", "invalid_connection_header")
             return
         }
         val upstream = connectUpstream(pair, UPSTREAM_HTTP_READ_TIMEOUT_MS) ?: return
@@ -457,7 +479,13 @@ internal class LoopbackTicketGatekeeper(
                 append("\r\n")
                 for ((name, value) in request.headers) {
                     val lower = name.lowercase(Locale.ROOT)
-                    if (lower in STRIPPED_WS_REQUEST_HEADERS || lower.startsWith("proxy-")) continue
+                    if (
+                        lower in STRIPPED_WS_REQUEST_HEADERS ||
+                        lower in connectionTokens ||
+                        lower.startsWith("proxy-")
+                    ) {
+                        continue
+                    }
                     append(name)
                     append(": ")
                     append(value)
@@ -513,7 +541,8 @@ internal class LoopbackTicketGatekeeper(
                 append(responseHead.statusLine)
                 append("\r\n")
                 for ((name, value) in responseHead.headers) {
-                    if (name.equals(TICKET_HEADER, ignoreCase = true)) continue
+                    val lower = name.lowercase(Locale.ROOT)
+                    if (lower == TICKET_HEADER || lower == "sec-websocket-extensions") continue
                     append(name)
                     append(": ")
                     append(value)
@@ -528,20 +557,24 @@ internal class LoopbackTicketGatekeeper(
         } catch (_: IOException) {
             return
         }
+        pair.isWebSocket.set(true)
         try {
             pumpExecutor.execute {
                 try {
                     pumpWsClientToUpstream(clientIn, upstreamOut, pair)
                 } finally {
-                    pair.closeAndStop()
+                    if (!pair.clientRevoked.get()) {
+                        pair.closeAndStop()
+                    }
                 }
             }
         } catch (_: RejectedExecutionException) {
             return
         }
         try {
-            pumpUntilEof(upstreamIn, pair, isClientDirection = true)
+            pumpWsUpstreamToClient(upstreamIn, pair)
         } finally {
+            pair.failPendingInternalRpcs()
             pair.closeAndStop()
         }
     }
@@ -661,32 +694,605 @@ internal class LoopbackTicketGatekeeper(
         output: OutputStream,
         pair: SocketPair,
     ) {
-        val buf = ByteArray(IO_BUFFER_BYTES)
+        val assembler = WsTextAssembler(MAX_WS_INSPECT_BYTES)
+        val streamBuf = ByteArray(IO_BUFFER_BYTES)
         var sawEof = false
+        while (!stopRequested.get() && !pair.closed.get() && !pair.clientRevoked.get()) {
+            val header =
+                when (val result = readWsFrameHeader(input) { stopRequested.get() || pair.closed.get() || pair.clientRevoked.get() }) {
+                    is WsHeaderResult.Header -> result
+                    WsHeaderResult.Eof -> {
+                        sawEof = true
+                        break
+                    }
+                    WsHeaderResult.Invalid -> {
+                        pair.upstreamFramingCorrupted.set(true)
+                        break
+                    }
+                    WsHeaderResult.Aborted -> break
+                }
+            if (header.payloadLength <= MAX_WS_INSPECT_BYTES.toLong()) {
+                val payloadLen = header.payloadLength.toInt()
+                val rawPayload = ByteArray(payloadLen)
+                val readOk =
+                    readExactBytes(input, rawPayload, 0, payloadLen) {
+                        stopRequested.get() || pair.closed.get() || pair.clientRevoked.get()
+                    }
+                if (!readOk) {
+                    break
+                }
+                if (header.opcode == 1 || header.opcode == 0) {
+                    val unmasked = unmaskCopy(rawPayload, header.masked, header.maskKey)
+                    assembler.onFrame(header.fin, header.opcode, unmasked)?.let { text ->
+                        recordClientWsJson(pair, text)
+                    }
+                } else {
+                    assembler.onFrame(header.fin, header.opcode, EMPTY_BYTES)
+                }
+                val rawFrame = concatBytes(header.rawHeader, rawPayload)
+                if (!pair.writeUpstreamRaw(output, rawFrame, checkNotRevoked = true, stopRequested)) {
+                    break
+                }
+            } else {
+                assembler.onOversizedFrame(header.fin, header.opcode)
+                val streamed =
+                    pair.streamUpstreamFrame(
+                        input = input,
+                        output = output,
+                        header = header,
+                        buffer = streamBuf,
+                        stopFlag = stopRequested,
+                    )
+                if (!streamed) break
+            }
+        }
+        if (sawEof && !stopRequested.get() && !pair.closed.get() && !pair.clientRevoked.get()) {
+            pair.shutdownUpstreamOutput()
+        }
+    }
+
+    private fun pumpWsUpstreamToClient(
+        input: BufferedInputStream,
+        pair: SocketPair,
+    ) {
+        val assembler = WsTextAssembler(MAX_WS_INSPECT_BYTES)
+        val streamBuf = ByteArray(IO_BUFFER_BYTES)
         while (!stopRequested.get() && !pair.closed.get()) {
-            val read =
+            val header =
+                when (val result = readWsFrameHeader(input) { stopRequested.get() || pair.closed.get() }) {
+                    is WsHeaderResult.Header -> result
+                    WsHeaderResult.Eof, WsHeaderResult.Aborted -> break
+                    WsHeaderResult.Invalid -> {
+                        pair.upstreamFramingCorrupted.set(true)
+                        break
+                    }
+                }
+            if (header.payloadLength <= MAX_WS_INSPECT_BYTES.toLong()) {
+                val payloadLen = header.payloadLength.toInt()
+                val rawPayload = ByteArray(payloadLen)
+                if (!readExactBytes(input, rawPayload, 0, payloadLen) { stopRequested.get() || pair.closed.get() }) {
+                    pair.upstreamFramingCorrupted.set(true)
+                    break
+                }
+                if (!pair.clientRevoked.get()) {
+                    val rawFrame = concatBytes(header.rawHeader, rawPayload)
+                    if (!pair.writeClient(rawFrame) && !pair.clientRevoked.get()) break
+                }
+                if (header.opcode == 1 || header.opcode == 0) {
+                    val unmasked = unmaskCopy(rawPayload, header.masked, header.maskKey)
+                    assembler.onFrame(header.fin, header.opcode, unmasked)?.let { text ->
+                        recordUpstreamWsJson(pair, text)
+                    }
+                } else {
+                    assembler.onFrame(header.fin, header.opcode, EMPTY_BYTES)
+                    if (header.opcode == WS_OPCODE_CLOSE && pair.clientRevoked.get()) {
+                        pair.failPendingInternalRpcs()
+                        break
+                    }
+                }
+            } else {
+                assembler.onOversizedFrame(header.fin, header.opcode)
+                if (!pair.clientRevoked.get()) {
+                    if (!pair.writeClient(header.rawHeader) && !pair.clientRevoked.get()) break
+                }
+                var remaining = header.payloadLength
+                var streamFailed = false
+                while (remaining > 0L) {
+                    if (stopRequested.get() || pair.closed.get()) {
+                        streamFailed = true
+                        break
+                    }
+                    val toRead = minOf(streamBuf.size.toLong(), remaining).toInt()
+                    val read =
+                        try {
+                            input.read(streamBuf, 0, toRead)
+                        } catch (_: SocketTimeoutException) {
+                            continue
+                        } catch (_: IOException) {
+                            streamFailed = true
+                            break
+                        }
+                    if (read < 0) {
+                        streamFailed = true
+                        break
+                    }
+                    if (!pair.clientRevoked.get()) {
+                        if (!pair.writeClient(streamBuf, read) && !pair.clientRevoked.get()) {
+                            streamFailed = true
+                            break
+                        }
+                    }
+                    remaining -= read
+                }
+                if (streamFailed) {
+                    if (remaining > 0L) pair.upstreamFramingCorrupted.set(true)
+                    break
+                }
+            }
+        }
+    }
+
+    private fun cancelAndCloseVictim(pair: SocketPair) {
+        if (!pair.cancelStarted.compareAndSet(false, true)) return
+        try {
+            if (!pair.isWebSocket.get() || stopRequested.get() || pair.upstreamFramingCorrupted.get() || pair.closed.get()) {
+                return
+            }
+            val upstreamOut = pair.upstreamOutputStream() ?: return
+            val snapshot = pair.snapshotWsSessions()
+            if (snapshot.sessions.isEmpty()) {
+                sendWsCloseFrame(pair, upstreamOut)
+                return
+            }
+            val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WS_CANCEL_DEADLINE_MS)
+            for (session in snapshot.sessions) {
+                if (stopRequested.get() || pair.closed.get() || pair.upstreamFramingCorrupted.get()) break
+                if (remainingMs(deadlineNanos) <= 0L) break
+                val sentAdmissions = mutableSetOf<String>()
+                if (snapshot.authorityMode != false) {
+                    for (admissionId in session.admissionIds) {
+                        if (stopRequested.get() || pair.closed.get() || pair.upstreamFramingCorrupted.get()) break
+                        val budgetMs = remainingMs(deadlineNanos)
+                        if (budgetMs <= 0L) break
+                        sentAdmissions.add(admissionId)
+                        sendInternalCancelRpc(
+                            pair = pair,
+                            upstreamOut = upstreamOut,
+                            method = "prompt.cancel",
+                            params = JSONObject().put("session_id", session.sessionId).put("admission_id", admissionId),
+                            timeoutMs = budgetMs,
+                        )
+                    }
+                    var interruptSucceeded = false
+                    val knownGen = session.executionGeneration
+                    if (
+                        knownGen != null &&
+                        remainingMs(deadlineNanos) > 0L &&
+                        !stopRequested.get() &&
+                        !pair.upstreamFramingCorrupted.get()
+                    ) {
+                        val reply =
+                            sendInternalCancelRpc(
+                                pair = pair,
+                                upstreamOut = upstreamOut,
+                                method = "session.interrupt",
+                                params = JSONObject().put("session_id", session.sessionId).put("execution_generation", knownGen),
+                                timeoutMs = remainingMs(deadlineNanos),
+                            )
+                        interruptSucceeded = reply != null && !reply.has("error")
+                    }
+                    if (!interruptSucceeded &&
+                        remainingMs(deadlineNanos) > 0L &&
+                        !stopRequested.get() &&
+                        !pair.closed.get() &&
+                        !pair.upstreamFramingCorrupted.get()
+                    ) {
+                        val resumeReply =
+                            sendInternalCancelRpc(
+                                pair = pair,
+                                upstreamOut = upstreamOut,
+                                method = "session.resume",
+                                params = JSONObject().put("session_id", session.sessionId).put("omit_messages", true),
+                                timeoutMs = remainingMs(deadlineNanos),
+                            )
+                        val resumeResult = resumeReply?.takeUnless { it.has("error") }?.optJSONObject("result")
+                        if (resumeResult != null) {
+                            for (admissionId in extractAdmissionIds(resumeResult)) {
+                                if (!sentAdmissions.add(admissionId)) continue
+                                val budgetMs = remainingMs(deadlineNanos)
+                                if (budgetMs <= 0L || stopRequested.get() || pair.upstreamFramingCorrupted.get()) break
+                                sendInternalCancelRpc(
+                                    pair = pair,
+                                    upstreamOut = upstreamOut,
+                                    method = "prompt.cancel",
+                                    params = JSONObject().put("session_id", session.sessionId).put("admission_id", admissionId),
+                                    timeoutMs = budgetMs,
+                                )
+                            }
+                            val freshGen = extractExecutionGeneration(resumeResult)
+                            val budgetMs = remainingMs(deadlineNanos)
+                            if (freshGen != null && budgetMs > 0L && !stopRequested.get() && !pair.upstreamFramingCorrupted.get()) {
+                                sendInternalCancelRpc(
+                                    pair = pair,
+                                    upstreamOut = upstreamOut,
+                                    method = "session.interrupt",
+                                    params = JSONObject().put("session_id", session.sessionId).put("execution_generation", freshGen),
+                                    timeoutMs = budgetMs,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val budgetMs = remainingMs(deadlineNanos)
+                    if (budgetMs > 0L) {
+                        sendInternalCancelRpc(
+                            pair = pair,
+                            upstreamOut = upstreamOut,
+                            method = "session.interrupt",
+                            params = JSONObject().put("session_id", session.sessionId),
+                            timeoutMs = budgetMs,
+                        )
+                    }
+                }
+            }
+            if (!stopRequested.get() && !pair.closed.get() && !pair.upstreamFramingCorrupted.get()) {
+                sendWsCloseFrame(pair, upstreamOut)
+            }
+        } finally {
+            pair.closeAndStop()
+        }
+    }
+
+    private fun sendInternalCancelRpc(
+        pair: SocketPair,
+        upstreamOut: OutputStream,
+        method: String,
+        params: JSONObject,
+        timeoutMs: Long,
+    ): JSONObject? {
+        if (timeoutMs <= 0L || stopRequested.get() || pair.closed.get() || pair.upstreamFramingCorrupted.get()) {
+            return null
+        }
+        val rpcId = "$INTERNAL_RPC_ID_PREFIX${pair.nextRpcId()}"
+        val payload =
+            JSONObject()
+                .put("jsonrpc", "2.0")
+                .put("id", rpcId)
+                .put("method", method)
+                .put("params", params)
+                .toString()
+                .toByteArray(StandardCharsets.UTF_8)
+        val future = CompletableFuture<JSONObject>()
+        pair.pendingInternalRpcs[rpcId] = future
+        return try {
+            val frame = encodeWsMaskedFrame(WS_OPCODE_TEXT, payload)
+            if (!pair.writeUpstreamRaw(upstreamOut, frame, checkNotRevoked = false, stopRequested)) {
+                return null
+            }
+            future.get(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null
+        } catch (_: TimeoutException) {
+            null
+        } catch (_: ExecutionException) {
+            null
+        } catch (_: CancellationException) {
+            null
+        } finally {
+            pair.pendingInternalRpcs.remove(rpcId)
+        }
+    }
+
+    private fun sendWsCloseFrame(
+        pair: SocketPair,
+        upstreamOut: OutputStream,
+    ) {
+        val frame = encodeWsMaskedFrame(WS_OPCODE_CLOSE, WS_CLOSE_NORMAL_PAYLOAD)
+        pair.writeUpstreamRaw(upstreamOut, frame, checkNotRevoked = false, stopRequested)
+    }
+
+    private fun encodeWsMaskedFrame(
+        opcode: Int,
+        payload: ByteArray,
+    ): ByteArray {
+        val len = payload.size
+        val headerSize =
+            when {
+                len <= 125 -> 2
+                len <= 65_535 -> 4
+                else -> 10
+            }
+        val mask = ByteArray(4)
+        wsRandom.nextBytes(mask)
+        val out = ByteArray(headerSize + 4 + len)
+        out[0] = (0x80 or (opcode and 0x0F)).toByte()
+        var pos = 1
+        when {
+            len <= 125 -> out[pos++] = (0x80 or len).toByte()
+            len <= 65_535 -> {
+                out[pos++] = (0x80 or 126).toByte()
+                out[pos++] = ((len ushr 8) and 0xFF).toByte()
+                out[pos++] = (len and 0xFF).toByte()
+            }
+            else -> {
+                val longLen = len.toLong()
+                out[pos++] = (0x80 or 127).toByte()
+                for (shift in 56 downTo 0 step 8) {
+                    out[pos++] = ((longLen ushr shift) and 0xFFL).toByte()
+                }
+            }
+        }
+        System.arraycopy(mask, 0, out, pos, 4)
+        pos += 4
+        for (i in 0 until len) {
+            out[pos + i] = (payload[i].toInt() xor mask[i and 3].toInt()).toByte()
+        }
+        return out
+    }
+
+    private fun readWsFrameHeader(
+        input: InputStream,
+        abortCheck: () -> Boolean,
+    ): WsHeaderResult {
+        val firstByte =
+            when (val b = readFirstWsByte(input, abortCheck)) {
+                -1 -> return WsHeaderResult.Eof
+                -2 -> return WsHeaderResult.Aborted
+                else -> b
+            }
+        val secondByte = readSingleWsByte(input, abortCheck) ?: return WsHeaderResult.Invalid
+        val fin = (firstByte and 0x80) != 0
+        val rsv = firstByte and 0x70
+        val opcode = firstByte and 0x0F
+        val masked = (secondByte and 0x80) != 0
+        val len7 = secondByte and 0x7F
+        if (rsv != 0) return WsHeaderResult.Invalid
+        if (opcode >= 8 && (!fin || len7 > 125)) return WsHeaderResult.Invalid
+        val headerOut = ByteArrayOutputStream(14)
+        headerOut.write(firstByte)
+        headerOut.write(secondByte)
+        val payloadLength =
+            when {
+                len7 <= 125 -> len7.toLong()
+                len7 == 126 -> {
+                    val ext = ByteArray(2)
+                    if (!readExactBytes(input, ext, 0, 2, abortCheck)) return WsHeaderResult.Invalid
+                    headerOut.write(ext)
+                    (((ext[0].toInt() and 0xFF) shl 8) or (ext[1].toInt() and 0xFF)).toLong()
+                }
+                else -> {
+                    val ext = ByteArray(8)
+                    if (!readExactBytes(input, ext, 0, 8, abortCheck)) return WsHeaderResult.Invalid
+                    headerOut.write(ext)
+                    var value = 0L
+                    for (b in ext) {
+                        value = (value shl 8) or (b.toLong() and 0xFFL)
+                    }
+                    if (value < 0L) return WsHeaderResult.Invalid
+                    value
+                }
+            }
+        val maskKey =
+            if (masked) {
+                ByteArray(4).also { key ->
+                    if (!readExactBytes(input, key, 0, 4, abortCheck)) return WsHeaderResult.Invalid
+                    headerOut.write(key)
+                }
+            } else {
+                null
+            }
+        return WsHeaderResult.Header(headerOut.toByteArray(), fin, opcode, masked, maskKey, payloadLength)
+    }
+
+    private fun readFirstWsByte(
+        input: InputStream,
+        abortCheck: () -> Boolean,
+    ): Int {
+        while (!abortCheck()) {
+            val b =
                 try {
-                    input.read(buf)
+                    input.read()
                 } catch (_: SocketTimeoutException) {
                     continue
                 } catch (_: IOException) {
-                    break
+                    return -1
                 }
-            if (read < 0) {
-                sawEof = true
-                break
+            return if (b < 0) -1 else b
+        }
+        return -2
+    }
+
+    private fun readSingleWsByte(
+        input: InputStream,
+        abortCheck: () -> Boolean,
+    ): Int? {
+        while (!abortCheck()) {
+            val b =
+                try {
+                    input.read()
+                } catch (_: SocketTimeoutException) {
+                    continue
+                } catch (_: IOException) {
+                    return null
+                }
+            return if (b < 0) null else b
+        }
+        return null
+    }
+
+    private fun readExactBytes(
+        input: InputStream,
+        dest: ByteArray,
+        offset: Int,
+        length: Int,
+        abortCheck: () -> Boolean,
+    ): Boolean {
+        var pos = 0
+        while (pos < length) {
+            if (abortCheck()) return false
+            val read =
+                try {
+                    input.read(dest, offset + pos, length - pos)
+                } catch (_: SocketTimeoutException) {
+                    continue
+                } catch (_: IOException) {
+                    return false
+                }
+            if (read < 0) return false
+            pos += read
+        }
+        return true
+    }
+
+    private fun unmaskCopy(
+        raw: ByteArray,
+        masked: Boolean,
+        maskKey: ByteArray?,
+    ): ByteArray {
+        if (!masked || maskKey == null) return raw
+        val out = ByteArray(raw.size)
+        for (i in raw.indices) {
+            out[i] = (raw[i].toInt() xor maskKey[i and 3].toInt()).toByte()
+        }
+        return out
+    }
+
+    private fun concatBytes(
+        first: ByteArray,
+        second: ByteArray,
+    ): ByteArray {
+        if (second.isEmpty()) return first
+        val out = ByteArray(first.size + second.size)
+        System.arraycopy(first, 0, out, 0, first.size)
+        System.arraycopy(second, 0, out, first.size, second.size)
+        return out
+    }
+
+    private fun remainingMs(deadlineNanos: Long): Long = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+
+    private fun recordClientWsJson(
+        pair: SocketPair,
+        text: String,
+    ) {
+        val frame = parseJsonObject(text) ?: return
+        if (frame.has("jsonrpc") && frame.opt("jsonrpc") != "2.0") return
+        if (!frame.has("method")) return
+        val params = frame.optJSONObject("params") ?: return
+        val sessionId = extractSessionId(params) ?: return
+        val generation = extractExecutionGeneration(params)
+        val admissions = extractAdmissionIds(params)
+        val reqId = rpcIdKey(frame)
+        pair.recordSessionObservation(sessionId, generation, admissions, requestId = reqId)
+    }
+
+    private fun recordUpstreamWsJson(
+        pair: SocketPair,
+        text: String,
+    ) {
+        val frame = parseJsonObject(text) ?: return
+        val rawId = frame.opt("id")
+        if (rawId is String && rawId.startsWith(INTERNAL_RPC_ID_PREFIX)) {
+            pair.pendingInternalRpcs.remove(rawId)?.complete(frame)
+            return
+        }
+        if (frame.has("method")) {
+            if (frame.opt("method") != "event") return
+            val params = frame.optJSONObject("params") ?: return
+            if (nonBlankString(params, "type") == "gateway.ready") {
+                val authority = params.optJSONObject("payload")?.opt("session_authority")
+                if (authority is Boolean) {
+                    pair.setAuthorityMode(authority)
+                }
             }
-            if (stopRequested.get() || pair.closed.get()) break
-            try {
-                output.write(buf, 0, read)
-                output.flush()
-            } catch (_: IOException) {
-                break
+            val sessionId = extractSessionId(params) ?: return
+            pair.recordSessionObservation(
+                sessionId = sessionId,
+                generation = extractExecutionGeneration(params),
+                admissionIds = extractAdmissionIds(params),
+                requestId = null,
+            )
+            return
+        }
+        val reqId = rpcIdKey(frame)
+        if (frame.has("error") && !frame.has("result")) {
+            if (reqId != null) pair.removeRpcSession(reqId)
+            return
+        }
+        val result = frame.optJSONObject("result") ?: return
+        val mappedSessionId = reqId?.let { pair.removeRpcSession(it) }
+        val sessionId = extractSessionId(result) ?: mappedSessionId ?: return
+        pair.recordSessionObservation(
+            sessionId = sessionId,
+            generation = extractExecutionGeneration(result),
+            admissionIds = extractAdmissionIds(result),
+            requestId = null,
+        )
+    }
+
+    private fun parseJsonObject(text: String): JSONObject? {
+        val trimmed = text.trimStart()
+        if (!trimmed.startsWith('{')) return null
+        return try {
+            JSONObject(trimmed)
+        } catch (_: RuntimeException) {
+            null
+        }
+    }
+
+    private fun nonBlankString(
+        obj: JSONObject?,
+        key: String,
+    ): String? = (obj?.opt(key) as? String)?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun strictNonNegativeLong(
+        obj: JSONObject?,
+        key: String,
+    ): Long? {
+        val raw = obj?.opt(key) ?: return null
+        val value =
+            when (raw) {
+                is Int -> raw.toLong()
+                is Long -> raw
+                is Short -> raw.toLong()
+                is Byte -> raw.toLong()
+                else -> return null
+            }
+        return value.takeIf { it >= 0L }
+    }
+
+    private fun rpcIdKey(frame: JSONObject): String? {
+        val raw = frame.opt("id") ?: return null
+        return when (raw) {
+            is String -> raw.takeIf { it.isNotEmpty() }
+            is Int, is Long, is Short, is Byte -> raw.toString()
+            else -> null
+        }
+    }
+
+    private fun extractSessionId(obj: JSONObject): String? =
+        nonBlankString(obj, "session_id")
+            ?: nonBlankString(obj.optJSONObject("ref"), "session_id")
+            ?: nonBlankString(obj.optJSONObject("payload"), "session_id")
+            ?: nonBlankString(obj.optJSONObject("handle")?.optJSONObject("ref"), "session_id")
+            ?: nonBlankString(obj.optJSONObject("snapshot")?.optJSONObject("handle")?.optJSONObject("ref"), "session_id")
+
+    private fun extractExecutionGeneration(obj: JSONObject): Long? =
+        strictNonNegativeLong(obj, "execution_generation")
+            ?: strictNonNegativeLong(obj.optJSONObject("payload"), "execution_generation")
+            ?: strictNonNegativeLong(obj.optJSONObject("handle"), "execution_generation")
+            ?: strictNonNegativeLong(obj.optJSONObject("snapshot")?.optJSONObject("handle"), "execution_generation")
+
+    private fun extractAdmissionIds(obj: JSONObject): List<String> {
+        val collected = linkedSetOf<String>()
+        nonBlankString(obj, "admission_id")?.let { collected.add(it) }
+        nonBlankString(obj.optJSONObject("payload"), "admission_id")?.let { collected.add(it) }
+        for (pendingArray in listOfNotNull(obj.optJSONArray("pending"), obj.optJSONObject("snapshot")?.optJSONArray("pending"))) {
+            for (index in 0 until pendingArray.length()) {
+                nonBlankString(pendingArray.optJSONObject(index), "admission_id")?.let { collected.add(it) }
             }
         }
-        if (sawEof && !stopRequested.get() && !pair.closed.get()) {
-            pair.shutdownUpstreamOutput()
-        }
+        return collected.toList()
     }
 
     private fun pumpUntilEof(
@@ -906,16 +1512,141 @@ internal class LoopbackTicketGatekeeper(
         data object Eof : HeadReadResult
     }
 
+    private sealed interface WsHeaderResult {
+        data class Header(
+            val rawHeader: ByteArray,
+            val fin: Boolean,
+            val opcode: Int,
+            val masked: Boolean,
+            val maskKey: ByteArray?,
+            val payloadLength: Long,
+        ) : WsHeaderResult
+
+        data object Eof : WsHeaderResult
+
+        data object Invalid : WsHeaderResult
+
+        data object Aborted : WsHeaderResult
+    }
+
+    private class WsTextAssembler(
+        private val maxBytes: Int,
+    ) {
+        private var active = false
+        private var overflowed = false
+        private val buffer = ByteArrayOutputStream()
+
+        fun onFrame(
+            fin: Boolean,
+            opcode: Int,
+            unmaskedPayload: ByteArray,
+        ): String? {
+            if (opcode >= 8) return null
+            if (opcode == 1) {
+                buffer.reset()
+                overflowed = false
+                if (unmaskedPayload.size > maxBytes) {
+                    active = !fin
+                    overflowed = !fin
+                    return null
+                }
+                buffer.write(unmaskedPayload)
+                if (fin) {
+                    active = false
+                    val text = buffer.toString(StandardCharsets.UTF_8.name())
+                    buffer.reset()
+                    return text
+                }
+                active = true
+                return null
+            }
+            if (opcode == 0) {
+                if (!active) return null
+                if (overflowed || buffer.size() > maxBytes - unmaskedPayload.size) {
+                    overflowed = true
+                    if (fin) {
+                        active = false
+                        overflowed = false
+                        buffer.reset()
+                    }
+                    return null
+                }
+                buffer.write(unmaskedPayload)
+                if (fin) {
+                    active = false
+                    val text = buffer.toString(StandardCharsets.UTF_8.name())
+                    buffer.reset()
+                    return text
+                }
+                return null
+            }
+            active = false
+            overflowed = false
+            buffer.reset()
+            return null
+        }
+
+        fun onOversizedFrame(
+            fin: Boolean,
+            opcode: Int,
+        ) {
+            if (opcode >= 8) return
+            if (opcode == 1 || opcode == 0) {
+                buffer.reset()
+                if (fin) {
+                    active = false
+                    overflowed = false
+                } else {
+                    active = true
+                    overflowed = true
+                }
+            } else {
+                active = false
+                overflowed = false
+                buffer.reset()
+            }
+        }
+    }
+
+    private class TrackedWsSession(
+        var executionGeneration: Long? = null,
+        val admissionIds: LinkedHashSet<String> = linkedSetOf(),
+    )
+
+    private data class WsSessionSnapshot(
+        val sessionId: String,
+        val executionGeneration: Long?,
+        val admissionIds: List<String>,
+    )
+
+    private data class WsConnectionSnapshot(
+        val authorityMode: Boolean?,
+        val sessions: List<WsSessionSnapshot>,
+    )
+
     private class SocketPair(
         val client: Socket,
     ) {
         private val writeLock = Any()
         private val pairLock = Any()
+        private val upstreamWriteLock = Any()
+        private val sessionLock = Any()
+        private var authorityMode: Boolean? = null
+        private val trackedSessions = LinkedHashMap<String, TrackedWsSession>()
+        private val rpcRequestSessions = LinkedHashMap<String, String>()
+        private val rpcIdCounter = AtomicInteger(0)
+        val pendingInternalRpcs = ConcurrentHashMap<String, CompletableFuture<JSONObject>>()
         val closed = AtomicBoolean(false)
+        val isWebSocket = AtomicBoolean(false)
+        val clientRevoked = AtomicBoolean(false)
+        val upstreamFramingCorrupted = AtomicBoolean(false)
+        val cancelStarted = AtomicBoolean(false)
 
         @Volatile var ticket: AuthenticatedTicket? = null
 
         @Volatile private var upstreamSocket: Socket? = null
+
+        fun nextRpcId(): Int = rpcIdCounter.incrementAndGet()
 
         fun attachUpstreamIfOpen(socket: Socket): Boolean =
             synchronized(pairLock) {
@@ -924,6 +1655,15 @@ internal class LoopbackTicketGatekeeper(
                 true
             }
 
+        fun upstreamOutputStream(): OutputStream? {
+            val socket = upstreamSocket ?: return null
+            return try {
+                socket.getOutputStream()
+            } catch (_: IOException) {
+                null
+            }
+        }
+
         fun shutdownUpstreamOutput() {
             val socket = synchronized(pairLock) { upstreamSocket }
             if (socket != null) {
@@ -931,12 +1671,134 @@ internal class LoopbackTicketGatekeeper(
             }
         }
 
+        fun setAuthorityMode(enabled: Boolean) {
+            synchronized(sessionLock) {
+                authorityMode = enabled
+            }
+        }
+
+        fun recordSessionObservation(
+            sessionId: String,
+            generation: Long?,
+            admissionIds: List<String>,
+            requestId: String?,
+        ) {
+            synchronized(sessionLock) {
+                val existing = trackedSessions.remove(sessionId) ?: TrackedWsSession()
+                if (generation != null) {
+                    existing.executionGeneration = generation
+                }
+                for (admissionId in admissionIds) {
+                    existing.admissionIds.remove(admissionId)
+                    while (existing.admissionIds.size >= MAX_ADMISSIONS_PER_SESSION) {
+                        val oldest = existing.admissionIds.iterator()
+                        oldest.next()
+                        oldest.remove()
+                    }
+                    existing.admissionIds.add(admissionId)
+                }
+                while (trackedSessions.size >= MAX_TRACKED_SESSIONS) {
+                    val oldest = trackedSessions.entries.iterator()
+                    oldest.next()
+                    oldest.remove()
+                }
+                trackedSessions[sessionId] = existing
+                if (requestId != null) {
+                    rpcRequestSessions.remove(requestId)
+                    while (rpcRequestSessions.size >= MAX_PENDING_RPC_CORRELATIONS) {
+                        val oldest = rpcRequestSessions.entries.iterator()
+                        oldest.next()
+                        oldest.remove()
+                    }
+                    rpcRequestSessions[requestId] = sessionId
+                }
+            }
+        }
+
+        fun removeRpcSession(requestId: String): String? = synchronized(sessionLock) { rpcRequestSessions.remove(requestId) }
+
+        fun snapshotWsSessions(): WsConnectionSnapshot =
+            synchronized(sessionLock) {
+                WsConnectionSnapshot(
+                    authorityMode = authorityMode,
+                    sessions =
+                        trackedSessions.entries.map { (sid, state) ->
+                            WsSessionSnapshot(
+                                sessionId = sid,
+                                executionGeneration = state.executionGeneration,
+                                admissionIds = state.admissionIds.toList(),
+                            )
+                        },
+                )
+            }
+
+        fun writeUpstreamRaw(
+            output: OutputStream,
+            bytes: ByteArray,
+            checkNotRevoked: Boolean,
+            stopFlag: AtomicBoolean,
+        ): Boolean =
+            synchronized(upstreamWriteLock) {
+                if (closed.get() || stopFlag.get() || (checkNotRevoked && clientRevoked.get())) {
+                    return false
+                }
+                try {
+                    output.write(bytes)
+                    output.flush()
+                    true
+                } catch (_: IOException) {
+                    upstreamFramingCorrupted.set(true)
+                    false
+                }
+            }
+
+        fun streamUpstreamFrame(
+            input: InputStream,
+            output: OutputStream,
+            header: WsHeaderResult.Header,
+            buffer: ByteArray,
+            stopFlag: AtomicBoolean,
+        ): Boolean =
+            synchronized(upstreamWriteLock) {
+                if (closed.get() || stopFlag.get() || clientRevoked.get()) {
+                    return false
+                }
+                var remaining = header.payloadLength
+                try {
+                    output.write(header.rawHeader)
+                    while (remaining > 0L) {
+                        if (closed.get() || stopFlag.get() || clientRevoked.get()) {
+                            upstreamFramingCorrupted.set(true)
+                            return false
+                        }
+                        val toRead = minOf(buffer.size.toLong(), remaining).toInt()
+                        val read =
+                            try {
+                                input.read(buffer, 0, toRead)
+                            } catch (_: SocketTimeoutException) {
+                                continue
+                            }
+                        if (read < 0) {
+                            upstreamFramingCorrupted.set(true)
+                            return false
+                        }
+                        output.write(buffer, 0, read)
+                        remaining -= read
+                    }
+                    output.flush()
+                    true
+                } catch (_: IOException) {
+                    upstreamFramingCorrupted.set(true)
+                    false
+                }
+            }
+
         fun writeClient(
             bytes: ByteArray,
             length: Int = bytes.size,
         ): Boolean =
             synchronized(writeLock) {
-                if (closed.get()) return false
+                if (closed.get() || clientRevoked.get()) return false
                 try {
                     val out = client.getOutputStream()
                     out.write(bytes, 0, length)
@@ -947,12 +1809,26 @@ internal class LoopbackTicketGatekeeper(
                 }
             }
 
+        fun closeClientOnly() {
+            clientRevoked.set(true)
+            runCatching { client.close() }
+        }
+
+        fun failPendingInternalRpcs() {
+            val error = IOException("closed")
+            for (key in pendingInternalRpcs.keys.toList()) {
+                pendingInternalRpcs.remove(key)?.completeExceptionally(error)
+            }
+        }
+
         fun closeAndStop() {
             val upstreamToClose: Socket?
             synchronized(pairLock) {
                 closed.set(true)
+                clientRevoked.set(true)
                 upstreamToClose = upstreamSocket.also { upstreamSocket = null }
             }
+            failPendingInternalRpcs()
             runCatching { client.close() }
             runCatching { upstreamToClose?.close() }
         }
@@ -970,11 +1846,21 @@ internal class LoopbackTicketGatekeeper(
         const val MAX_HEADER_COUNT = 64
         const val MAX_HTTP_BODY_BYTES = 16L * 1024 * 1024
         const val IO_BUFFER_BYTES = 8192
+        const val MAX_WS_INSPECT_BYTES = 256 * 1024
+        const val MAX_TRACKED_SESSIONS = 64
+        const val MAX_ADMISSIONS_PER_SESSION = 32
+        const val MAX_PENDING_RPC_CORRELATIONS = 128
+        const val WS_CANCEL_DEADLINE_MS = 3_000L
+        const val WS_OPCODE_TEXT = 1
+        const val WS_OPCODE_CLOSE = 8
+        const val INTERNAL_RPC_ID_PREFIX = "__rt_cancel_"
         const val HTTP_READ_TIMEOUT_MS = 15_000
         const val UPSTREAM_CONNECT_TIMEOUT_MS = 5_000
         const val UPSTREAM_HTTP_READ_TIMEOUT_MS = 90_000
         const val WS_READ_TIMEOUT_MS = 10_000
         const val STOP_AWAIT_MS = 500L
+        val EMPTY_BYTES = ByteArray(0)
+        val WS_CLOSE_NORMAL_PAYLOAD = byteArrayOf(0x03.toByte(), 0xE8.toByte())
 
         val ALLOWED_HTTP_METHODS = setOf("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
         val SINGLETON_REQUEST_HEADERS =
@@ -993,7 +1879,17 @@ internal class LoopbackTicketGatekeeper(
         val STRIPPED_HTTP_REQUEST_HEADERS =
             setOf("connection", "host", "keep-alive", "te", "trailer", TICKET_HEADER)
         val STRIPPED_WS_REQUEST_HEADERS =
-            setOf("connection", "host", "keep-alive", "sec-websocket-protocol", "upgrade", TICKET_HEADER)
+            setOf(
+                "connection",
+                "host",
+                "keep-alive",
+                "sec-websocket-extensions",
+                "sec-websocket-protocol",
+                "te",
+                "trailer",
+                "upgrade",
+                TICKET_HEADER,
+            )
         val STRIPPED_HTTP_RESPONSE_HEADERS = setOf("connection", "keep-alive", TICKET_HEADER)
     }
 }

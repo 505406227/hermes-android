@@ -172,6 +172,36 @@ class StandaloneRuntimeContractTest {
     }
 
     @Test
+    fun advanceMinGenerationAboveCoversEqualAboveBelowNegativeAndMax() {
+        val authorizer = StandaloneRuntimeGrantAuthorizer(initialMinGeneration = 2L)
+        assertEquals(3L, authorizer.advanceMinGenerationAbove(2L))
+        assertEquals(11L, authorizer.advanceMinGenerationAbove(10L))
+        assertEquals(12L, authorizer.advanceMinGenerationAbove(4L))
+
+        try {
+            authorizer.advanceMinGenerationAbove(-1L)
+            fail("Expected IllegalArgumentException for negative floorGeneration")
+        } catch (_: IllegalArgumentException) {
+            assertEquals(12L, authorizer.minActiveGeneration())
+        }
+
+        try {
+            authorizer.advanceMinGenerationAbove(Long.MAX_VALUE)
+            fail("Expected IllegalStateException when floorGeneration is Long.MAX_VALUE")
+        } catch (_: IllegalStateException) {
+            assertEquals(12L, authorizer.minActiveGeneration())
+        }
+
+        val exhausted = StandaloneRuntimeGrantAuthorizer(initialMinGeneration = Long.MAX_VALUE)
+        try {
+            exhausted.advanceMinGenerationAbove(0L)
+            fail("Expected IllegalStateException when minActiveGeneration is Long.MAX_VALUE")
+        } catch (_: IllegalStateException) {
+            assertEquals(Long.MAX_VALUE, exhausted.minActiveGeneration())
+        }
+    }
+
+    @Test
     fun certPinVerificationIsStrictAndFailClosed() {
         val colonPin = pinA.chunked(2).joinToString(":").uppercase()
         assertEquals(pinA, SigningCertPin.normalizeDigest(colonPin))

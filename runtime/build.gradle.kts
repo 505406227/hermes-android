@@ -47,7 +47,13 @@ val embedStandaloneRuntime =
                 into("jni/$abi")
             }
             from(rootProject.file("gateway/notices")) {
-                exclude("PhoneShell.txt")
+                exclude(
+                    "PhoneShell.txt",
+                    "PhoneShellModules.txt",
+                    "WebRTC.txt",
+                    "WebRTC-Android.txt",
+                    "WebRTC-Dependencies.txt",
+                )
                 into("assets/notices")
             }
             from(rootProject.file("LICENSE")) {

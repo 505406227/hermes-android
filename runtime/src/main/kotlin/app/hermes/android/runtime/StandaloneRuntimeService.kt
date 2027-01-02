@@ -274,6 +274,9 @@ class StandaloneRuntimeService : Service() {
                     if (currentScope == null) {
                         state.boundScope = requestScope
                     }
+                    if (grant.revocationGeneration > state.maxAuthorizedGrantGeneration) {
+                        state.maxAuthorizedGrantGeneration = grant.revocationGeneration
+                    }
 
                     when (code) {
                         StandaloneRuntimeProtocol.TX_PING -> {
@@ -370,10 +373,10 @@ class StandaloneRuntimeService : Service() {
                             val dropped = state.issuedTickets.size
                             state.issuedTickets.clear()
                             hostToStop = state.gatewayHost.also { state.gatewayHost = null }
-                            // Bump and persist minActiveGeneration so no pre-stop grant can survive rebind/restart.
+                            // Advance and persist minActiveGeneration past every accepted pre-stop grant.
                             val minGeneration =
                                 try {
-                                    sharedAuthorizer.bumpGeneration()
+                                    sharedAuthorizer.advanceMinGenerationAbove(state.maxAuthorizedGrantGeneration)
                                 } catch (failure: IllegalStateException) {
                                     throw SecurityException("Standalone runtime denied: generation_exhausted", failure)
                                 }
@@ -785,6 +788,7 @@ class StandaloneRuntimeService : Service() {
         val issuedTickets = linkedMapOf<String, IssuedTicket>()
         var boundScope: SessionScope? = null
         var stopped: Boolean = false
+        var maxAuthorizedGrantGeneration: Long = 0L
         var gatewayHome: String = ""
         var gatewayHost: RuntimeGatewayBackend? = null
         var lastGatewayStats: GatewayRuntimeStats = EMPTY_GATEWAY_STATS

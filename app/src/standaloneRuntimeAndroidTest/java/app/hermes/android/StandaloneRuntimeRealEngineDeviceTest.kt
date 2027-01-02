@@ -52,6 +52,7 @@ import org.junit.runner.RunWith
 import org.junit.runners.MethodSorters
 import java.io.File
 import java.net.Proxy
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -157,10 +158,13 @@ class StandaloneRuntimeRealEngineDeviceTest {
     private fun mockModelTransport(
         sawTurnPrompt: AtomicBoolean,
         sawAppOnlyBearer: AtomicBoolean,
-        holdStarted: CountDownLatch,
-        relaySawAbort: CountDownLatch,
-    ): OkHttpClient =
-        OkHttpClient
+        holdAStarted: CountDownLatch,
+        relaySawAbortA: CountDownLatch,
+        holdStopStarted: CountDownLatch,
+        relaySawAbortStop: CountDownLatch,
+    ): OkHttpClient {
+        val callTags = ConcurrentHashMap<Call, String>()
+        return OkHttpClient
             .Builder()
             .proxy(Proxy.NO_PROXY)
             .readTimeout(90, TimeUnit.SECONDS)
@@ -168,7 +172,10 @@ class StandaloneRuntimeRealEngineDeviceTest {
             .eventListenerFactory {
                 object : EventListener() {
                     override fun canceled(call: Call) {
-                        relaySawAbort.countDown()
+                        when (callTags.remove(call)) {
+                            HOLD_TAG_A -> relaySawAbortA.countDown()
+                            HOLD_TAG_STOP -> relaySawAbortStop.countDown()
+                        }
                     }
                 }
             }.addInterceptor { chain ->
@@ -182,18 +189,24 @@ class StandaloneRuntimeRealEngineDeviceTest {
                 if (body.contains("real-engine-turn-check")) {
                     sawTurnPrompt.set(true)
                 }
-                val isHold = body.contains("REAL_ENGINE_STREAM_HOLD")
+                val isHoldA = body.contains("REAL_ENGINE_STREAM_HOLD_A")
+                val isHoldStop = body.contains("REAL_ENGINE_STREAM_HOLD_STOP")
+                val isPostRevokeB = body.contains("REAL_ENGINE_POST_REVOKE_B")
                 val type = if (stream) "text/event-stream" else "application/json"
-                if (isHold && stream) {
+                if ((isHoldA || isHoldStop) && stream) {
+                    val holdTag = if (isHoldA) HOLD_TAG_A else HOLD_TAG_STOP
+                    val startMarker = if (isHoldA) "hold-start-a:" else "hold-start-stop:"
+                    val chunkPrefix = if (isHoldA) "hold-a" else "hold-stop"
+                    callTags[chain.call()] = holdTag
+                    if (isHoldA) holdAStarted.countDown() else holdStopStarted.countDown()
                     val pipe = Pipe(64 * 1024L)
-                    holdStarted.countDown()
                     Thread {
                         try {
                             val sink = pipe.sink.buffer()
                             val first =
-                                """{"id":"chatcmpl-hold","object":"chat.completion.chunk","created":1,""" +
+                                """{"id":"chatcmpl-$chunkPrefix","object":"chat.completion.chunk","created":1,""" +
                                     """"model":"sample","choices":[{"index":0,""" +
-                                    """"delta":{"role":"assistant","content":"hold-start:"},""" +
+                                    """"delta":{"role":"assistant","content":"$startMarker"},""" +
                                     """"finish_reason":null}]}"""
                             sink.writeUtf8("data: $first\n\n")
                             sink.flush()
@@ -202,9 +215,9 @@ class StandaloneRuntimeRealEngineDeviceTest {
                                 Thread.sleep(250L)
                                 if (chain.call().isCanceled()) break
                                 val chunk =
-                                    """{"id":"chatcmpl-hold","object":"chat.completion.chunk","created":1,""" +
+                                    """{"id":"chatcmpl-$chunkPrefix","object":"chat.completion.chunk","created":1,""" +
                                         """"model":"sample","choices":[{"index":0,""" +
-                                        """"delta":{"content":"hold-$idx:"},""" +
+                                        """"delta":{"content":"$chunkPrefix-$idx:"},""" +
                                         """"finish_reason":null}]}"""
                                 sink.writeUtf8("data: $chunk\n\n")
                                 sink.flush()
@@ -236,17 +249,18 @@ class StandaloneRuntimeRealEngineDeviceTest {
                         .body(streamBody)
                         .build()
                 }
+                val replyText = if (isPostRevokeB) "post-revoke-b-ok" else "real-engine-hermes-ok"
                 val chunkContent =
                     """{"id":"chatcmpl-real","object":"chat.completion.chunk","created":1,""" +
                         """"model":"sample","choices":[{"index":0,""" +
-                        """"delta":{"role":"assistant","content":"real-engine-hermes-ok"},""" +
+                        """"delta":{"role":"assistant","content":"$replyText"},""" +
                         """"finish_reason":null}]}"""
                 val chunkStop =
                     """{"id":"chatcmpl-real","object":"chat.completion.chunk","created":1,""" +
                         """"model":"sample","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"""
                 val okJson =
                     """{"id":"chatcmpl-real","object":"chat.completion","created":1,"model":"sample",""" +
-                        """"choices":[{"index":0,"message":{"role":"assistant","content":"real-engine-hermes-ok"},""" +
+                        """"choices":[{"index":0,"message":{"role":"assistant","content":"$replyText"},""" +
                         """"finish_reason":"stop"}]}"""
                 val payload =
                     when {
@@ -264,15 +278,26 @@ class StandaloneRuntimeRealEngineDeviceTest {
                     .body(payload.toResponseBody(type.toMediaType()))
                     .build()
             }.build()
+    }
 
     @Test
     fun test01_realHermesFullTurnTargetedRevokeAndStopCancel() =
         runBlocking {
             val sawTurnPrompt = AtomicBoolean(false)
             val sawAppOnlyBearer = AtomicBoolean(false)
-            val holdStarted = CountDownLatch(1)
-            val relaySawAbort = CountDownLatch(1)
-            val modelTransport = mockModelTransport(sawTurnPrompt, sawAppOnlyBearer, holdStarted, relaySawAbort)
+            val holdAStarted = CountDownLatch(1)
+            val relaySawAbortA = CountDownLatch(1)
+            val holdStopStarted = CountDownLatch(1)
+            val relaySawAbortStop = CountDownLatch(1)
+            val modelTransport =
+                mockModelTransport(
+                    sawTurnPrompt = sawTurnPrompt,
+                    sawAppOnlyBearer = sawAppOnlyBearer,
+                    holdAStarted = holdAStarted,
+                    relaySawAbortA = relaySawAbortA,
+                    holdStopStarted = holdStopStarted,
+                    relaySawAbortStop = relaySawAbortStop,
+                )
             val provider =
                 Provider(
                     url = "https://model.invalid/v1".toHttpUrl(),
@@ -313,6 +338,8 @@ class StandaloneRuntimeRealEngineDeviceTest {
                 }
             val probeBound = context.bindService(intent, probeConnection, Context.BIND_AUTO_CREATE)
             var access: PhoneAccess? = null
+            var accessTurnA: PhoneAccess? = null
+            var accessTurnB: PhoneAccess? = null
             var accessRevokedA: PhoneAccess? = null
             var accessValidB: PhoneAccess? = null
             var wrongModeAccess: PhoneAccess? = null
@@ -495,6 +522,48 @@ class StandaloneRuntimeRealEngineDeviceTest {
                     assertTrue(wsAReady.await(15_000L, TimeUnit.MILLISECONDS))
                     assertTrue(wsBReady.await(15_000L, TimeUnit.MILLISECONDS))
 
+                    // Start an active Hermes turn over grantA; its HTTP/WS tickets are consumed on connect.
+                    accessTurnA = PhoneAccess(start.home, start.port, grantScopedBinding(client, grantA))
+                    val apiTurnA = Api(context, requireNotNull(accessTurnA))
+                    val connA = withTimeout(60_000L) { apiTurnA.nativeGateway.open() }
+                    val turnA = LiveTurn()
+                    val turnADeferred =
+                        async {
+                            try {
+                                val keyA = Api.newIdempotencyKey()
+                                val attachedA = attachNative(connA, null, keyA)
+                                val checkpointA =
+                                    NativeCheckpoint(
+                                        attachedA.snapshot.getString("replay_epoch"),
+                                        attachedA.snapshot.getLong("last_sequence"),
+                                    )
+                                val streamA = NativeTurnStream(checkpointA)
+                                turnA.native = streamA
+                                Result.success(
+                                    streamA.read(
+                                        connA,
+                                        attachedA,
+                                        turnA,
+                                        "REAL_ENGINE_STREAM_HOLD_A verify targeted revoke",
+                                        keyA,
+                                        false,
+                                        checkpointA,
+                                        save = { true },
+                                    ),
+                                )
+                            } catch (failure: Exception) {
+                                Result.failure(failure)
+                            } finally {
+                                connA.close()
+                            }
+                        }
+                    withTimeout(60_000L) {
+                        while (!turnA.streamedText.contains("hold-start-a:")) {
+                            delay(50L)
+                        }
+                    }
+                    assertTrue("Grant A hold stream must be active in ModelRelay", holdAStarted.await(1, TimeUnit.SECONDS))
+
                     val revoke =
                         client.revokeGrant(
                             grant = adminGrant,
@@ -504,9 +573,18 @@ class StandaloneRuntimeRealEngineDeviceTest {
                             targetGrantId = grantA.grantId,
                             bumpGeneration = false,
                         )
-                    // wsTicketA was atomically consumed upon WS upgrade; only unconsumed ticketA remains queued.
+                    // wsTicketA and accessTurnA's connect tickets were consumed; only unconsumed ticketA remains queued.
                     assertEquals(1, revoke.droppedTickets)
                     assertTrue(wsAClosed.await(5_000L, TimeUnit.MILLISECONDS))
+                    val turnAOutcome = withTimeout(15_000L) { turnADeferred.await() }
+                    assertTrue("Grant A held turn must abort on revokeGrant(grantA)", turnAOutcome.isFailure)
+                    val frozenTextA = turnA.streamedText
+                    delay(500L)
+                    assertEquals("Zero post-revoke bytes allowed for grantA", frozenTextA, turnA.streamedText)
+                    assertTrue(
+                        "ModelRelay must observe upstream abort/close after grantA revoke",
+                        relaySawAbortA.await(15_000L, TimeUnit.MILLISECONDS),
+                    )
                     assertTrue(wsB.send("""{"jsonrpc":"2.0","id":"ping-b","method":"ping","params":{}}"""))
                     assertTrue(wsBPingOk.await(10_000L, TimeUnit.MILLISECONDS))
                     assertFalse(wsBFailed.get())
@@ -569,6 +647,39 @@ class StandaloneRuntimeRealEngineDeviceTest {
                         assertTrue(resp.body.string().contains("default"))
                     }
 
+                    // Complete a real Hermes turn on grantB while the same Hermes/PRoot PID stays alive.
+                    accessTurnB = PhoneAccess(start.home, start.port, grantScopedBinding(client, grantB))
+                    val apiTurnB = Api(context, requireNotNull(accessTurnB))
+                    val postRevokeConnB = withTimeout(60_000L) { apiTurnB.nativeGateway.open() }
+                    try {
+                        val keyB = Api.newIdempotencyKey()
+                        val attachedB = withTimeout(60_000L) { attachNative(postRevokeConnB, null, keyB) }
+                        val checkpointB =
+                            NativeCheckpoint(
+                                attachedB.snapshot.getString("replay_epoch"),
+                                attachedB.snapshot.getLong("last_sequence"),
+                            )
+                        val streamB = NativeTurnStream(checkpointB)
+                        val turnB = LiveTurn().apply { native = streamB }
+                        val completionB =
+                            withTimeout(180_000L) {
+                                streamB.read(
+                                    postRevokeConnB,
+                                    attachedB,
+                                    turnB,
+                                    "REAL_ENGINE_POST_REVOKE_B verify grantB",
+                                    keyB,
+                                    false,
+                                    checkpointB,
+                                    save = { true },
+                                )
+                            }
+                        assertEquals("completed", completionB.status)
+                        assertEquals("post-revoke-b-ok", turnB.streamedText.trim())
+                    } finally {
+                        postRevokeConnB.close()
+                    }
+
                     val liveStats = client.gatewayStats(adminGrant, userId, deviceId, botScope)
                     assertTrue(liveStats.gatewayRunning)
                     assertEquals(0, liveStats.activeTurnCount)
@@ -576,8 +687,8 @@ class StandaloneRuntimeRealEngineDeviceTest {
                     assertEquals(0, liveStats.completedTurnCount)
                     assertTrue(liveStats.revokedTicketRejects >= 3)
 
-                    // 3. Slow streamed turn held open in ModelRelay + TX_STOP cancellation.
-                    val slowConn = withTimeout(60_000L) { api.nativeGateway.open() }
+                    // 3. Slow streamed turn held open on grantB in ModelRelay + TX_STOP cancellation.
+                    val slowConn = withTimeout(60_000L) { apiTurnB.nativeGateway.open() }
                     val slowTurn = LiveTurn()
                     val slowDeferred =
                         async {
@@ -596,7 +707,7 @@ class StandaloneRuntimeRealEngineDeviceTest {
                                         slowConn,
                                         attached,
                                         slowTurn,
-                                        "REAL_ENGINE_STREAM_HOLD verify stop",
+                                        "REAL_ENGINE_STREAM_HOLD_STOP verify stop",
                                         key,
                                         false,
                                         checkpoint,
@@ -611,11 +722,11 @@ class StandaloneRuntimeRealEngineDeviceTest {
                         }
 
                     withTimeout(60_000L) {
-                        while (!slowTurn.streamedText.contains("hold-start:")) {
+                        while (!slowTurn.streamedText.contains("hold-start-stop:")) {
                             delay(50L)
                         }
                     }
-                    assertTrue("Hold stream must be active in ModelRelay", holdStarted.await(1, TimeUnit.SECONDS))
+                    assertTrue("Hold stream must be active in ModelRelay", holdStopStarted.await(1, TimeUnit.SECONDS))
 
                     val stop = client.stop(adminGrant, userId, deviceId, botScope)
                     assertTrue(stop.stopped)
@@ -632,7 +743,7 @@ class StandaloneRuntimeRealEngineDeviceTest {
                     assertEquals("Zero post-stop bytes allowed", frozenText, slowTurn.streamedText)
                     assertTrue(
                         "ModelRelay must observe upstream abort/close after TX_STOP",
-                        relaySawAbort.await(15_000L, TimeUnit.MILLISECONDS),
+                        relaySawAbortStop.await(15_000L, TimeUnit.MILLISECONDS),
                     )
 
                     assertSecurityDenied("generation_revoked") {
@@ -654,6 +765,8 @@ class StandaloneRuntimeRealEngineDeviceTest {
                     wsClient.dispatcher.cancelAll()
                     wsClient.connectionPool.evictAll()
                     wsClient.dispatcher.executorService.shutdown()
+                    accessTurnA?.release()
+                    accessTurnB?.release()
                     accessRevokedA?.release()
                     accessValidB?.release()
                     wrongModeAccess?.release()
@@ -702,8 +815,10 @@ class StandaloneRuntimeRealEngineDeviceTest {
                 mockModelTransport(
                     sawTurnPrompt = AtomicBoolean(false),
                     sawAppOnlyBearer = AtomicBoolean(false),
-                    holdStarted = CountDownLatch(1),
-                    relaySawAbort = CountDownLatch(1),
+                    holdAStarted = CountDownLatch(1),
+                    relaySawAbortA = CountDownLatch(1),
+                    holdStopStarted = CountDownLatch(1),
+                    relaySawAbortStop = CountDownLatch(1),
                 )
             val relay = ModelRelay(provider, modelTransport)
             val client = connectClient()
@@ -753,6 +868,36 @@ class StandaloneRuntimeRealEngineDeviceTest {
             .url(wsUrl)
             .header(WS_PROTOCOL_HEADER, "$GATEWAY_PROTOCOL, hermes-gateway-ticket.$ticket")
             .build()
+
+    private fun grantScopedBinding(
+        client: StandaloneRuntimeClient,
+        grant: RuntimeIpcGrant,
+    ): PhoneGatewayBinding =
+        object : PhoneGatewayBinding {
+            @Volatile override var onLost: (() -> Unit)? = null
+            override val alive: Boolean
+                get() = client.state() == RuntimeConnectionState.CONNECTED
+
+            override fun grant(socket: Boolean): String =
+                client
+                    .issueTicket(
+                        grant = grant,
+                        expectedUserId = userId,
+                        expectedDeviceId = deviceId,
+                        expectedBotScope = botScope,
+                        socket = socket,
+                    ).ticketId
+
+            override fun sampleRelay(
+                generation: String,
+                subject: String,
+                after: Long?,
+            ): JSONObject = JSONObject().put("generation", generation).put("subject", subject)
+
+            override suspend fun cancelStartup() = Unit
+
+            override fun close() = Unit
+        }
 
     private fun staticTicketBinding(ticket: String): PhoneGatewayBinding =
         object : PhoneGatewayBinding {
@@ -812,5 +957,7 @@ class StandaloneRuntimeRealEngineDeviceTest {
     private companion object {
         const val LIVE_GEN_PROBE = 1_000_000L
         const val UNIX_SUN_PATH_LIMIT_BYTES = 108
+        const val HOLD_TAG_A = "hold-a"
+        const val HOLD_TAG_STOP = "hold-stop"
     }
 }
