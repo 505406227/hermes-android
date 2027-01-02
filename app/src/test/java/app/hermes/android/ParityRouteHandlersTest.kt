@@ -17,6 +17,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
+import java.time.ZoneOffset
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -704,4 +705,157 @@ class ParityRouteHandlersTest {
             )
             assertTrue(handled)
         }
+
+    @Test
+    fun gatewayOAuthStatusGuardAndSshTunnelNoticePropagationWork() {
+        // 1. ConnectionStateGuard rejects stale OAuth/SSH responses, deleted IDs, and delete+re-add ABA races.
+        val guard = ConnectionStateGuard()
+        val epoch1 = guard.nextRegistryEpoch()
+        val epoch2 = guard.nextRegistryEpoch()
+        assertFalse(guard.isRegistryCurrent(epoch1))
+        assertTrue(guard.isRegistryCurrent(epoch2))
+
+        val oauthV1 = guard.nextOAuthVersion("gw-1")
+        val sshV1 = guard.nextSshVersion("gw-1")
+        val oauthV2 = guard.nextOAuthVersion("gw-1")
+        assertFalse(guard.isAliveAndOAuthCurrent("gw-1", oauthV1, setOf("gw-1")))
+        assertTrue(guard.isAliveAndOAuthCurrent("gw-1", oauthV2, setOf("gw-1")))
+        // Updating OAuth version does not invalidate SSH version.
+        assertTrue(guard.isAliveAndSshCurrent("gw-1", sshV1, setOf("gw-1")))
+        // Deleted connection ID is rejected even with latest version.
+        assertFalse(guard.isAliveAndOAuthCurrent("gw-1", oauthV2, emptySet()))
+        // Retain + re-add produces a strictly newer monotonic version that never collides with old oauthV2.
+        guard.retainOnly(emptySet())
+        assertFalse(guard.isAliveAndOAuthCurrent("gw-1", oauthV2, setOf("gw-1")))
+        val oauthV3 = guard.nextOAuthVersion("gw-1")
+        assertTrue(oauthV3 > oauthV2)
+        assertTrue(guard.isAliveAndOAuthCurrent("gw-1", oauthV3, setOf("gw-1")))
+
+        // 2. OAuth auto-refresh selection, callback visibility, completion notice, and expiry formatting.
+        val local = SavedGatewayConnection("local", "本机", GatewayConnectionKind.LOCAL)
+        val tokenRemote =
+            SavedGatewayConnection(
+                "gw-token",
+                "令牌网关",
+                GatewayConnectionKind.URL,
+                url = "https://tok.example.com",
+                hasToken = true,
+                authMode = "token",
+            )
+        val oauthRemote =
+            SavedGatewayConnection(
+                "gw-oauth",
+                "OAuth 网关",
+                GatewayConnectionKind.URL,
+                url = "https://oauth.example.com",
+                authMode = "oauth",
+            )
+        val implicitRemote =
+            SavedGatewayConnection(
+                "gw-implicit",
+                "未标认证网关",
+                GatewayConnectionKind.URL,
+                url = "https://imp.example.com",
+            )
+        val sshConn =
+            SavedGatewayConnection(
+                "gw-ssh",
+                "开发机",
+                GatewayConnectionKind.SSH,
+                ssh = GatewaySshConfig(host = "dev.internal", port = 22),
+            )
+        assertFalse(shouldAutoRefreshOAuthStatus(local, emptySet(), emptyMap()))
+        assertFalse(shouldAutoRefreshOAuthStatus(tokenRemote, emptySet(), emptyMap()))
+        assertTrue(shouldAutoRefreshOAuthStatus(tokenRemote, setOf("gw-token"), emptyMap()))
+        assertTrue(shouldAutoRefreshOAuthStatus(oauthRemote, emptySet(), emptyMap()))
+        assertTrue(shouldAutoRefreshOAuthStatus(implicitRemote, emptySet(), emptyMap()))
+        assertFalse(shouldAutoRefreshOAuthStatus(sshConn, emptySet(), emptyMap()))
+
+        val liveSignedIn =
+            GatewayOAuthState(
+                connected = true,
+                provider = "nous",
+                accountLabel = "usr_42",
+                expiresAt = "1798000000",
+                expiresAtEpochSeconds = 1_798_000_000L,
+                pending = false,
+            )
+        val registryOAuth = GatewayOAuthState(connected = false, provider = "nous")
+        assertEquals(
+            liveSignedIn,
+            effectiveOAuthState(oauthRemote.copy(oauth = registryOAuth), mapOf("gw-oauth" to liveSignedIn)),
+        )
+        assertTrue(shouldShowOAuthCallbackInput("gw-oauth", GatewayOAuthState(connected = false, pending = true), emptySet()))
+        assertTrue(shouldShowOAuthCallbackInput("gw-oauth", GatewayOAuthState(connected = false), setOf("gw-oauth")))
+        assertFalse(shouldShowOAuthCallbackInput("gw-oauth", liveSignedIn, emptySet()))
+        assertTrue(shouldClearPendingOAuth(liveSignedIn))
+        assertFalse(shouldClearPendingOAuth(liveSignedIn.copy(pending = true)))
+        assertFalse(shouldClearPendingOAuth(GatewayOAuthState(connected = false, pending = true)))
+        assertEquals("OAuth 授权已完成", resolveOAuthCompletionNotice(liveSignedIn))
+        assertTrue(resolveOAuthCompletionNotice(liveSignedIn.copy(pending = true)).contains("等待确认"))
+        assertTrue(resolveOAuthCompletionNotice(GatewayOAuthState(connected = false)).contains("仍未完成授权"))
+        assertEquals("2026-12-23 04:26", formatOAuthExpiryDisplay(liveSignedIn, ZoneOffset.UTC))
+        assertEquals(
+            "2026-12-22T14:00:00Z",
+            formatOAuthExpiryDisplay(GatewayOAuthState(connected = true, expiresAt = "2026-12-22T14:00:00Z"), ZoneOffset.UTC),
+        )
+
+        // 3. Honest SwitchViaSshTunnel notice and error propagation (never claims chat switched).
+        val readyWithPort =
+            GatewaySshTunnelStatus(
+                connectionId = "gw-ssh",
+                connected = true,
+                host = "dev.internal",
+                localPort = 54321,
+                remotePort = 8642,
+            )
+        val switchOk = resolveSshTunnelSwitchOutcome("开发机", readyWithPort)
+        assertTrue(switchOk.isSuccess)
+        val notice = switchOk.getOrThrow().notice
+        assertTrue(notice.contains("开发机"))
+        assertTrue(notice.contains("dev.internal"))
+        assertTrue(notice.contains("Gateway 主机"))
+        assertTrue(notice.contains("宿主机本地端口 54321"))
+        assertTrue(notice.contains("当前对话仍连接原服务器"))
+        assertFalse(notice.contains("已切换到"))
+
+        val readyNoPort = GatewaySshTunnelStatus(connectionId = "gw-ssh", connected = true)
+        val noticeNoPort = resolveSshTunnelSwitchOutcome("开发机", readyNoPort).getOrThrow().notice
+        assertTrue(noticeNoPort.contains("Gateway 主机"))
+        assertTrue(noticeNoPort.contains("当前对话仍连接原服务器"))
+        assertFalse(noticeNoPort.contains("宿主机本地端口"))
+
+        val downErr =
+            resolveSshTunnelSwitchOutcome(
+                "开发机",
+                GatewaySshTunnelStatus(connectionId = "gw-ssh", connected = false),
+            ).exceptionOrNull()
+        assertTrue(downErr is IllegalStateException)
+        assertTrue(downErr?.message.orEmpty().contains("未能建立连接"))
+
+        val unsupportedErr =
+            resolveSshTunnelSwitchOutcome(
+                "开发机",
+                GatewaySshTunnelStatus(connectionId = "gw-ssh", connected = false, surfaceUnsupported = true),
+            ).exceptionOrNull()
+        assertTrue(unsupportedErr is GatewaySurfaceUnsupportedException)
+
+        // 4. SSH tunnel disconnect updates preserve truth on both disconnected=true and disconnected=false.
+        val (afterDisconnect, disconnectNotice) = resolveSshTunnelDisconnectUpdate("gw-ssh", disconnected = true, previous = readyWithPort)
+        assertNotNull(afterDisconnect)
+        assertFalse(afterDisconnect?.connected == true)
+        assertNull(afterDisconnect?.localPort)
+        assertEquals("dev.internal", afterDisconnect?.host)
+        assertEquals(8642, afterDisconnect?.remotePort)
+        assertTrue(disconnectNotice.contains("已断开"))
+
+        val (afterNotDisconnected, notDisconnectedNotice) =
+            resolveSshTunnelDisconnectUpdate("gw-ssh", disconnected = false, previous = readyWithPort)
+        assertEquals(readyWithPort, afterNotDisconnected)
+        assertTrue(notDisconnectedNotice.contains("未报告"))
+
+        val (afterNotDisconnectedNoPrev, _) =
+            resolveSshTunnelDisconnectUpdate("gw-ssh", disconnected = false, previous = null)
+        assertNull(afterNotDisconnectedNoPrev)
+    }
 }
