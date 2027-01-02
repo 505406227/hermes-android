@@ -213,7 +213,13 @@ class ProotGatewayRunner(
     private val openAsset: (String) -> InputStream,
     private val tarExecutable: String = DEFAULT_TAR_EXECUTABLE,
     private val onExitLog: (Int) -> Unit = {},
+    private val homeDirName: String = HOME_DIR_NAME,
 ) {
+    init {
+        require(homeDirName == HOME_DIR_NAME || SCOPED_HOME_DIR_PATTERN.matches(homeDirName)) {
+            "Invalid homeDirName"
+        }
+    }
     /** Distinct exception raised when `ProcessBuilder.start()` fails before reading `READY`. */
     class LaunchException(
         cause: IOException,
@@ -380,7 +386,7 @@ class ProotGatewayRunner(
         val base = paths.noBackupFilesDir.canonicalFile
         check(!Files.isSymbolicLink(base.toPath()))
         check(base.isDirectory || base.mkdirs())
-        val storage = File(base, HOME_DIR_NAME)
+        val storage = File(base, homeDirName)
         check(!Files.isSymbolicLink(storage.toPath()))
         check(storage.isDirectory || storage.mkdir())
         check(!Files.isSymbolicLink(storage.toPath()) && storage.isDirectory)
@@ -592,6 +598,7 @@ class ProotGatewayRunner(
         private const val ASSET_RUNTIME_MANIFEST = "runtime-manifest.sha256"
         private const val RUNTIME_DIR_NAME = "runtime"
         private const val HOME_DIR_NAME = "hermes-home"
+        internal val SCOPED_HOME_DIR_PATTERN = Regex("hermes-home-[a-f0-9]{32}")
         private const val GUEST_TMP_DIR_NAME = "gt"
         private const val READY_PREFIX = "READY "
 

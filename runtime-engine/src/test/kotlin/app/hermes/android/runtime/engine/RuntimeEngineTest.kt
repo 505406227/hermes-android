@@ -153,6 +153,29 @@ class RuntimeEngineTest {
                 scriptPath = ProotGatewayRunner.SCRIPT_BOOT,
             )
         }
+
+        val scopedName = "hermes-home-${"0123456789abcdef".repeat(2)}"
+        val scopedRunner =
+            ProotGatewayRunner(
+                paths = ProotPaths(files, cache, noBackup, lib),
+                openAsset = { ByteArrayInputStream(ByteArray(0)) },
+                homeDirName = scopedName,
+            )
+        assertEquals(File(noBackup.canonicalFile, scopedName), scopedRunner.ensureStorageDir())
+        assertThrowsIllegal {
+            ProotGatewayRunner(
+                paths = ProotPaths(files, cache, noBackup, lib),
+                openAsset = { ByteArrayInputStream(ByteArray(0)) },
+                homeDirName = "../escape",
+            )
+        }
+        assertThrowsIllegal {
+            ProotGatewayRunner(
+                paths = ProotPaths(files, cache, noBackup, lib),
+                openAsset = { ByteArrayInputStream(ByteArray(0)) },
+                homeDirName = "hermes-home-nothex",
+            )
+        }
     }
 
     @Test

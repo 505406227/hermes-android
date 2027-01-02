@@ -26,12 +26,15 @@ internal class StandaloneRuntimeStartFailure(
         const val REASON_OAUTH_ONLY_UNSUPPORTED = "oauth_only_unsupported"
         const val REASON_CONNECT_FAILED = "connect_failed"
         const val REASON_START_FAILED = "start_failed"
+        const val REASON_STALE_SESSION = "stale_session"
     }
 }
 
 /** Contract exposed to `:app` UI without leaking `:runtime-contract` into default builds. */
 internal interface StandaloneRuntimeLauncher {
     fun status(context: Context): StandaloneRuntimeStatus
+
+    fun currentOptInGeneration(): Long
 
     fun setOptIn(
         context: Context,
@@ -40,8 +43,14 @@ internal interface StandaloneRuntimeLauncher {
 
     suspend fun startAndOpenAccess(
         context: Context,
+        expectedOptInGeneration: Long? = null,
         onPhase: (PhoneStartupPhase) -> Unit,
     ): PhoneAccess
 
     fun stopActive(context: Context)
+
+    fun stopSessionForAccess(
+        context: Context,
+        access: PhoneAccess,
+    )
 }

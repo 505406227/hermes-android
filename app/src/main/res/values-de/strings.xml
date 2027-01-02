@@ -69,7 +69,7 @@
     <string name="termux_launch_settings_unavailable">App-Einstellungen konnten auf diesem Gerät nicht geöffnet werden.</string>
     <string name="termux_launch_scope_mismatch_origin">Die Adresse wurde nach dem Öffnen der Bestätigung geändert. Prüfe das neue Ziel vor dem Senden.</string>
     <string name="standalone_runtime_entry_title">Eigenständige Laufzeit (optional)</string>
-    <string name="standalone_runtime_entry_subtitle">Eigene Android-UID mit API-Key-Relay</string>
+    <string name="standalone_runtime_entry_subtitle">Eigener Speicher; vorhandene Chats und Daten bleiben unverändert</string>
     <string name="standalone_runtime_status_active">Läuft</string>
     <string name="standalone_runtime_status_ready">Bereit</string>
     <string name="standalone_runtime_status_disabled">Aus</string>
@@ -77,7 +77,7 @@
     <string name="standalone_runtime_status_untrusted">Signatur nicht vertrauenswürdig</string>
     <string name="standalone_runtime_opt_in_label">Eigenständige Laufzeit aktivieren</string>
     <string name="standalone_runtime_opt_in_hint">Standardmäßig aus. Beim Ausschalten wird die aktive Sitzung beendet.</string>
-    <string name="standalone_runtime_isolation_notice">Läuft in einer eigenen Android-UID mit isoliertem Speicher. Persönliche Profile, Chats, Skills und Zugangsdaten werden nie automatisch kopiert. API-Schlüssel bleiben hinter dem lokalen Relay in dieser App.</string>
+    <string name="standalone_runtime_isolation_notice">Eigener Speicher; vorhandene Chats und Daten bleiben an ihrem Platz. Profile, Chats, Skills und gespeicherte Konten werden nie automatisch kopiert. API-Schlüssel bleiben in dieser App.</string>
     <string name="standalone_runtime_pkg_trusted">Laufzeitpaket: Installiert und Signatur geprüft</string>
     <string name="standalone_runtime_pkg_missing">Laufzeitpaket: Nicht installiert</string>
     <string name="standalone_runtime_pkg_untrusted">Laufzeitpaket: Signaturprüfung fehlgeschlagen</string>
@@ -87,7 +87,10 @@
     <string name="standalone_runtime_start_btn">Starten &amp; verbinden</string>
     <string name="standalone_runtime_starting">Eigenständige Laufzeit wird gestartet…</string>
     <string name="standalone_runtime_stop_btn">Eigenständige Laufzeit stoppen</string>
-    <string name="standalone_runtime_open_provider_setup">Lokale Anbietereinrichtung öffnen</string>
+    <string name="standalone_runtime_open_provider_setup">Modellanbieter &amp; API-Schlüssel einrichten</string>
+    <string name="standalone_runtime_save_and_open">Speichern &amp; eigenständige Laufzeit öffnen</string>
+    <string name="standalone_runtime_tech_details">Technischer Hinweis: Läuft in einer eigenen Android-UID mit Signaturprüfung; API-Schlüssel verbleiben hinter einem lokalen Loopback-Relay in dieser App.</string>
+    <string name="standalone_runtime_error_session_changed">Konto- oder Schalterstatus hat sich beim Start geändert. Dieses Startergebnis wurde verworfen; bitte prüfen und erneut starten.</string>
     <string name="standalone_runtime_error_not_opted_in">Aktiviere zuerst die eigenständige Laufzeit.</string>
     <string name="standalone_runtime_error_not_installed">Das eigenständige Laufzeitpaket ist nicht installiert.</string>
     <string name="standalone_runtime_error_signature_untrusted">Die Signatur des Laufzeitpakets passt nicht zu dieser App.</string>

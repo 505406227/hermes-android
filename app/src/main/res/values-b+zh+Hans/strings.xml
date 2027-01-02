@@ -69,7 +69,7 @@
     <string name="termux_launch_settings_unavailable">当前设备无法打开应用设置页。</string>
     <string name="termux_launch_scope_mismatch_origin">打开确认后地址已变更，请重新确认新目标后再发送。</string>
     <string name="standalone_runtime_entry_title">独立运行环境（可选）</string>
-    <string name="standalone_runtime_entry_subtitle">独立 Android UID，通过本机中转访问 API Key</string>
+    <string name="standalone_runtime_entry_subtitle">独立存储，已有聊天和资料保留在原处</string>
     <string name="standalone_runtime_status_active">运行中</string>
     <string name="standalone_runtime_status_ready">已就绪</string>
     <string name="standalone_runtime_status_disabled">已关闭</string>
@@ -77,7 +77,7 @@
     <string name="standalone_runtime_status_untrusted">签名不可信</string>
     <string name="standalone_runtime_opt_in_label">启用独立运行环境</string>
     <string name="standalone_runtime_opt_in_hint">默认关闭。关闭开关会停止当前独立运行会话。</string>
-    <string name="standalone_runtime_isolation_notice">运行在独立的 Android UID 与隔离存储空间中。不会自动读取或迁移个人档案、聊天记录、技能或凭据。模型服务 API Key 仅保留在本应用内的本机中转后。</string>
+    <string name="standalone_runtime_isolation_notice">独立存储，已有聊天和资料保留在原处。不会自动读取或迁移个人档案、聊天记录、技能或已保存账号。API Key 仅保留在本应用内。</string>
     <string name="standalone_runtime_pkg_trusted">运行环境应用：已安装且签名已校验</string>
     <string name="standalone_runtime_pkg_missing">运行环境应用：未安装</string>
     <string name="standalone_runtime_pkg_untrusted">运行环境应用：签名校验未通过</string>
@@ -87,7 +87,10 @@
     <string name="standalone_runtime_start_btn">启动并连接</string>
     <string name="standalone_runtime_starting">正在启动独立运行环境…</string>
     <string name="standalone_runtime_stop_btn">停止独立运行环境</string>
-    <string name="standalone_runtime_open_provider_setup">打开本机模型服务设置</string>
+    <string name="standalone_runtime_open_provider_setup">配置模型服务与 API Key</string>
+    <string name="standalone_runtime_save_and_open">保存配置并打开独立运行环境</string>
+    <string name="standalone_runtime_tech_details">技术说明：在独立的 Android UID 中运行并校验应用签名；API Key 仅留在本应用本机回环中转后。</string>
+    <string name="standalone_runtime_error_session_changed">当前账号或开关状态已变化，本次启动结果已放弃，请重新确认后再启动。</string>
     <string name="standalone_runtime_error_not_opted_in">请先开启独立运行环境。</string>
     <string name="standalone_runtime_error_not_installed">未安装独立运行环境应用。</string>
     <string name="standalone_runtime_error_signature_untrusted">独立运行环境应用签名与本应用不匹配。</string>

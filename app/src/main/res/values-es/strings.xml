@@ -69,7 +69,7 @@
     <string name="termux_launch_settings_unavailable">No se pudieron abrir los ajustes de la app en este dispositivo.</string>
     <string name="termux_launch_scope_mismatch_origin">La dirección cambió tras abrir la confirmación. Revisa el nuevo destino antes de enviar.</string>
     <string name="standalone_runtime_entry_title">Entorno independiente (opcional)</string>
-    <string name="standalone_runtime_entry_subtitle">UID de Android separada con retransmisión de clave API</string>
+    <string name="standalone_runtime_entry_subtitle">Almacenamiento separado; tus chats y datos siguen donde están</string>
     <string name="standalone_runtime_status_active">En ejecución</string>
     <string name="standalone_runtime_status_ready">Listo</string>
     <string name="standalone_runtime_status_disabled">Desactivado</string>
@@ -77,7 +77,7 @@
     <string name="standalone_runtime_status_untrusted">Firma no confiable</string>
     <string name="standalone_runtime_opt_in_label">Activar entorno independiente</string>
     <string name="standalone_runtime_opt_in_hint">Desactivado por defecto. Al apagarlo se detiene la sesión independiente activa.</string>
-    <string name="standalone_runtime_isolation_notice">Se ejecuta en una UID de Android separada con almacenamiento aislado. Los perfiles, chats, habilidades y credenciales personales nunca se copian automáticamente. Las claves API permanecen en esta app detrás del relé local.</string>
+    <string name="standalone_runtime_isolation_notice">Almacenamiento separado; tus chats y datos existentes siguen donde están. Los perfiles, chats, habilidades y cuentas guardadas nunca se copian automáticamente. Tus claves API permanecen en esta app.</string>
     <string name="standalone_runtime_pkg_trusted">Paquete del entorno: instalado y firma verificada</string>
     <string name="standalone_runtime_pkg_missing">Paquete del entorno: no instalado</string>
     <string name="standalone_runtime_pkg_untrusted">Paquete del entorno: falló la verificación de firma</string>
@@ -87,7 +87,10 @@
     <string name="standalone_runtime_start_btn">Iniciar y conectar</string>
     <string name="standalone_runtime_starting">Iniciando entorno independiente…</string>
     <string name="standalone_runtime_stop_btn">Detener entorno independiente</string>
-    <string name="standalone_runtime_open_provider_setup">Abrir configuración local de proveedores</string>
+    <string name="standalone_runtime_open_provider_setup">Configurar proveedor y clave API</string>
+    <string name="standalone_runtime_save_and_open">Guardar y abrir entorno independiente</string>
+    <string name="standalone_runtime_tech_details">Nota técnica: se ejecuta en una UID de Android separada con verificación de firma; las claves API permanecen tras un relé local de bucle invertido en esta app.</string>
+    <string name="standalone_runtime_error_session_changed">La cuenta o el interruptor cambiaron durante el inicio. Este resultado se descartó; revisa y vuelve a intentarlo.</string>
     <string name="standalone_runtime_error_not_opted_in">Activa primero el entorno independiente.</string>
     <string name="standalone_runtime_error_not_installed">El paquete del entorno independiente no está instalado.</string>
     <string name="standalone_runtime_error_signature_untrusted">La firma del entorno independiente no coincide con esta app.</string>

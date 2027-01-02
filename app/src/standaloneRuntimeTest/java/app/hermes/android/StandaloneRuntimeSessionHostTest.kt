@@ -602,4 +602,103 @@ class StandaloneRuntimeSessionHostTest {
                 dir.deleteRecursively()
             }
         }
+
+    @Test
+    fun rejectsDisableThenReenableAndStopsOnlyStaleAccessAndParsesGatewayXml() =
+        runBlocking {
+            val dir = Files.createTempDirectory("standalone-host-1970").toFile()
+            val executor = Executors.newSingleThreadExecutor()
+            try {
+                val ctx = testContext(dir)
+                val prefs = InMemoryPrefs(initialOptIn = true)
+
+                // 1. Disable -> re-enable mid-startGateway rejects stale start with REASON_STALE_SESSION.
+                val relayStale = FakeRelayHandle(apiProvider(), port = 45621)
+                lateinit var host1: StandaloneRuntimeSessionHost
+                val clientStale =
+                    FakeClientHandle(
+                        home = home,
+                        onBeforeStart = {
+                            host1.setOptIn(ctx, false)
+                            host1.setOptIn(ctx, true)
+                        },
+                    )
+                host1 =
+                    StandaloneRuntimeSessionHost(
+                        runtimePackage = "app.hermes.android.runtime.debug",
+                        clientFactory = { _, _ -> clientStale },
+                        providersReader = { listOf(apiProvider()) },
+                        relayFactory = { relayStale },
+                        packageInspector = { _, _ -> StandaloneRuntimePackageStatus(true, true) },
+                        prefsStoreFactory = { prefs },
+                        stopExecutor = executor,
+                    )
+                val initialGen = host1.currentOptInGeneration()
+                expectStartFailure(StandaloneRuntimeStartFailure.REASON_STALE_SESSION) {
+                    host1.startAndOpenAccess(ctx, expectedOptInGeneration = initialGen) {}
+                }
+                assertEquals(1, clientStale.stopCount.get())
+                assertEquals(1, relayStale.closeCount.get())
+                assertFalse(host1.status(ctx).active)
+                assertTrue("opt-in stayed re-enabled", prefs.optIn())
+
+                // 2. stopSessionForAccess on a stale access never stops the newer active session.
+                val relayOld = FakeRelayHandle(apiProvider(), port = 45622)
+                val clientOld = FakeClientHandle(home)
+                val relayNew = FakeRelayHandle(apiProvider(), port = 45623)
+                val clientNew = FakeClientHandle(home)
+                val clients = ArrayDeque(listOf(clientOld, clientNew))
+                val relays = ArrayDeque(listOf(relayOld, relayNew))
+                val host2 =
+                    StandaloneRuntimeSessionHost(
+                        runtimePackage = "app.hermes.android.runtime.debug",
+                        clientFactory = { _, _ -> clients.removeFirst() },
+                        providersReader = { listOf(apiProvider()) },
+                        relayFactory = { relays.removeFirst() },
+                        packageInspector = { _, _ -> StandaloneRuntimePackageStatus(true, true) },
+                        prefsStoreFactory = { prefs },
+                        stopExecutor = executor,
+                    )
+                val staleAccess = host2.startAndOpenAccess(ctx) {}
+                val newerAccess = host2.startAndOpenAccess(ctx) {}
+                host2.awaitPendingStops()
+                assertTrue(newerAccess.binding.alive)
+                host2.stopSessionForAccess(ctx, staleAccess)
+                host2.awaitPendingStops()
+                assertTrue("newer active session must remain alive", newerAccess.binding.alive)
+                assertTrue("newer active session must remain active", host2.status(ctx).active)
+                assertEquals(0, clientNew.stopCount.get())
+                assertEquals(0, relayNew.closeCount.get())
+
+                // 3. stopSessionForAccess on the active access stops and clears it.
+                host2.stopSessionForAccess(ctx, newerAccess)
+                host2.awaitPendingStops()
+                assertFalse(newerAccess.binding.alive)
+                assertFalse(host2.status(ctx).active)
+                assertEquals(1, clientNew.stopCount.get())
+                assertEquals(1, relayNew.closeCount.get())
+
+                // 4. parseSharedPrefsXml parses standard Android prefs XML and handles missing files.
+                val missing = File(dir, "missing.xml")
+                assertTrue(parseSharedPrefsXml(missing).isEmpty())
+                val xml = File(dir, "gateway.xml")
+                xml.writeText(
+                    """<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <string name="home">$home</string>
+    <string name="providers">abc&amp;def</string>
+    <boolean name="apply_model_on_start" value="true" />
+</map>
+""",
+                    Charsets.UTF_8,
+                )
+                val parsed = parseSharedPrefsXml(xml)
+                assertEquals(home, parsed["home"])
+                assertEquals("abc&def", parsed["providers"])
+                assertEquals(true, parsed["apply_model_on_start"])
+            } finally {
+                executor.shutdownNow()
+                dir.deleteRecursively()
+            }
+        }
 }

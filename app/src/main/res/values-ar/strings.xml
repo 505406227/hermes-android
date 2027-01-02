@@ -89,7 +89,7 @@
     <string name="termux_launch_settings_unavailable">تعذّر فتح إعدادات التطبيق على هذا الجهاز.</string>
     <string name="termux_launch_scope_mismatch_origin">تغيّر العنوان بعد فتح التأكيد. راجع الهدف الجديد قبل الإرسال.</string>
     <string name="standalone_runtime_entry_title">بيئة التشغيل المستقلة (اختياري)</string>
-    <string name="standalone_runtime_entry_subtitle">معرّف Android مستقل مع مرحّل مفاتيح API</string>
+    <string name="standalone_runtime_entry_subtitle">تخزين مستقل؛ تبقى محادثاتك وبياناتك الحالية في مكانها</string>
     <string name="standalone_runtime_status_active">قيد التشغيل</string>
     <string name="standalone_runtime_status_ready">جاهز</string>
     <string name="standalone_runtime_status_disabled">معطّل</string>
@@ -97,7 +97,7 @@
     <string name="standalone_runtime_status_untrusted">توقيع غير موثوق</string>
     <string name="standalone_runtime_opt_in_label">تفعيل بيئة التشغيل المستقلة</string>
     <string name="standalone_runtime_opt_in_hint">معطّل افتراضيًا. يؤدي إيقاف هذا الخيار إلى إنهاء الجلسة المستقلة النشطة.</string>
-    <string name="standalone_runtime_isolation_notice">تعمل في معرّف Android منفصل ومساحة تخزين معزولة. لا تُنسخ الملفات الشخصية أو المحادثات أو المهارات أو بيانات الاعتماد تلقائيًا. تبقى مفاتيح API داخل هذا التطبيق خلف المرحّل المحلي.</string>
+    <string name="standalone_runtime_isolation_notice">تخزين مستقل؛ تبقى محادثاتك وبياناتك الحالية في مكانها. لا تُنسخ الملفات الشخصية أو المحادثات أو المهارات أو الحسابات المحفوظة تلقائيًا. تبقى مفاتيح API داخل هذا التطبيق.</string>
     <string name="standalone_runtime_pkg_trusted">حزمة التشغيل: مثبّتة وتم التحقق من توقيعها</string>
     <string name="standalone_runtime_pkg_missing">حزمة التشغيل: غير مثبّتة</string>
     <string name="standalone_runtime_pkg_untrusted">حزمة التشغيل: فشل التحقق من التوقيع</string>
@@ -107,7 +107,10 @@
     <string name="standalone_runtime_start_btn">تشغيل واتصال</string>
     <string name="standalone_runtime_starting">جارٍ تشغيل بيئة التشغيل المستقلة…</string>
     <string name="standalone_runtime_stop_btn">إيقاف بيئة التشغيل المستقلة</string>
-    <string name="standalone_runtime_open_provider_setup">فتح إعداد المزوّد المحلي</string>
+    <string name="standalone_runtime_open_provider_setup">إعداد مزوّد النموذج ومفتاح API</string>
+    <string name="standalone_runtime_save_and_open">حفظ وفتح بيئة التشغيل المستقلة</string>
+    <string name="standalone_runtime_tech_details">ملاحظة تقنية: تعمل ضمن معرّف Android منفصل مع التحقق من التوقيع؛ وتبقى مفاتيح API داخل هذا التطبيق خلف مرحّل محلي.</string>
+    <string name="standalone_runtime_error_session_changed">تغيّر الحساب أو حالة المفتاح أثناء التشغيل. تم تجاهل نتيجة التشغيل هذه؛ راجع الحالة ثم أعد المحاولة.</string>
     <string name="standalone_runtime_error_not_opted_in">فعّل بيئة التشغيل المستقلة أولًا.</string>
     <string name="standalone_runtime_error_not_installed">حزمة بيئة التشغيل المستقلة غير مثبّتة.</string>
     <string name="standalone_runtime_error_signature_untrusted">توقيع بيئة التشغيل المستقلة لا يطابق هذا التطبيق.</string>

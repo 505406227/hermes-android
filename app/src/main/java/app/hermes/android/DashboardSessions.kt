@@ -264,8 +264,11 @@ internal class DashboardSessions(
                 )
             }
         }
+    private val accountTransitionRevision = AtomicLong(0L)
     private val termuxAuthGeneration = AtomicLong(0L)
     private val termuxLaunchDeviceId = UUID.randomUUID().toString()
+
+    internal fun currentAccountGeneration(): Long = accountTransitionRevision.get()
 
     private fun beginTermuxAuth(): Long = termuxAuthGeneration.incrementAndGet()
 
@@ -502,8 +505,14 @@ internal class DashboardSessions(
         source: DashboardAccount?,
         requiredReminderLogin: PhoneReminderLogin? = null,
         finishEditing: suspend () -> Unit = {},
+        expectedAccountGeneration: Long? = null,
+        stillAuthorized: () -> Boolean = { true },
     ) {
         val isStandalone = access.binding.isStandaloneRuntime
+
+        fun matchesAuthorization(): Boolean =
+            (expectedAccountGeneration == null || accountTransitionRevision.get() == expectedAccountGeneration) &&
+                stillAuthorized()
         if (requiredReminderLogin != null &&
             (
                 isStandalone ||
@@ -516,6 +525,7 @@ internal class DashboardSessions(
         ) {
             throw GatewayIssue("changed")
         }
+        if (!matchesAuthorization()) throw GatewayIssue("changed")
         check((isStandalone || phoneSheet) && source === account && switching == null)
         val target = Api(context, access)
         val opening = if (isStandalone) null else (requiredReminderLogin ?: phoneReminderLogin)
@@ -529,6 +539,7 @@ internal class DashboardSessions(
                     source === account &&
                     switching == null &&
                     access.binding.alive &&
+                    matchesAuthorization() &&
                     (isStandalone || opening === phoneReminderLogin) &&
                     (
                         requiredReminderLogin == null ||
@@ -593,6 +604,7 @@ internal class DashboardSessions(
                 phoneStartupBots = null
             }
             if (isStandalone) {
+                if (!stillOpening()) throw GatewayIssue("changed")
                 release(continuing = phoneReminderLogin, preservePhoneLogin = true)
             } else {
                 release(continuing = login)
@@ -1594,6 +1606,7 @@ internal class DashboardSessions(
                 suspendAccount(preservePhoneLogin = preservePhoneLogin)
             }
             if (shouldOffer(storage)) {
+                accountTransitionRevision.incrementAndGet()
                 legacyOffer = next
             } else {
                 enter(next, preservePhoneLogin = preservePhoneLogin)
@@ -1621,6 +1634,7 @@ internal class DashboardSessions(
         legacyOffer = null
         error = null
         reminderExits = reminderExits.endExitContext()
+        accountTransitionRevision.incrementAndGet()
         account = next
         val isStandalone =
             next.api.phone
@@ -1860,6 +1874,7 @@ internal class DashboardSessions(
             StandaloneRuntimeLaunchers.current()?.stopActive(context)
         }
         reminderExits = reminderExits.endExitContext()
+        accountTransitionRevision.incrementAndGet()
         credentialRevision++
         if (!preserve && (account?.api?.phone != null || (phoneReminderLogin != null && phoneReminderLogin !== effectiveContinuing))) {
             forgetPhoneLogin()
@@ -1903,6 +1918,7 @@ internal class DashboardSessions(
             StandaloneRuntimeLaunchers.current()?.stopActive(context)
         }
         suspendAccount(effectiveContinuing, preserve)
+        accountTransitionRevision.incrementAndGet()
         legacyOffer = null
         api?.deactivate()
         api = null

@@ -461,6 +461,16 @@ class MainActivity : ComponentActivity() {
                     onDismiss = dismiss,
                 )
             },
+            standaloneRuntimeSheet =
+                StandaloneRuntimeLaunchers.current()?.let { launcher ->
+                    { dismiss ->
+                        StandaloneRuntimeEntrySheet(
+                            dashboard = dashboard,
+                            launcher = launcher,
+                            onDismiss = dismiss,
+                        )
+                    }
+                },
         )
     }
 

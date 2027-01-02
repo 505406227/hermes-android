@@ -158,6 +158,7 @@ internal fun NousLoginScreen(
     signInWithPassword: (suspend (DashboardServer, provider: String, username: String, password: CharArray) -> String?)? = null,
     links: ProjectLinks = rememberProjectLinks(),
     companionTermuxSheet: (@Composable (dismiss: () -> Unit) -> Unit)? = null,
+    standaloneRuntimeSheet: (@Composable (dismiss: () -> Unit) -> Unit)? = null,
 ) {
     SelfAppControlGuard.ProtectScreen()
     val scheme = MaterialTheme.colorScheme
@@ -195,6 +196,7 @@ internal fun NousLoginScreen(
     var passwordVisible by remember(loginSite) { mutableStateOf(false) }
     var retryAtMs by remember(loginSite, retry) { mutableStateOf<Long?>(null) }
     var showTermuxSheet by rememberSaveable { mutableStateOf(false) }
+    var showStandaloneSheet by rememberSaveable { mutableStateOf(false) }
     val retryHint = rememberServerRetryHint(retryAtMs)
     ProtectSetupSecrets(password.isNotEmpty())
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_PAUSE) { passwordVisible = false }
@@ -481,6 +483,19 @@ internal fun NousLoginScreen(
                             onClick = {
                                 focus.clearFocus()
                                 showTermuxSheet = true
+                            },
+                        )
+                    }
+                    if (standaloneRuntimeSheet != null) {
+                        HermesButton(
+                            text = stringResource(R.string.standalone_runtime_entry_title),
+                            style = HermesButtonStyle.Tonal,
+                            enabled = !pending,
+                            modifier = Modifier.fillMaxWidth().testTag("login-open-standalone-runtime"),
+                            leadingIcon = AppIconName.Shield,
+                            onClick = {
+                                focus.clearFocus()
+                                showStandaloneSheet = true
                             },
                         )
                     }
@@ -777,5 +792,9 @@ internal fun NousLoginScreen(
     val termuxSheet = companionTermuxSheet
     if (showTermuxSheet && termuxSheet != null) {
         termuxSheet { showTermuxSheet = false }
+    }
+    val standaloneSheet = standaloneRuntimeSheet
+    if (showStandaloneSheet && standaloneSheet != null) {
+        standaloneSheet { showStandaloneSheet = false }
     }
 }

@@ -4,6 +4,7 @@ import app.hermes.android.gateway.PhoneProtocol
 import app.hermes.android.runtime.contract.RuntimeGatewayStartResponse
 import app.hermes.android.runtime.contract.RuntimeIpcGrant
 import app.hermes.android.runtime.contract.RuntimeStartConfig
+import app.hermes.android.runtime.contract.RuntimeStopResponse
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -62,6 +63,25 @@ internal class StandalonePhoneBinding(
             onLost = null
         }
         bridge.onLost = null
+    }
+
+    /** Sends `TX_STOP` for this binding even after [markClosingForStop], while the bridge is connected. */
+    internal fun stopBridgeBlocking(): RuntimeStopResponse? {
+        if (bridge.state() != RuntimeConnectionState.CONNECTED) {
+            return null
+        }
+        return try {
+            bridge.stop(
+                grant = stopGrantProvider(),
+                expectedUserId = expectedUserId,
+                expectedDeviceId = expectedDeviceId,
+                expectedBotScope = expectedBotScope,
+            )
+        } catch (_: SecurityException) {
+            null
+        } catch (_: IllegalStateException) {
+            null
+        }
     }
 
     fun startGateway(grant: RuntimeIpcGrant): RuntimeGatewayStartResponse {

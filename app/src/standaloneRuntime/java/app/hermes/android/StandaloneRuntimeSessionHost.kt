@@ -26,7 +26,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.xml.sax.Attributes
+import org.xml.sax.InputSource
+import org.xml.sax.helpers.DefaultHandler
 import java.io.Closeable
+import java.io.File
+import java.io.StringReader
 import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -36,7 +41,9 @@ import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import javax.xml.parsers.SAXParserFactory
 
 /** Package presence and same-key signature trust status for `:runtime`. */
 internal data class StandaloneRuntimePackageStatus(
@@ -181,7 +188,7 @@ internal class StandaloneRuntimeSessionHost(
     private val clientFactory: (Context, String) -> StandaloneRuntimeClientHandle = { ctx, pkg ->
         StandaloneRuntimeClient(ctx, runtimePackage = pkg)
     },
-    private val providersReader: (Context) -> List<Provider> = { ctx -> ProviderVault(ctx).read() },
+    private val providersReader: (Context) -> List<Provider> = ::readProvidersFresh,
     private val relayFactory: (Provider) -> StandaloneRuntimeRelayHandle = { provider ->
         ModelRelayHandle(ModelRelay(provider), provider)
     },
@@ -203,9 +210,12 @@ internal class StandaloneRuntimeSessionHost(
 
     private val lifecycleLock = Any()
     private val startMutex = Mutex()
+    private val optInGenerationCounter = AtomicLong(0L)
     private val activeSession = AtomicReference<ActiveStandaloneSession?>(null)
     private val inFlightStopCount = AtomicInteger(0)
     private val inFlightStops = ConcurrentHashMap.newKeySet<Future<*>>()
+
+    override fun currentOptInGeneration(): Long = optInGenerationCounter.get()
 
     override fun status(context: Context): StandaloneRuntimeStatus {
         val prefs = prefsStoreFactory(context)
@@ -230,7 +240,12 @@ internal class StandaloneRuntimeSessionHost(
     ) {
         val shouldStop =
             synchronized(lifecycleLock) {
-                prefsStoreFactory(context).setOptIn(enabled)
+                val prefs = prefsStoreFactory(context)
+                val previous = prefs.optIn()
+                prefs.setOptIn(enabled)
+                if (previous != enabled || !enabled) {
+                    optInGenerationCounter.incrementAndGet()
+                }
                 !enabled
             }
         if (shouldStop) {
@@ -238,15 +253,31 @@ internal class StandaloneRuntimeSessionHost(
         }
     }
 
-    override suspend fun startAndOpenAccess(
-        context: Context,
-        onPhase: (PhoneStartupPhase) -> Unit,
-    ): PhoneAccess =
-        startMutex.withLock {
-            val prefs = prefsStoreFactory(context)
+    private fun ensureOptInStillValid(
+        prefs: StandaloneRuntimePreferenceStore,
+        expectedOptInGeneration: Long,
+    ) {
+        synchronized(lifecycleLock) {
             if (!prefs.optIn()) {
                 throw StandaloneRuntimeStartFailure(StandaloneRuntimeStartFailure.REASON_NOT_OPTED_IN)
             }
+            if (optInGenerationCounter.get() != expectedOptInGeneration) {
+                throw StandaloneRuntimeStartFailure(StandaloneRuntimeStartFailure.REASON_STALE_SESSION)
+            }
+        }
+    }
+
+    override suspend fun startAndOpenAccess(
+        context: Context,
+        expectedOptInGeneration: Long?,
+        onPhase: (PhoneStartupPhase) -> Unit,
+    ): PhoneAccess {
+        val capturedOptInGen = expectedOptInGeneration ?: optInGenerationCounter.get()
+        val initialPrefs = prefsStoreFactory(context)
+        ensureOptInStillValid(initialPrefs, capturedOptInGen)
+        return startMutex.withLock {
+            val prefs = prefsStoreFactory(context)
+            ensureOptInStillValid(prefs, capturedOptInGen)
             val pkgStatus = packageInspector(context, runtimePackage)
             if (!pkgStatus.installed) {
                 throw StandaloneRuntimeStartFailure(StandaloneRuntimeStartFailure.REASON_RUNTIME_NOT_INSTALLED)
@@ -326,6 +357,7 @@ internal class StandaloneRuntimeSessionHost(
                             ttlMs = GRANT_TTL_MS,
                         )
                     }
+                ensureOptInStillValid(prefs, capturedOptInGen)
                 startPhaseEntered = true
                 onPhase(PhoneStartupPhase.START)
                 val start =
@@ -379,6 +411,9 @@ internal class StandaloneRuntimeSessionHost(
                     if (!prefs.optIn()) {
                         throw StandaloneRuntimeStartFailure(StandaloneRuntimeStartFailure.REASON_NOT_OPTED_IN)
                     }
+                    if (optInGenerationCounter.get() != capturedOptInGen) {
+                        throw StandaloneRuntimeStartFailure(StandaloneRuntimeStartFailure.REASON_STALE_SESSION)
+                    }
                     activeSession.set(session)
                 }
                 ownershipTransferred = true
@@ -407,12 +442,68 @@ internal class StandaloneRuntimeSessionHost(
                 }
             }
         }
+    }
 
     override fun stopActive(context: Context) {
         val session =
             synchronized(lifecycleLock) {
                 activeSession.getAndSet(null)?.also { inFlightStopCount.incrementAndGet() }
             } ?: return
+        stopSessionAsync(context, session)
+    }
+
+    override fun stopSessionForAccess(
+        context: Context,
+        access: PhoneAccess,
+    ) {
+        val matched =
+            synchronized(lifecycleLock) {
+                val current = activeSession.get()
+                if (current != null && current.binding === access.binding && activeSession.compareAndSet(current, null)) {
+                    inFlightStopCount.incrementAndGet()
+                    current
+                } else {
+                    null
+                }
+            }
+        if (matched != null) {
+            stopSessionAsync(context, matched)
+            return
+        }
+        // Superseded or never committed: stop and release ONLY this access without touching activeSession.
+        val standaloneBinding = access.binding as? StandalonePhoneBinding
+        standaloneBinding?.markClosingForStop()
+        val prefs = prefsStoreFactory(context)
+        val futureRef = AtomicReference<Future<*>?>()
+        val submitted =
+            try {
+                stopExecutor.submit {
+                    try {
+                        standaloneBinding?.stopBridgeBlocking()?.let { resp ->
+                            prefs.recordMinGeneration(resp.minGeneration)
+                        }
+                    } finally {
+                        runCatching { access.release() }
+                        futureRef.get()?.let(inFlightStops::remove)
+                    }
+                }
+            } catch (rejected: RuntimeException) {
+                runCatching { access.release() }
+                throw rejected
+            }
+        futureRef.set(submitted)
+        if (!submitted.isDone) {
+            inFlightStops.add(submitted)
+            if (submitted.isDone) {
+                inFlightStops.remove(submitted)
+            }
+        }
+    }
+
+    private fun stopSessionAsync(
+        context: Context,
+        session: ActiveStandaloneSession,
+    ) {
         session.binding?.markClosingForStop()
         val prefs = prefsStoreFactory(context)
         val futureRef = AtomicReference<Future<*>?>()
@@ -587,6 +678,155 @@ internal class StandaloneRuntimeSessionHost(
             } else {
                 StandaloneRuntimeProtocol.RUNTIME_PACKAGE
             }
+    }
+}
+
+private const val MAX_GATEWAY_PREFS_XML_BYTES = 512 * 1024
+
+/**
+ * Parses Android `shared_prefs/*.xml` safely on both device and JVM without touching the cached
+ * in-process [SharedPreferences] instance, rejecting external entities and oversized files.
+ */
+internal fun parseSharedPrefsXml(file: File): Map<String, Any?> {
+    if (!file.isFile || file.length() <= 0L || file.length() > MAX_GATEWAY_PREFS_XML_BYTES) {
+        return emptyMap()
+    }
+    val values = linkedMapOf<String, Any?>()
+    val factory = SAXParserFactory.newInstance()
+    factory.isNamespaceAware = false
+    factory.isValidating = false
+    runCatching { factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+    runCatching { factory.setFeature("http://xml.org/sax/features/external-general-entities", false) }
+    runCatching { factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+    val parser = factory.newSAXParser()
+    val handler =
+        object : DefaultHandler() {
+            private var currentStringKey: String? = null
+            private val stringBuf = StringBuilder()
+
+            override fun resolveEntity(
+                publicId: String?,
+                systemId: String?,
+            ): InputSource = InputSource(StringReader(""))
+
+            override fun startElement(
+                uri: String?,
+                localName: String?,
+                qName: String?,
+                attributes: Attributes,
+            ) {
+                val tag = if (!localName.isNullOrEmpty()) localName else qName.orEmpty()
+                val name = attributes.getValue("name") ?: return
+                when (tag) {
+                    "string" -> {
+                        currentStringKey = name
+                        stringBuf.setLength(0)
+                    }
+                    "boolean" -> {
+                        attributes.getValue("value")?.toBooleanStrictOrNull()?.let { values[name] = it }
+                    }
+                }
+            }
+
+            override fun characters(
+                ch: CharArray,
+                start: Int,
+                length: Int,
+            ) {
+                if (currentStringKey != null) {
+                    stringBuf.append(ch, start, length)
+                }
+            }
+
+            override fun endElement(
+                uri: String?,
+                localName: String?,
+                qName: String?,
+            ) {
+                val tag = if (!localName.isNullOrEmpty()) localName else qName.orEmpty()
+                if (tag == "string" && currentStringKey != null) {
+                    values[requireNotNull(currentStringKey)] = stringBuf.toString()
+                    currentStringKey = null
+                    stringBuf.setLength(0)
+                }
+            }
+        }
+    file.inputStream().buffered().use { input ->
+        parser.parse(input, handler)
+    }
+    return values
+}
+
+private class ReadOnlyMapSharedPreferences(
+    private val values: Map<String, Any?>,
+) : SharedPreferences {
+    override fun getAll(): MutableMap<String, *> = values.toMutableMap()
+
+    override fun getString(
+        key: String?,
+        defValue: String?,
+    ): String? = (values[key] as? String) ?: defValue
+
+    override fun getStringSet(
+        key: String?,
+        defValues: MutableSet<String>?,
+    ): MutableSet<String>? = defValues
+
+    override fun getInt(
+        key: String?,
+        defValue: Int,
+    ): Int = (values[key] as? Int) ?: defValue
+
+    override fun getLong(
+        key: String?,
+        defValue: Long,
+    ): Long = (values[key] as? Long) ?: defValue
+
+    override fun getFloat(
+        key: String?,
+        defValue: Float,
+    ): Float = (values[key] as? Float) ?: defValue
+
+    override fun getBoolean(
+        key: String?,
+        defValue: Boolean,
+    ): Boolean = (values[key] as? Boolean) ?: defValue
+
+    override fun contains(key: String?): Boolean = values.containsKey(key)
+
+    override fun edit(): SharedPreferences.Editor = throw UnsupportedOperationException("read-only")
+
+    override fun registerOnSharedPreferenceChangeListener(
+        listener: SharedPreferences.OnSharedPreferenceChangeListener?,
+    ) = Unit
+
+    override fun unregisterOnSharedPreferenceChangeListener(
+        listener: SharedPreferences.OnSharedPreferenceChangeListener?,
+    ) = Unit
+}
+
+/**
+ * Reads saved providers written by the separate `:hermes` process directly from disk so `:app`
+ * never sees stale cached [SharedPreferences] or creates a random `home` inside `:app`.
+ */
+internal fun readProvidersFresh(context: Context): List<Provider> {
+    val xmlFile = File(context.dataDir, "shared_prefs/gateway.xml")
+    if (!xmlFile.isFile) return emptyList()
+    val entries =
+        try {
+            parseSharedPrefsXml(xmlFile)
+        } catch (_: Exception) {
+            return emptyList()
+        }
+    val home = entries["home"] as? String ?: return emptyList()
+    if (!PhoneProtocol.instance.matches(home)) return emptyList()
+    val legacyConfig = File(context.noBackupFilesDir, "hermes-home/.hermes/config.yaml")
+    return when {
+        entries.containsKey("providers") ->
+            ProviderVault(prefs = ReadOnlyMapSharedPreferences(entries), legacyConfig = legacyConfig).read()
+        entries.containsKey("provider") ->
+            ProviderVault(context).read()
+        else -> emptyList()
     }
 }
 

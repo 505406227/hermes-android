@@ -54,6 +54,7 @@ private fun localizedStandaloneStartFailure(
             StandaloneRuntimeStartFailure.REASON_NO_API_KEY_PROVIDER -> R.string.standalone_runtime_error_no_api_key
             StandaloneRuntimeStartFailure.REASON_OAUTH_ONLY_UNSUPPORTED -> R.string.standalone_runtime_error_oauth_only
             StandaloneRuntimeStartFailure.REASON_CONNECT_FAILED -> R.string.standalone_runtime_error_connect_failed
+            StandaloneRuntimeStartFailure.REASON_STALE_SESSION -> R.string.standalone_runtime_error_session_changed
             else -> R.string.standalone_runtime_error_start_failed
         },
     )
@@ -124,6 +125,7 @@ internal fun StandaloneRuntimeEntrySheet(
     dashboard: DashboardSessions,
     launcher: StandaloneRuntimeLauncher,
     onDismiss: () -> Unit,
+    alreadyInProviderSetup: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -265,17 +267,39 @@ internal fun StandaloneRuntimeEntrySheet(
                     busy = true
                     phase = null
                     errorText = null
+                    val capturedSource = dashboard.account
+                    val capturedAccountGen = dashboard.currentAccountGeneration()
+                    val capturedOptInGen = launcher.currentOptInGeneration()
                     scope.launch {
                         var entered = false
                         var openedAccess: PhoneAccess? = null
                         try {
                             val access =
-                                launcher.startAndOpenAccess(context) { nextPhase ->
+                                launcher.startAndOpenAccess(
+                                    context = context,
+                                    expectedOptInGeneration = capturedOptInGen,
+                                ) { nextPhase ->
                                     phase = nextPhase
                                 }
                             openedAccess = access
                             phase = PhoneStartupPhase.VERIFY
-                            dashboard.enterPhone(access, source = dashboard.account)
+                            val currentStatus = launcher.status(context)
+                            if (dashboard.account !== capturedSource ||
+                                dashboard.currentAccountGeneration() != capturedAccountGen ||
+                                !currentStatus.optInEnabled ||
+                                launcher.currentOptInGeneration() != capturedOptInGen
+                            ) {
+                                throw StandaloneRuntimeStartFailure(StandaloneRuntimeStartFailure.REASON_STALE_SESSION)
+                            }
+                            dashboard.enterPhone(
+                                access = access,
+                                source = capturedSource,
+                                expectedAccountGeneration = capturedAccountGen,
+                                stillAuthorized = {
+                                    launcher.status(context).optInEnabled &&
+                                        launcher.currentOptInGeneration() == capturedOptInGen
+                                },
+                            )
                             entered = true
                             status = launcher.status(context)
                             onDismiss()
@@ -284,13 +308,22 @@ internal fun StandaloneRuntimeEntrySheet(
                         } catch (failure: StandaloneRuntimeStartFailure) {
                             errorText = localizedStandaloneStartFailure(failure.reason, resources)
                             status = launcher.status(context)
+                        } catch (issue: GatewayIssue) {
+                            errorText =
+                                resources.getString(
+                                    if (issue.reason == "changed") {
+                                        R.string.standalone_runtime_error_session_changed
+                                    } else {
+                                        R.string.standalone_runtime_error_start_failed
+                                    },
+                                )
+                            status = launcher.status(context)
                         } catch (_: Exception) {
                             errorText = resources.getString(R.string.standalone_runtime_error_start_failed)
                             status = launcher.status(context)
                         } finally {
                             if (!entered && openedAccess != null) {
-                                launcher.stopActive(context)
-                                openedAccess.release()
+                                launcher.stopSessionForAccess(context, openedAccess)
                             }
                             phase = null
                             busy = false
@@ -323,10 +356,18 @@ internal fun StandaloneRuntimeEntrySheet(
                     modifier = Modifier.fillMaxWidth().testTag("standalone-runtime-provider-setup-btn"),
                     onClick = {
                         onDismiss()
-                        dashboard.showPhone()
+                        if (!alreadyInProviderSetup) {
+                            dashboard.showPhone()
+                        }
                     },
                 )
             }
+            Text(
+                text = stringResource(R.string.standalone_runtime_tech_details),
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+                modifier = Modifier.testTag("standalone-runtime-tech-details"),
+            )
         }
     }
 }

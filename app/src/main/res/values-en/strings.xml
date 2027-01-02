@@ -85,7 +85,7 @@
     <string name="termux_launch_settings_unavailable">Could not open app settings on this device.</string>
     <string name="termux_launch_scope_mismatch_origin">Address changed after opening confirmation. Review the new target before sending.</string>
     <string name="standalone_runtime_entry_title">Standalone Runtime (Opt-in)</string>
-    <string name="standalone_runtime_entry_subtitle">Separate Android UID with API-key relay</string>
+    <string name="standalone_runtime_entry_subtitle">Separate storage; existing chats and data stay where they are</string>
     <string name="standalone_runtime_status_active">Running</string>
     <string name="standalone_runtime_status_ready">Ready</string>
     <string name="standalone_runtime_status_disabled">Off</string>
@@ -93,7 +93,7 @@
     <string name="standalone_runtime_status_untrusted">Untrusted signature</string>
     <string name="standalone_runtime_opt_in_label">Enable standalone runtime</string>
     <string name="standalone_runtime_opt_in_hint">Off by default. Turning this off stops the active standalone session.</string>
-    <string name="standalone_runtime_isolation_notice">Runs in a separate Android UID with isolated storage. Personal profiles, chats, skills, and credentials are never copied automatically. Provider API keys stay inside this app behind the local relay.</string>
+    <string name="standalone_runtime_isolation_notice">Separate storage; your existing chats and data stay where they are. Profiles, chats, skills, and saved accounts are never copied automatically. Your API keys stay inside this app.</string>
     <string name="standalone_runtime_pkg_trusted">Runtime package: Installed and signature verified</string>
     <string name="standalone_runtime_pkg_missing">Runtime package: Not installed</string>
     <string name="standalone_runtime_pkg_untrusted">Runtime package: Signature verification failed</string>
@@ -103,7 +103,10 @@
     <string name="standalone_runtime_start_btn">Start &amp; Connect</string>
     <string name="standalone_runtime_starting">Starting standalone runtime…</string>
     <string name="standalone_runtime_stop_btn">Stop Standalone Runtime</string>
-    <string name="standalone_runtime_open_provider_setup">Open Local Provider Setup</string>
+    <string name="standalone_runtime_open_provider_setup">Set Up Model Provider &amp; API Key</string>
+    <string name="standalone_runtime_save_and_open">Save &amp; Open Standalone Runtime</string>
+    <string name="standalone_runtime_tech_details">Technical note: Runs in a separate Android UID with signing-key verification; API keys remain in this app behind a local loopback relay.</string>
+    <string name="standalone_runtime_error_session_changed">Account or toggle state changed while starting. This start result was discarded; review and try again.</string>
     <string name="standalone_runtime_error_not_opted_in">Turn on standalone runtime first.</string>
     <string name="standalone_runtime_error_not_installed">Standalone runtime package is not installed.</string>
     <string name="standalone_runtime_error_signature_untrusted">Standalone runtime signature does not match this app.</string>

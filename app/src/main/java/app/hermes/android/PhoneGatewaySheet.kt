@@ -47,6 +47,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -567,6 +568,8 @@ internal fun PhoneGatewaySheet(
     }
     val context = LocalContext.current
     val locale = LocalHermesLocale.current
+    val standaloneLauncher = StandaloneRuntimeLaunchers.current()
+    var showStandaloneSheet by rememberSaveable { mutableStateOf(false) }
     var attempt by remember { mutableIntStateOf(0) }
     val binding = remember(attempt) { PhoneBinding(context) }
     DisposableEffect(binding) {
@@ -909,6 +912,54 @@ internal fun PhoneGatewaySheet(
                                     ),
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            if (standaloneLauncher != null && authTab == 0) {
+                                HermesButton(
+                                    text =
+                                        stringResource(
+                                            if (startDisabled == null) {
+                                                R.string.standalone_runtime_save_and_open
+                                            } else {
+                                                R.string.standalone_runtime_entry_title
+                                            },
+                                        ),
+                                    style = HermesButtonStyle.Tonal,
+                                    enabled = !busy,
+                                    modifier = Modifier.fillMaxWidth().testTag("local-save-open-standalone"),
+                                    leadingIcon = AppIconName.Shield,
+                                    onClick = {
+                                        focus.clearFocus()
+                                        if (startDisabled == null) {
+                                            scope.launch {
+                                                var savedOk = false
+                                                guarded(PhoneStartupPhase.CONFIGURE) {
+                                                    val current = settings
+                                                    val targetId = phoneConfigureProfileId(active, selected, endpoint, key)
+                                                    if (selected == null ||
+                                                        targetId != selected.id ||
+                                                        selected != current?.profiles?.firstOrNull() ||
+                                                        key.isNotEmpty() ||
+                                                        endpoint.toString() != selected.address ||
+                                                        model.trim() != selected.model ||
+                                                        name != selected.label ||
+                                                        mode != selected.apiMode
+                                                    ) {
+                                                        binding.configure(targetId, name, base, model, key, reuse, mode)
+                                                        eraseInput()
+                                                        settings = binding.settings()
+                                                        pick(settings?.profiles?.firstOrNull())
+                                                    }
+                                                    savedOk = true
+                                                }
+                                                if (savedOk) {
+                                                    showStandaloneSheet = true
+                                                }
+                                            }
+                                        } else {
+                                            showStandaloneSheet = true
+                                        }
+                                    },
                                 )
                             }
                         }
@@ -1276,6 +1327,14 @@ internal fun PhoneGatewaySheet(
                 }
             }
         }
+    }
+    if (showStandaloneSheet && standaloneLauncher != null) {
+        StandaloneRuntimeEntrySheet(
+            dashboard = dashboard,
+            launcher = standaloneLauncher,
+            alreadyInProviderSetup = true,
+            onDismiss = { showStandaloneSheet = false },
+        )
     }
 }
 

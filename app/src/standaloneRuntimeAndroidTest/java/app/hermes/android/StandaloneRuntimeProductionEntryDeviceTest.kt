@@ -327,6 +327,12 @@ class StandaloneRuntimeProductionEntryDeviceTest {
                 val api = Api(context, opened)
                 val directory = withTimeout(90_000L) { api.nativeGateway.profileDirectory() }
                 assertTrue(directory.profiles.contains("default"))
+                val identityA = requireNotNull(api.identity)
+                val scopeA = AccountStorageScope.forAccount(phoneOrigin, identityA)
+                val draftKey = "r2s4_draft_persistence_marker"
+                val draftValue = "draft-${UUID.randomUUID()}"
+                scopeA.chatPreferences(context).edit(commit = true) { putString(draftKey, draftValue) }
+                val homeA1 = start.home
                 val connection = withTimeout(60_000L) { api.nativeGateway.open() }
                 try {
                     val key = Api.newIdempotencyKey()
@@ -430,6 +436,59 @@ class StandaloneRuntimeProductionEntryDeviceTest {
                 } finally {
                     rebound.close()
                 }
+
+                // Restart for same authorized identity A: home id and draft scope must match homeA1.
+                val restartedA =
+                    withTimeout(320_000L) {
+                        host.startAndOpenAccess(context) {}
+                    }
+                access = restartedA
+                val homeA2 = requireNotNull(clientRef.get()?.lastStart?.get()).home
+                assertEquals("Restarting same authorized identity must preserve gatewayHome", homeA1, homeA2)
+                val apiA2 = Api(context, restartedA)
+                val scopeA2 = AccountStorageScope.forAccount(phoneOrigin, requireNotNull(apiA2.identity))
+                assertEquals(scopeA.key, scopeA2.key)
+                assertEquals(draftValue, scopeA2.chatPreferences(context).getString(draftKey, null))
+
+                host.stopActive(context)
+                host.awaitPendingStops()
+                access = null
+
+                // Distinct identity (different deviceId) must get a distinct home id and isolated draft scope.
+                val deviceIdB = "device-b-${UUID.randomUUID().toString().replace("-", "").take(16)}"
+                val prefsB =
+                    object : StandaloneRuntimePreferenceStore by prefStore {
+                        override fun deviceId(): String = deviceIdB
+                    }
+                val hostB =
+                    StandaloneRuntimeSessionHost(
+                        runtimePackage = runtimePackage,
+                        clientFactory = { ctx, pkg ->
+                            val raw = StandaloneRuntimeClient(ctx, runtimePackage = pkg)
+                            rawClientRef.set(raw)
+                            CapturingClientHandle(raw).also(clientRef::set)
+                        },
+                        providersReader = { listOf(provider) },
+                        relayFactory = { p ->
+                            val relay = ModelRelay(p, modelTransport).also(rawRelayRef::set)
+                            ModelRelayHandle(relay, p)
+                        },
+                        prefsStoreFactory = { prefsB },
+                    )
+                val openedB =
+                    withTimeout(320_000L) {
+                        hostB.startAndOpenAccess(context) {}
+                    }
+                access = openedB
+                val homeB = requireNotNull(clientRef.get()?.lastStart?.get()).home
+                assertNotEquals("Distinct identity must receive a distinct gatewayHome", homeA1, homeB)
+                val scopeB = AccountStorageScope.forAccount(phoneOrigin, requireNotNull(Api(context, openedB).identity))
+                assertNotEquals(scopeA.key, scopeB.key)
+                assertEquals(null, scopeB.chatPreferences(context).getString(draftKey, null))
+                hostB.stopActive(context)
+                hostB.awaitPendingStops()
+                access = null
+                scopeA.chatPreferences(context).edit(commit = true) { remove(draftKey) }
             } finally {
                 host.stopActive(context)
                 host.awaitPendingStops()

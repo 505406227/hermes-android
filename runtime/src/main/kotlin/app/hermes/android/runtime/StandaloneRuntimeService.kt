@@ -405,7 +405,8 @@ class StandaloneRuntimeService : Service() {
                             } else {
                                 val home =
                                     state.gatewayHome.ifEmpty {
-                                        nextHexToken(HOME_BYTES).also { state.gatewayHome = it }
+                                        resolvePersistentHomeLocked(prefs, callerDigests, requestScope)
+                                            .also { state.gatewayHome = it }
                                     }
                                 val created =
                                     RuntimeGatewayBackends.create(
@@ -745,6 +746,48 @@ class StandaloneRuntimeService : Service() {
         return removed
     }
 
+    private fun resolvePersistentHomeLocked(
+        prefs: SharedPreferences,
+        callerDigests: Set<String>,
+        scope: SessionScope,
+    ): String {
+        val existingSalt = prefs.getString(KEY_HOME_SALT, null)
+        val salt =
+            if (existingSalt != null) {
+                if (!HOME_SALT_PATTERN.matches(existingSalt)) {
+                    throw SecurityException("Standalone runtime denied: home_identity_store_corrupted")
+                }
+                existingSalt
+            } else {
+                val generated = nextHexToken(HOME_SALT_BYTES)
+                val committed =
+                    try {
+                        prefs.edit().putString(KEY_HOME_SALT, generated).commit()
+                    } catch (failure: RuntimeException) {
+                        throw SecurityException("Standalone runtime denied: home_identity_persist_failed", failure)
+                    }
+                if (!committed) {
+                    throw SecurityException("Standalone runtime denied: home_identity_persist_failed")
+                }
+                generated
+            }
+        val sortedDigests = callerDigests.sorted().joinToString(",")
+        val canonical =
+            buildString {
+                append("v1:")
+                append(salt)
+                append(':')
+                append(sortedDigests.length).append(':').append(sortedDigests)
+                append(':')
+                append(scope.userId.length).append(':').append(scope.userId)
+                append(':')
+                append(scope.deviceId.length).append(':').append(scope.deviceId)
+                append(':')
+                append(scope.botScope.length).append(':').append(scope.botScope)
+            }
+        return SigningCertPin.sha256Hex(canonical.toByteArray(Charsets.UTF_8)).lowercase(Locale.ROOT).substring(0, 32)
+    }
+
     private fun nextHexToken(byteCount: Int): String {
         val bytes = ByteArray(byteCount)
         random.nextBytes(bytes)
@@ -798,9 +841,11 @@ class StandaloneRuntimeService : Service() {
         const val MAX_ACTIVE_TICKETS = 256
         const val MAX_REVOKED_GRANT_IDS = StandaloneRuntimeGrantAuthorizer.DEFAULT_MAX_REVOKED_GRANT_IDS
         const val TICKET_BYTES = 32
-        const val HOME_BYTES = 16
+        const val HOME_SALT_BYTES = 32
         const val REVOCATION_PREFS_NAME = "standalone_runtime_revocation"
         const val KEY_REVOCATION_STATE = "revocation_state_v1"
+        const val KEY_HOME_SALT = "home_salt_v1"
+        val HOME_SALT_PATTERN = Regex("[a-f0-9]{64}")
         val EMPTY_GATEWAY_STATS =
             GatewayRuntimeStats(
                 gatewayRunning = false,

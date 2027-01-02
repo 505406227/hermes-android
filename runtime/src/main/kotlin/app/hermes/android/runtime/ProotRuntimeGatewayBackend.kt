@@ -59,7 +59,12 @@ internal class ProotRuntimeGatewayBackend(
                     nativeLibraryDir = File(appContext.applicationInfo.nativeLibraryDir),
                 ),
             openAsset = { name -> appContext.assets.open(name) },
+            homeDirName = "hermes-home-$home",
         )
+
+    init {
+        require(HOME_HEX_PATTERN.matches(home)) { "Invalid standalone gateway home id" }
+    }
 
     @Volatile private var session: ProotGatewaySession? = null
 
@@ -289,5 +294,9 @@ internal class ProotRuntimeGatewayBackend(
         }
         runCatching { process.inputStream.close() }
         runCatching { process.errorStream.close() }
+    }
+
+    companion object {
+        private val HOME_HEX_PATTERN = Regex("[a-f0-9]{32}")
     }
 }

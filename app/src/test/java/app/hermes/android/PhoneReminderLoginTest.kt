@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import androidx.compose.runtime.MutableState
+import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
@@ -606,4 +607,61 @@ class PhoneReminderLoginTest {
             ),
         )
     }
+
+    @Test fun enterPhoneRejectsStaleAccountGenerationAndRevokedAuthorization() =
+        runBlocking {
+            val device = DeliveryPersistenceTest.Device(files.newFolder())
+            val ctx = testContext(device)
+            val dashboard = DashboardSessions(ctx, createApi = { _, url -> emptyApi(url.toString()) })
+            val currentApi = emptyApi("https://current.example")
+            val currentStorage = AccountStorageScope.forAccount(currentApi.origin, NativeAccountIdentity("user-current", "nous"))
+            val currentAccount = DashboardAccount(currentApi, currentStorage, "user-current")
+            setDashboardField(dashboard, "api", currentApi)
+            setDashboardState(dashboard, "account", currentAccount)
+            val capturedGen = dashboard.currentAccountGeneration()
+            val fakeBinding =
+                object : PhoneGatewayBinding {
+                    override val isStandaloneRuntime: Boolean = true
+                    override val alive: Boolean = true
+                    override var onLost: (() -> Unit)? = null
+
+                    override fun grant(socket: Boolean): String = "a".repeat(64)
+
+                    override fun sampleRelay(
+                        generation: String,
+                        subject: String,
+                        after: Long?,
+                    ): org.json.JSONObject = org.json.JSONObject()
+
+                    override suspend fun cancelStartup() = Unit
+
+                    override fun close() = Unit
+                }
+            val access = PhoneAccess(home, 45678, fakeBinding)
+
+            // 1. Stale account generation is rejected before touching current account.
+            val staleGenError =
+                runCatching {
+                    dashboard.enterPhone(
+                        access = access,
+                        source = currentAccount,
+                        expectedAccountGeneration = capturedGen - 1L,
+                    )
+                }.exceptionOrNull()
+            assertTrue(staleGenError is GatewayIssue && staleGenError.reason == "changed")
+            assertTrue(dashboard.account === currentAccount)
+
+            // 2. Revoked authorization is rejected before touching current account.
+            val revokedError =
+                runCatching {
+                    dashboard.enterPhone(
+                        access = access,
+                        source = currentAccount,
+                        expectedAccountGeneration = capturedGen,
+                        stillAuthorized = { false },
+                    )
+                }.exceptionOrNull()
+            assertTrue(revokedError is GatewayIssue && revokedError.reason == "changed")
+            assertTrue(dashboard.account === currentAccount)
+        }
 }
