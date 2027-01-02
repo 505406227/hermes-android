@@ -42,7 +42,11 @@ COMPOSE_STATE_FACTORY_PACKAGES = {
     }),
     SNAPSHOTS_PKG: frozenset({"SnapshotStateList", "SnapshotStateMap", "SnapshotStateSet"}),
 }
-SCOPE_CALLS = frozenset({"run", "let", "also", "apply", "with"})
+SCOPE_CALLS = frozenset({"run", "let", "also", "apply", "with", "runCatching"})
+EXT_SCOPE_CALLS = SCOPE_CALLS - {"with"}
+KOTLIN_TOP_LEVEL_SCOPE_CALLS = frozenset({"run", "with", "runCatching"})
+KOTLIN_SCOPE_FQNS = frozenset(f"kotlin.{name}" for name in SCOPE_CALLS)
+KOTLIN_EXT_SCOPE_FQNS = frozenset(f"kotlin.{name}" for name in EXT_SCOPE_CALLS)
 def _fqns(table: dict[str, frozenset[str]]) -> frozenset[str]:
     return frozenset(f"{p}.{n}" for p, ns in table.items() for n in ns)
 
@@ -292,28 +296,42 @@ def _is_compose_call(
 
 def _is_scope_call(source: str, callee: str, recv_start: int, recv_end: int, imports: ImportTable) -> bool:
     name = _unquote(callee)
-    if name not in SCOPE_CALLS:
-        return False
+    explicit = imports.explicit.get(name)
     if recv_start < 0:
-        explicit = imports.explicit.get(name)
-        return not explicit or f"kotlin.{name}" in explicit
-    return recv_end >= recv_start and (name != "with" or _normalize_receiver(source[recv_start:recv_end]) == "kotlin")
+        return bool(explicit & KOTLIN_SCOPE_FQNS) if explicit else name in SCOPE_CALLS
+    if recv_end < recv_start:
+        return False
+    receiver = _normalize_receiver(source[recv_start:recv_end])
+    if receiver == "kotlin" and name in KOTLIN_TOP_LEVEL_SCOPE_CALLS:
+        return True
+    if explicit:
+        return bool(explicit & KOTLIN_EXT_SCOPE_FQNS)
+    return name in EXT_SCOPE_CALLS
 
 
 def _is_lambda_prefix(prefix: str) -> bool:
     i, n = 0, len(prefix)
     while i < n:
-        if prefix[i].isspace() or prefix[i] == "(":
+        i = _skip_ws(prefix, i, n)
+        if i >= n:
+            break
+        if prefix[i] == "(":
             i += 1
         elif prefix[i] == "@":
             parts, i = _read_dotted_ident(prefix, i + 1, n)
             if not parts:
                 return False
+            i = _skip_ws(prefix, i, n)
             if i < n and prefix[i] == "(":
                 depth, i = 1, i + 1
                 while i < n and depth:
-                    depth += (prefix[i] == "(") - (prefix[i] == ")")
-                    i += 1
+                    if (nxt := _skip_literal(prefix, i, n)) != i:
+                        i = nxt
+                    else:
+                        depth += (prefix[i] == "(") - (prefix[i] == ")")
+                        i += 1
+                if depth:
+                    return False
         elif match := _IDENT_RE.match(prefix, i):
             i = _skip_ws(prefix, match.end(), n)
             if i >= n or prefix[i] != "@":
@@ -324,29 +342,39 @@ def _is_lambda_prefix(prefix: str) -> bool:
     return True
 
 
+def _is_lambda_wrapper(source: str, wrap_start: int, wrap_end: int, b_start: int, b_end: int) -> bool:
+    return (
+        wrap_start <= b_start
+        and b_end <= wrap_end
+        and _is_lambda_prefix(source[wrap_start:b_start])
+        and not _strip_text(source[b_end:wrap_end], comments_only=True).strip(" \t\r\n)")
+    )
+
+
 def _direct_arg_lambda(source: str, args: list | tuple, b_start: int, b_end: int) -> bool:
-    for _, a_start, a_end, *_ in args:
-        if a_start == b_start and a_end == b_end:
-            return True
-        if a_start <= b_start and b_end <= a_end and not _strip_text(source[b_end:a_end]).strip(" \t\r\n)"):
-            if _is_lambda_prefix(_strip_text(source[a_start:b_start])):
-                return True
-    return False
+    return any(
+        (a_start == b_start and a_end == b_end) or _is_lambda_wrapper(source, a_start, a_end, b_start, b_end)
+        for _, a_start, a_end, *_ in args
+    )
 
 
 def _opaque_spans(
     source: str, rc_start: int, rc_end: int, rc_args: list | tuple,
     lambdas: list[tuple[int, int]], functions: list[tuple[int, int]],
     scope_calls: list[tuple[int, int, list | tuple]],
+    invoke_calls: list[tuple[int, int]] | tuple[tuple[int, int], ...] = (),
 ) -> list[tuple[int, int]]:
     # Local/anonymous functions always defer execution; lambdas are transparent only when passed
-    # directly to `remember*` or to a scope call whose own enclosing context is transparent.
+    # directly to `remember*` or to a scope call whose own enclosing context is transparent, or
+    # when immediately invoked (`{ ... }()`, `({ ... })()`, `{ ... }.invoke()`, `({ ... }).invoke()`).
     opaque = [(s, e) for s, e in functions if rc_start < s and e <= rc_end]
     scopes = [(s, e, a) for s, e, a in scope_calls if rc_start < s and e <= rc_end]
+    invokes = [(s, e) for s, e in invoke_calls if rc_start < s and e <= rc_end]
     inner_bs = sorted((p for p in lambdas if rc_start < p[0] and p[1] <= rc_end), key=lambda p: (p[0], -p[1]))
     for bs, be in inner_bs:
         if any(os < bs and be <= oe for os, oe in opaque) or not (
             _direct_arg_lambda(source, rc_args, bs, be)
+            or any(_is_lambda_wrapper(source, ws, we, bs, be) for ws, we in invokes)
             or any(
                 not any(os < cs and ce <= oe for os, oe in opaque) and _direct_arg_lambda(source, ca, bs, be)
                 for cs, ce, ca in scopes
@@ -374,7 +402,9 @@ def _count_composables(nodes: list, source: str, imports: ImportTable) -> int:
 def _find_remember_state_violations(
     nodes: list, source: str, rel_path: str, line_starts: list[int], imports: ImportTable,
 ) -> list[RootFileViolation]:
-    remember_calls, state_calls, scope_calls, lambdas, functions, delegated_vars = [], [], [], [], [], []
+    remember_calls, state_calls, scope_calls, invoke_calls, lambdas, functions, delegated_vars = (
+        [], [], [], [], [], [], [],
+    )
     for node in nodes:
         kind = node[0]
         if kind == "C":
@@ -388,6 +418,10 @@ def _find_remember_state_violations(
                 state_calls.append((cs, ce, callee))
             if _is_scope_call(source, callee, rs, re_, imports):
                 scope_calls.append((cs, ce, args))
+            if rs < 0 and "{" in callee:
+                invoke_calls.append((cs, cs + len(callee)))
+            elif rs >= 0 and re_ >= rs and _unquote(callee) == "invoke":
+                invoke_calls.append((rs, re_))
         elif kind == "B":
             lambdas.append((node[1], node[2]))
         elif kind == "F":
@@ -402,7 +436,7 @@ def _find_remember_state_violations(
         key = (rs, re_)
         nested = [(ss, se, sn) for ss, se, sn in state_calls if rs < ss and se <= re_]
         if nested:
-            opaque = _opaque_spans(source, rs, re_, r_args, lambdas, functions, scope_calls)
+            opaque = _opaque_spans(source, rs, re_, r_args, lambdas, functions, scope_calls, invoke_calls)
             hit = next((sn for ss, se, sn in nested if not any(os < ss and se <= oe for os, oe in opaque)), None)
             if hit is not None:
                 flagged[key] = RootFileViolation(
@@ -419,8 +453,12 @@ def _find_remember_state_violations(
     return sorted(flagged.values(), key=lambda v: (v.line, v.message))
 
 
+def normalize_text(text: str) -> str:
+    return text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+
+
 def read_normalized_text(path: Path) -> str:
-    return path.read_text(encoding="utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+    return normalize_text(path.read_text(encoding="utf-8-sig"))
 
 
 def discover_root_files(repo: Path) -> list[Path]:
@@ -508,9 +546,11 @@ def structure(parser, source):
             continue
         if kind == "D":
             name, _, init, stop, _ = args
-            if init >= 0 and re.search(r"\bvar\b.*\bby\s*$", source[start:init], re.S):
-                if re.match(r"(?:\w+\.)*remember\w*\b", source[init:stop]):
-                    counts["state", name] += 1
+            if init >= 0:
+                hdr = _strip_text(source[start:init], strip_backticks=True)
+                if re.search(r"\bvar\b", hdr) and re.search(r"\bby\s*$", hdr):
+                    if re.match(r"(?:\w+\.)*remember\w*\b", source[init:stop]):
+                        counts["state", name] += 1
         elif kind == "I":
             counts["if", " ".join(source[args[0] : args[1]].split())] += 1
         elif kind == "W":
@@ -554,9 +594,36 @@ def root_lines(source: str) -> int:
     starts = [i for i, line in enumerate(lines) if re.match(r"^internal fun Root\s*\(", line)]
     if len(starts) != 1:
         raise ValueError("Expected one internal fun Root in MainActivity.kt. Check its location.")
-    for i in range(starts[0] + 1, len(lines)):
-        if lines[i].rstrip() == "}":
-            return i - starts[0] + 1
+    line_starts = _line_index(source)
+    i, n = line_starts[starts[0]], len(source)
+    paren_depth = 0
+    saw_paren = False
+    brace_depth = 0
+    while i < n:
+        if source[i] == "`":
+            end = source.find("`", i + 1)
+            if end >= 0 and "\n" not in source[i:end] and "\r" not in source[i:end]:
+                i = end + 1
+                continue
+        if (nxt := _skip_literal(source, i, n)) != i:
+            i = nxt
+            continue
+        ch = source[i]
+        if brace_depth == 0:
+            if ch == "(":
+                paren_depth += 1
+                saw_paren = True
+            elif ch == ")" and paren_depth > 0:
+                paren_depth -= 1
+            elif ch == "{" and saw_paren and paren_depth == 0:
+                brace_depth = 1
+        elif ch == "{":
+            brace_depth += 1
+        elif ch == "}":
+            brace_depth -= 1
+            if brace_depth == 0:
+                return _line_number(line_starts, i) - starts[0]
+        i += 1
     raise ValueError("Could not find Root's top-level closing brace.")
 
 
@@ -567,7 +634,7 @@ def main(argv: list[str] | None = None) -> None:
     cli.add_argument("--repo", default=".", help="Repository root to check (defaults to current directory)")
     options = cli.parse_args(argv)
     repo = Path(options.repo).resolve()
-    source = (repo / SOURCE).read_text(encoding="utf-8")
+    source = read_normalized_text(repo / SOURCE)
     current = root_lines(source)
     base = os.environ.get("ROOT_BASE", "")
     if base and base != "0" * 40:
@@ -575,7 +642,9 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit("Invalid ROOT_BASE commit.")
     else:
         base = "HEAD^" if os.environ.get("GITHUB_ACTIONS") == "true" else "HEAD"
-    previous = subprocess.check_output(["git", "show", f"{base}:{SOURCE}"], cwd=repo).decode("utf-8")
+    previous = normalize_text(
+        subprocess.check_output(["git", "show", f"{base}:{SOURCE}"], cwd=repo).decode("utf-8-sig"),
+    )
     limit = min(MAX_LINES, root_lines(previous))
     progress = (
         f"Root: {current} lines, limit: {limit}. Remove {max(0, current - MILESTONE)} to reach {MILESTONE}. "

@@ -338,6 +338,8 @@ internal class AppLocaleManager(
             _layoutDirection.value = direction
             _isRtl.value = direction == LayoutDirection.Rtl
             effective
+        }.also {
+            GuideNotice.refreshActiveLocale()
         }
 
     fun systemLocales(): List<Locale> = bridge.getSystemLocales()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 import contextlib
 import json
 import os
@@ -384,6 +385,143 @@ class PurePythonAnalyzerTest(unittest.TestCase):
             check_root_size.format_root_summary(summary, structural=True),
             "Root*.kt: 2 files, 100 lines, 3 @Composable, 0 line / 0 composable / 0 state / 1 syntax = 1 files, 0 state sites.",
         )
+
+    def test_cli_normalizes_bom_and_crlf_in_main_activity(self):
+        with TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo)
+            target = repo / check_root_size.SOURCE
+            target.write_bytes(b"\xef\xbb\xbf" + MINIMAL_MAIN_ACTIVITY.replace("\n", "\r\n").encode("utf-8"))
+            proc = _run_cli(repo)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("Root: 3 lines, limit: 3.", proc.stdout)
+
+    def test_cli_normalizes_bom_and_crlf_from_git_show(self):
+        with TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            target = repo / check_root_size.SOURCE
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"\xef\xbb\xbf" + MINIMAL_MAIN_ACTIVITY.replace("\n", "\r\n").encode("utf-8"))
+            subprocess.run(["git", "init"], cwd=repo, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["git", "add", "."], cwd=repo, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(
+                [
+                    "git",
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "commit",
+                    "-m",
+                    "init bom crlf",
+                ],
+                cwd=repo,
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            _write_file(repo, check_root_size.SOURCE, MINIMAL_MAIN_ACTIVITY)
+            proc = _run_cli(repo)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("Root: 3 lines, limit: 3.", proc.stdout)
+
+    def test_is_lambda_prefix_string_and_comment_aware(self):
+        positives = [
+            '@Ann(")") (',
+            '@Ann(/* ) */ ")") (',
+            "@Ann(')') lbl@",
+            '@Ann(""")""") (',
+            '@Ann(text = "${foo(")")}") (',
+            "/* comment */ (",
+        ]
+        for prefix in positives:
+            with self.subTest(prefix=prefix):
+                self.assertTrue(check_root_size._is_lambda_prefix(prefix))
+
+        negatives = [
+            '@Ann("unclosed"',
+            '"not_a_prefix" (',
+            '@Ann(")") "bad" (',
+            "foo(",
+            "@ (",
+        ]
+        for prefix in negatives:
+            with self.subTest(prefix=prefix):
+                self.assertFalse(check_root_size._is_lambda_prefix(prefix))
+
+    def test_root_lines_handles_trailing_comments_whitespace_and_literals(self):
+        cases = {
+            "line_comment": (
+                "package a\n\ninternal fun Root() {\n    val x = 1\n} // end Root\n",
+                3,
+            ),
+            "block_comment": (
+                "package a\n\ninternal fun Root() {\n    val x = 1\n} /* end Root */\n",
+                3,
+            ),
+            "trailing_spaces": (
+                "package a\n\ninternal fun Root() {\n    val x = 1\n}   \n",
+                3,
+            ),
+            "leading_comment": (
+                "package a\n\ninternal fun Root() {\n    val x = 1\n/* end */ }\n",
+                3,
+            ),
+            "comment_and_raw_string_braces": (
+                'package a\n\ninternal fun Root() {\n    /*\n}\n    */\n    val s = """\n}\n"""\n    val q = `a"b`\n}\n',
+                9,
+            ),
+            "default_lambda_param": (
+                "package a\n\ninternal fun Root(\n    onClick: () -> Unit = {},\n) {\n    val x = 1\n}\n",
+                5,
+            ),
+            "single_line": (
+                "internal fun Root() {} // inline\n",
+                1,
+            ),
+        }
+        for name, (source, expected) in cases.items():
+            with self.subTest(case=name):
+                self.assertEqual(check_root_size.root_lines(source), expected)
+
+        with self.assertRaises(ValueError):
+            check_root_size.root_lines("internal fun Root() {\n    val x = 1\n")
+
+    def test_scope_call_run_catching_receiver_and_alias_scoping(self):
+        def check(callee: str, receiver: str = "", imports: list | None = None, *, bad_span: bool = False) -> bool:
+            table = check_root_size.build_import_table(imports or [])
+            if bad_span:
+                return check_root_size._is_scope_call("x.runCatching {}", callee, 5, 2, table)
+            src = f"{receiver}.{callee} {{}}" if receiver else f"{callee} {{}}"
+            rs, re_ = (0, len(receiver)) if receiver else (-1, -1)
+            return check_root_size._is_scope_call(src, callee, rs, re_, table)
+
+        self.assertTrue(check("runCatching"))
+        self.assertTrue(check("runCatching", receiver="x"))
+        self.assertTrue(check("runCatching", receiver="`kotlin`"))
+        self.assertTrue(check("runCatching", imports=[_make_import("kotlin.runCatching")]))
+        self.assertTrue(check("rc", imports=[_make_import("kotlin.runCatching", alias="rc")]))
+        self.assertTrue(check("rc", receiver="x", imports=[_make_import("kotlin.runCatching", alias="rc")]))
+        self.assertTrue(
+            check("runCatching", receiver="kotlin", imports=[_make_import("com.example.runCatching")]),
+        )
+        self.assertTrue(
+            check("runCatching", receiver="kotlin", imports=[_make_import("com.example.other", alias="runCatching")]),
+        )
+        self.assertTrue(check("runCatching", imports=[_make_import("com.example.runCatching", alias="rc")]))
+        self.assertTrue(check("w", imports=[_make_import("kotlin.with", alias="w")]))
+        self.assertTrue(check("with", receiver="kotlin"))
+
+        self.assertFalse(check("runCatching", imports=[_make_import("com.example.runCatching")]))
+        self.assertFalse(check("runCatching", receiver="x", imports=[_make_import("com.example.runCatching")]))
+        self.assertFalse(check("runCatching", imports=[_make_import("com.example.other", alias="runCatching")]))
+        self.assertFalse(
+            check("runCatching", receiver="x", imports=[_make_import("com.example.other", alias="runCatching")]),
+        )
+        self.assertFalse(check("rc", imports=[_make_import("com.example.runCatching", alias="rc")]))
+        self.assertFalse(check("w", receiver="other", imports=[_make_import("kotlin.with", alias="w")]))
+        self.assertFalse(check("with", receiver="other"))
+        self.assertFalse(check("runCatching", bad_span=True))
 
 
 class LiveKotlinPsiRootGuardTest(unittest.TestCase):
@@ -790,6 +928,221 @@ fun CleanHost(k: Any, foo: Any, value: Int) {
             "@Composable fun Host() { val v = remember { run { mutableStateOf(0) } } }\n"
         )
         self.assertEqual(self.analyze(shadowed_run).violations, [])
+
+    def test_run_catching_and_iife_positives(self):
+        cases = {
+            "run_catching": (
+                "val v = remember { runCatching { mutableStateOf(0) } }",
+                "",
+            ),
+            "kotlin_run_catching": (
+                "val v = remember { kotlin.runCatching { mutableStateOf(0) } }",
+                "",
+            ),
+            "receiver_run_catching": (
+                "val v = remember { k.runCatching { mutableStateOf(0) } }",
+                "",
+            ),
+            "safe_run_catching": (
+                "val v = remember { maybe?.runCatching { mutableStateOf(0) } }",
+                "",
+            ),
+            "run_catching_get_or_null": (
+                "val v = remember { runCatching { mutableStateOf(0) }.getOrNull() }",
+                "",
+            ),
+            "aliased_kotlin_run_catching": (
+                "val v = remember { rc { mutableStateOf(0) } }",
+                "import kotlin.runCatching as rc\n",
+            ),
+            "aliased_kotlin_receiver_run_catching": (
+                "val v = remember { k.rc { mutableStateOf(0) } }",
+                "import kotlin.runCatching as rc\n",
+            ),
+            "kotlin_run_catching_despite_shadow": (
+                "val v = remember { kotlin.runCatching { mutableStateOf(0) } }",
+                "import com.example.runCatching\n",
+            ),
+            "unshadowed_run_catching_when_other_aliased": (
+                "val v = remember { runCatching { mutableStateOf(0) } }",
+                "import com.example.runCatching as rc\n",
+            ),
+            "iife_direct": (
+                "val v = remember { { mutableStateOf(0) }() }",
+                "",
+            ),
+            "iife_paren": (
+                "val v = remember { ({ mutableStateOf(0) })() }",
+                "",
+            ),
+            "iife_double_paren": (
+                "val v = remember { (({ mutableStateOf(0) }))() }",
+                "",
+            ),
+            "iife_invoke": (
+                "val v = remember { { mutableStateOf(0) }.invoke() }",
+                "",
+            ),
+            "iife_paren_invoke": (
+                "val v = remember { ({ mutableStateOf(0) }).invoke() }",
+                "",
+            ),
+            "iife_safe_invoke": (
+                "val v = remember { { mutableStateOf(0) }?.invoke() }",
+                "",
+            ),
+            "iife_paren_safe_invoke": (
+                "val v = remember { ({ mutableStateOf(0) })?.invoke() }",
+                "",
+            ),
+            "iife_labeled": (
+                "val v = remember { lbl@{ mutableStateOf(0) }() }",
+                "",
+            ),
+            "iife_annotated_paren_close": (
+                'val v = remember { @Suppress(")") ({ mutableStateOf(0) })() }',
+                "",
+            ),
+            "iife_inner_annotated_paren_close": (
+                'val v = remember { (@Suppress(")") { mutableStateOf(0) })() }',
+                "",
+            ),
+            "iife_with_param": (
+                "val v = remember { { x: Int -> mutableStateOf(x) }(0) }",
+                "",
+            ),
+            "iife_backticked_invoke": (
+                "val v = remember { ({ x: Int -> mutableStateOf(x) }).`invoke`(0) }",
+                "",
+            ),
+            "iife_nested_both_invoked": (
+                "val v = remember { { { mutableStateOf(0) }() }() }",
+                "",
+            ),
+            "iife_inside_run_catching": (
+                "val v = remember { runCatching { { mutableStateOf(0) }() } }",
+                "",
+            ),
+            "iife_comment_before_parens": (
+                "val v = remember { { mutableStateOf(0) } /* c */ () }",
+                "",
+            ),
+            "iife_comment_before_invoke": (
+                "val v = remember { ({ mutableStateOf(0) }) /* c */ .invoke() }",
+                "",
+            ),
+            "annotated_calculation_with_close_paren_string": (
+                'val v = remember(calculation = @Suppress(")") { mutableStateOf(0) })',
+                "",
+            ),
+        }
+        for name, (snippet, extra_import) in cases.items():
+            with self.subTest(case=name):
+                source = (
+                    "import androidx.compose.runtime.Composable\n"
+                    "import androidx.compose.runtime.mutableStateOf\n"
+                    "import androidx.compose.runtime.remember\n"
+                    f"{extra_import}"
+                    "@Composable fun Host(k: Any, maybe: Any?) {\n"
+                    f"    {snippet}\n"
+                    "}\n"
+                )
+                result = self.analyze(source)
+                self.assertEqual(len(result.violations), 1, f"Expected 1 violation for {snippet!r}, got {result.violations}")
+
+    def test_run_catching_shadowing_and_deferred_lambdas_negatives(self):
+        cases = {
+            "shadowed_run_catching": (
+                "val v = remember { runCatching { mutableStateOf(0) } }",
+                "import com.example.runCatching\n",
+            ),
+            "shadowed_receiver_run_catching": (
+                "val v = remember { k.runCatching { mutableStateOf(0) } }",
+                "import com.example.runCatching\n",
+            ),
+            "alias_shadowed_run_catching": (
+                "val v = remember { runCatching { mutableStateOf(0) } }",
+                "import com.example.other as runCatching\n",
+            ),
+            "aliased_non_stdlib_run_catching": (
+                "val v = remember { rc { mutableStateOf(0) } }",
+                "import com.example.runCatching as rc\n",
+            ),
+            "top_level_deferred_lambda": (
+                "val f = { mutableStateOf(0) }",
+                "",
+            ),
+            "remember_deferred_lambda": (
+                "val f = remember { { mutableStateOf(0) } }",
+                "",
+            ),
+            "remember_paren_deferred_lambda": (
+                "val f = remember { ({ mutableStateOf(0) }) }",
+                "",
+            ),
+            "run_catching_deferred_lambda": (
+                "val f = remember { runCatching { { mutableStateOf(0) } } }",
+                "",
+            ),
+            "outer_iife_returning_deferred_lambda": (
+                "val f = remember { { { mutableStateOf(0) } }() }",
+                "",
+            ),
+            "paren_lambda_also": (
+                "val f = remember { ({ mutableStateOf(0) }).also { } }",
+                "",
+            ),
+            "lambda_non_invoke_method": (
+                "val f = remember { { mutableStateOf(0) }.foo() }",
+                "",
+            ),
+            "iife_inside_deferred_factory": (
+                "val h = remember { Holder(factory = { { mutableStateOf(0) }() }) }",
+                "",
+            ),
+            "invoke_reference_not_call": (
+                "val f = remember { ({ mutableStateOf(0) }).invoke }",
+                "",
+            ),
+            "non_scope_call_with_lambda_arg": (
+                "val v = remember { foo({ mutableStateOf(0) }) }",
+                "",
+            ),
+            "non_scope_call_result_invoked": (
+                "val v = remember { foo({ mutableStateOf(0) })() }",
+                "",
+            ),
+            "non_scope_call_result_invoke_method": (
+                "val v = remember { foo({ mutableStateOf(0) }).invoke() }",
+                "",
+            ),
+        }
+        for name, (snippet, extra_import) in cases.items():
+            with self.subTest(case=name):
+                source = (
+                    "import androidx.compose.runtime.Composable\n"
+                    "import androidx.compose.runtime.mutableStateOf\n"
+                    "import androidx.compose.runtime.remember\n"
+                    f"{extra_import}"
+                    "@Composable fun Host(k: Any) {\n"
+                    f"    {snippet}\n"
+                    "}\n"
+                )
+                result = self.analyze(source)
+                self.assertEqual(result.violations, [], f"Expected 0 violations for {snippet!r}, got {result.violations}")
+
+    def test_structure_strips_strings_comments_and_backticks_in_delegate_header(self):
+        source = (
+            "package app.hermes.android\n"
+            "import androidx.compose.runtime.remember\n"
+            "internal fun Root() {\n"
+            '    val fakeAnn: @Suppress("var") String /* var */ by remember { customDelegate() }\n'
+            "    val `var` by remember { customDelegate() }\n"
+            "    var real by remember { customDelegate() }\n"
+            "}\n"
+        )
+        counts = check_root_size.structure(self.parser, source)
+        self.assertEqual(counts, Counter({("state", "real"): 1}))
 
     def test_backticked_and_commented_qualified_calls_do_not_bypass(self):
         cases = [
