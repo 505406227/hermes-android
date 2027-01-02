@@ -265,6 +265,7 @@
             android:name=".QuickTilePreferencesActivity"
             android:excludeFromRecents="true"
             android:exported="true"
+            android:label="@string/quick_tile_prefs_title"
             android:theme="@android:style/Theme.DeviceDefault.Dialog.NoActionBar">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />

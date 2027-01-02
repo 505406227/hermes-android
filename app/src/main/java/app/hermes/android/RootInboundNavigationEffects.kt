@@ -335,8 +335,15 @@ private fun resolveInboundDeepLinkOpen(
             val requested = review.session
             val targetSid =
                 sid
-                    ?: requested?.directory?.sessionId?.rawSessionId()?.takeIf(String::isNotBlank)
-                    ?: requested?.local?.let { taskAccess.resolve(it)?.sessionId }?.takeIf(String::isNotBlank)
+                    ?: requested
+                        ?.directory
+                        ?.sessionId
+                        ?.rawSessionId()
+                        ?.takeIf(String::isNotBlank)
+                    ?: requested
+                        ?.local
+                        ?.let { taskAccess.resolve(it)?.sessionId }
+                        ?.takeIf(String::isNotBlank)
             when {
                 targetSid != null && requested != null -> {
                     val local = requested.local?.let { taskAccess.resolve(it) }
@@ -347,16 +354,17 @@ private fun resolveInboundDeepLinkOpen(
                             draft = prompt,
                         ) { target, row ->
                             val directoryAllowed =
-                                if (requested.directory != null) {
-                                    row == requested.directory
-                                } else {
-                                    row == null ||
-                                        (
-                                            !row.archived &&
-                                                !row.isExternalChannel &&
-                                                !row.isUnknownSource &&
-                                                row.allowsWorkspaceTarget(profile) { !taskAccess.retains(owner, it) }
-                                        )
+                                when {
+                                    requested.directory != null -> row == requested.directory
+                                    sid != null -> row == null
+                                    else ->
+                                        row == null ||
+                                            (
+                                                !row.archived &&
+                                                    !row.isExternalChannel &&
+                                                    !row.isUnknownSource &&
+                                                    row.allowsWorkspaceTarget(profile) { !taskAccess.retains(owner, it) }
+                                            )
                                 }
                             val localAllowed =
                                 sid != null ||

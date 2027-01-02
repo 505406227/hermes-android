@@ -975,7 +975,7 @@ class SystemIntegrationExtrasTest {
                         listOf(
                             DirectorySession(
                                 sessionId = profileSessionKey("alpha", "s-dir-archived"),
-                                aliases = emptySet(),
+                                aliases = setOf(profileSessionKey("alpha", "s-dir-alias-archived")),
                                 title = "Archived in directory",
                                 startedAt = 5000L,
                                 running = false,
@@ -1030,6 +1030,11 @@ class SystemIntegrationExtrasTest {
                         sessionId = "s-dir-archived"
                         localMessageActivityAt = 8300L
                     },
+                    SessionState("loc-dir-alias-archived").apply {
+                        botProfile = "alpha"
+                        sessionId = "s-dir-alias-archived"
+                        localMessageActivityAt = 8250L
+                    },
                     SessionState("loc-older").apply {
                         botProfile = "alpha"
                         sessionId = "s-local-older"
@@ -1049,6 +1054,12 @@ class SystemIntegrationExtrasTest {
             assertNull(fromLocal.session?.directory)
             assertEquals("s-local-newest", fromLocal.session?.local?.sessionId)
             assertEquals(candidates.last().key, fromLocal.session?.local?.sessionKey)
+
+            // Active current session blocked via directory alias falls back to latest valid local session.
+            state.currentKey = "loc-dir-alias-archived"
+            val blockedActiveReview = requireNotNull(lastChatDelivery.review(state, "alpha", access, noRecipient))
+            assertNull(blockedActiveReview.origin)
+            assertEquals("s-local-newest", blockedActiveReview.session?.local?.sessionId)
         }
 
     @OptIn(ExperimentalCoroutinesApi::class)

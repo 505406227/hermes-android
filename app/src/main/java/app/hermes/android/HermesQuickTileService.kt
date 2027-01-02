@@ -100,10 +100,17 @@ internal object HermesQuickTilePrefs {
         activeRunCount: Int,
     ) {
         val prefs = context.applicationContext.getSharedPreferences(QUICK_TILE_PREFS, Context.MODE_PRIVATE)
+        val clampedRuns = if (signedIn) activeRunCount.coerceAtLeast(0) else 0
+        val changed =
+            !prefs.contains(KEY_SIGNED_IN) ||
+                prefs.getBoolean(KEY_SIGNED_IN, false) != signedIn ||
+                !prefs.contains(KEY_ACTIVE_RUNS) ||
+                prefs.getInt(KEY_ACTIVE_RUNS, 0) != clampedRuns
+        if (!changed) return
         prefs
             .edit()
             .putBoolean(KEY_SIGNED_IN, signedIn)
-            .putInt(KEY_ACTIVE_RUNS, if (signedIn) activeRunCount.coerceAtLeast(0) else 0)
+            .putInt(KEY_ACTIVE_RUNS, clampedRuns)
             .apply()
         requestQuickTileListeningState(context)
     }

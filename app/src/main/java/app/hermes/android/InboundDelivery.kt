@@ -185,22 +185,7 @@ internal fun resolveLatestAuthorizedChatSession(
         .filter { session ->
             val sid = session.sessionId?.takeIf(String::isNotBlank) ?: return@filter false
             val storedSid = session.storedSessionId?.takeIf(String::isNotBlank)
-            val sidKey = profileSessionKey(owner.profile, sid)
-            val storedKey = storedSid?.let { profileSessionKey(owner.profile, it) }
-            val blockedByDirectory =
-                directoryRows.any { row ->
-                    val matchesRow =
-                        row.sessionId == sidKey ||
-                            row.storedSessionId == sidKey ||
-                            (storedKey != null && (row.sessionId == storedKey || row.storedSessionId == storedKey))
-                    matchesRow &&
-                        (
-                            row.archived ||
-                                row.isExternalChannel ||
-                                row.isUnknownSource ||
-                                !row.allowsWorkspaceTarget(owner.profile) { !access.retains(owner, it) }
-                        )
-                }
+            val blockedByDirectory = isBlockedByDirectory(directoryRows, owner, access, sid, storedSid)
             val ambiguous =
                 state.sessions.values.count {
                     it.botProfile == owner.profile && (it.sessionId == sid || it.storedSessionId == sid)
@@ -224,6 +209,30 @@ internal fun resolveLatestAuthorizedChatSession(
             val location = access.locate(session)?.takeIf { it.owner == owner } ?: return@firstNotNullOfOrNull null
             InboundSession(directory = null, local = location, epoch = session.historyEpoch)
         }
+}
+
+private fun isBlockedByDirectory(
+    directoryRows: List<DirectorySession>,
+    owner: TaskOwner,
+    access: TaskAccess,
+    sid: String,
+    storedSid: String?,
+): Boolean {
+    val sidKey = profileSessionKey(owner.profile, sid)
+    val storedKey = storedSid?.let { profileSessionKey(owner.profile, it) }
+    return directoryRows.any { row ->
+        val knownKeys = row.allKnownKeys()
+        val matchesRow =
+            sidKey in knownKeys ||
+                (storedKey != null && storedKey in knownKeys)
+        matchesRow &&
+            (
+                row.archived ||
+                    row.isExternalChannel ||
+                    row.isUnknownSource ||
+                    !row.allowsWorkspaceTarget(owner.profile) { !access.retains(owner, it) }
+            )
+    }
 }
 
 internal data class InboundReview(
@@ -261,7 +270,8 @@ internal fun InboundDelivery.review(
                 (
                     currentStoredSid == null ||
                         (currentStoredSid.sessionProfile() == null && access.retains(owner, currentStoredSid))
-                )
+                ) &&
+                !isBlockedByDirectory(state.directory.sessions(), owner, access, currentSid, currentStoredSid)
         val activeOrigin =
             if (currentMatchesActiveRealChat) {
                 access.locate(current)?.takeIf { it.owner == owner }
