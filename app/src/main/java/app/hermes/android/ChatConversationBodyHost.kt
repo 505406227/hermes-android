@@ -353,6 +353,7 @@ internal fun ColumnScope.ChatConversationBodyHost(
                     voiceState = port.wave2.voiceState,
                     onCancelVoiceRecording = port.wave2::cancelVoiceRecording,
                     onFinishVoiceRecording = port.wave2::finishVoiceRecording,
+                    onUpdateVoiceSlideToCancel = port.wave2::updateVoiceSlideToCancel,
                     onRetryVoiceTranscribe = port.wave2::retryVoiceTranscribe,
                     onDiscardVoiceFailed = port.wave2::discardVoiceFailed,
                 ),

@@ -198,6 +198,7 @@ internal class VoiceDictationController(
         thresholdPx: Float,
     ): Boolean {
         val current = state as? VoiceDictationState.Recording ?: return false
+        if (!dragUpPx.isFinite() || !thresholdPx.isFinite() || thresholdPx <= 0f) return false
         val shouldCancel = dragUpPx >= thresholdPx
         if (shouldCancel == current.slideToCancelActive) return false
         updateState(current.copy(slideToCancelActive = shouldCancel))

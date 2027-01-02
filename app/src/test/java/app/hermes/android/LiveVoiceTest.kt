@@ -1,13 +1,21 @@
 package app.hermes.android
 
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
@@ -27,7 +35,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import java.util.Base64
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
@@ -1009,5 +1019,349 @@ class LiveVoiceTest {
             queue.close()
             consumer.join()
             assertEquals(listOf(2.toByte()), played)
+        }
+
+    @Test
+    fun voiceDictationControllerSlideToCancelGuardsInputsSuppressesSilenceAndDeletesTempFile() =
+        runTest {
+            val tmp = File.createTempFile("vo02-rec-", ".m4a")
+            var stopCalls = 0
+            var cancelCalls = 0
+            var transcribeCalled = false
+            val states = mutableListOf<VoiceDictationState>()
+            val recorder =
+                object : VoiceAudioRecorderBackend {
+                    override fun startRecording(): Result<File> = Result.success(tmp)
+
+                    override fun stopRecording(): File? {
+                        stopCalls++
+                        return tmp
+                    }
+
+                    override fun cancelAndDelete() {
+                        cancelCalls++
+                        tmp.delete()
+                    }
+
+                    override fun currentAmplitudeNormalized(): Float = 0f
+                }
+            val controller =
+                VoiceDictationController(
+                    backend = recorder,
+                    onStateChanged = { states += it },
+                )
+            try {
+                // Idle fail-closed.
+                assertFalse(controller.updateSlideToCancel(100f, 64f))
+
+                assertTrue(controller.startRecording(VoiceOptions(stopOnSilence = true, pauseMs = 500)))
+                // Invalid drag or threshold inputs fail closed without changing state.
+                assertFalse(controller.updateSlideToCancel(Float.NaN, 64f))
+                assertFalse(controller.updateSlideToCancel(Float.POSITIVE_INFINITY, 64f))
+                assertFalse(controller.updateSlideToCancel(Float.NEGATIVE_INFINITY, 64f))
+                assertFalse(controller.updateSlideToCancel(80f, Float.NaN))
+                assertFalse(controller.updateSlideToCancel(80f, Float.POSITIVE_INFINITY))
+                assertFalse(controller.updateSlideToCancel(80f, Float.NEGATIVE_INFINITY))
+                assertFalse(controller.updateSlideToCancel(80f, 0f))
+                assertFalse(controller.updateSlideToCancel(80f, -10f))
+                assertFalse((controller.state as VoiceDictationState.Recording).slideToCancelActive)
+
+                // Prime pause detector with sustained audible signal before activating slide-to-cancel.
+                assertFalse(controller.tick(elapsedSec = 0, amplitudeNormalized = 0.5f, elapsedMs = 0L))
+                assertFalse(controller.tick(elapsedSec = 0, amplitudeNormalized = 0.5f, elapsedMs = 200L))
+
+                assertFalse(controller.updateSlideToCancel(63f, 64f))
+                assertTrue(controller.updateSlideToCancel(64f, 64f))
+                assertFalse(controller.updateSlideToCancel(120f, 64f))
+                assertTrue((controller.state as VoiceDictationState.Recording).slideToCancelActive)
+
+                // Silence past pauseMs must not auto-finish while slide-to-cancel is active.
+                assertFalse(controller.tick(elapsedSec = 0, amplitudeNormalized = 0f, elapsedMs = 400L))
+                assertFalse(controller.tick(elapsedSec = 0, amplitudeNormalized = 0f, elapsedMs = 600L))
+                assertFalse(controller.tick(elapsedSec = 0, amplitudeNormalized = 0f, elapsedMs = 800L))
+                assertFalse(controller.tick(elapsedSec = 1, amplitudeNormalized = 0f, elapsedMs = 1_000L))
+
+                // Sliding back down resets flag; re-entering emits true once more.
+                assertFalse(controller.updateSlideToCancel(10f, 64f))
+                assertFalse((controller.state as VoiceDictationState.Recording).slideToCancelActive)
+                assertTrue(controller.updateSlideToCancel(64f, 64f))
+                assertTrue((controller.state as VoiceDictationState.Recording).slideToCancelActive)
+
+                // Releasing to transcribe while active cancels and deletes temp file instead.
+                val transcribed =
+                    controller.stopAndTranscribe {
+                        transcribeCalled = true
+                        VoiceTranscribeResult.Transcript("should not run")
+                    }
+                assertFalse(transcribed)
+                assertFalse(transcribeCalled)
+                assertEquals(0, stopCalls)
+                assertEquals(1, cancelCalls)
+                assertEquals(VoiceDictationState.Idle, controller.state)
+                assertFalse(tmp.exists())
+                assertTrue(states.none { it is VoiceDictationState.Transcribing })
+                assertFalse(controller.updateSlideToCancel(100f, 64f))
+            } finally {
+                tmp.delete()
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun liveVoiceDictationSlideToCancelGuardsInputsSuppressesSilenceAndCancelsOnFinish() =
+        runTest {
+            val loudPcm = byteArrayOf(0x00, 0x20, 0x00, 0x20).toByteString()
+            val silentPcm = byteArrayOf(0x00, 0x00, 0x00, 0x00).toByteString()
+            val useSilence = AtomicBoolean(false)
+            val micClosed = AtomicBoolean(false)
+            val delivered = AtomicBoolean(false)
+            val transferCancelled = AtomicBoolean(false)
+            val states = CopyOnWriteArrayList<VoiceDictationState>()
+            val liveScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+            val mic =
+                object : LiveMicrophone {
+                    override fun read(): ByteString = if (useSilence.get()) silentPcm else loudPcm
+
+                    override fun captureProblem(): String? = null
+
+                    override fun close() {
+                        micClosed.set(true)
+                    }
+                }
+            val live =
+                LiveVoiceDictation(
+                    scope = liveScope,
+                    open = { mic },
+                    options =
+                        VoiceOptions(
+                            input = VoiceInputMode.Hermes,
+                            streamInput = true,
+                            stopOnSilence = true,
+                            pauseMs = 500,
+                        ),
+                    current = { true },
+                    transferDetailed = { samples, _, _ ->
+                        try {
+                            for (ignored in samples) {
+                                // Drain frames until cancelled.
+                            }
+                        } catch (cancelled: CancellationException) {
+                            transferCancelled.set(true)
+                            throw cancelled
+                        }
+                        VoiceLiveTranscript("should not deliver", truncated = false)
+                    },
+                    keepAsDraft = {},
+                    onState = { states += it },
+                    onDeliverDetailed = { _, _ ->
+                        delivered.set(true)
+                        true
+                    },
+                    onUnauthorized = {},
+                    now = { testScheduler.currentTime },
+                )
+            try {
+                // Not started yet: fail closed.
+                assertFalse(live.updateSlideToCancel(80f, 64f))
+
+                assertTrue(live.start())
+                // Advance 200ms of loud frames so pause detector records sustained speech.
+                advanceTimeBy(200L)
+                runCurrent()
+
+                // Invalid drag or threshold inputs fail closed.
+                assertFalse(live.updateSlideToCancel(Float.NaN, 64f))
+                assertFalse(live.updateSlideToCancel(Float.POSITIVE_INFINITY, 64f))
+                assertFalse(live.updateSlideToCancel(Float.NEGATIVE_INFINITY, 64f))
+                assertFalse(live.updateSlideToCancel(80f, Float.NaN))
+                assertFalse(live.updateSlideToCancel(80f, Float.POSITIVE_INFINITY))
+                assertFalse(live.updateSlideToCancel(80f, Float.NEGATIVE_INFINITY))
+                assertFalse(live.updateSlideToCancel(80f, 0f))
+                assertFalse(live.updateSlideToCancel(80f, -5f))
+                assertFalse((states.last() as VoiceDictationState.Recording).slideToCancelActive)
+
+                assertFalse(live.updateSlideToCancel(63f, 64f))
+                assertTrue(live.updateSlideToCancel(64f, 64f))
+                assertFalse(live.updateSlideToCancel(96f, 64f))
+                assertTrue((states.last() as VoiceDictationState.Recording).slideToCancelActive)
+
+                // Silence well past pauseMs must not trigger auto-finish while active.
+                useSilence.set(true)
+                advanceTimeBy(1_000L)
+                runCurrent()
+                assertFalse(micClosed.get())
+                assertFalse(delivered.get())
+                assertTrue(states.none { it is VoiceDictationState.Transcribing })
+                val stillRecording = states.last() as? VoiceDictationState.Recording
+                assertNotNull(stillRecording)
+                assertTrue(stillRecording!!.slideToCancelActive)
+
+                // finish() while active cancels instead of transcribing.
+                live.finish()
+                runCurrent()
+                assertTrue(micClosed.get())
+                assertTrue(transferCancelled.get())
+                assertFalse(delivered.get())
+                assertTrue(states.none { it is VoiceDictationState.Transcribing })
+                assertEquals(VoiceDictationState.Idle, states.last())
+
+                // Closed fail-closed.
+                assertFalse(live.updateSlideToCancel(100f, 64f))
+                assertFalse(live.updateSlideToCancel(0f, 64f))
+            } finally {
+                live.cancel()
+                liveScope.cancel()
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun wave2WorkspaceControllerSlideToCancelDelegatesAndRejectsStaleTargets() =
+        runTest {
+            val root = Files.createTempDirectory("vo02-wave2-").toFile()
+            val cacheDir = File(root, "cache").apply { mkdirs() }
+            val backingDevice = DeliveryPersistenceTest.Device(root)
+            val context =
+                object : ContextWrapper(null) {
+                    override fun getApplicationContext(): Context = this
+
+                    override fun getFilesDir(): File = root
+
+                    override fun getCacheDir(): File = cacheDir
+
+                    override fun getSharedPreferences(
+                        name: String,
+                        mode: Int,
+                    ): SharedPreferences = backingDevice.getSharedPreferences(name, mode)
+                }
+            val tmpAudio = File(cacheDir, "vo02-wave2.m4a").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val fileCancels = AtomicInteger(0)
+            val liveMicClosed = AtomicBoolean(false)
+            val loudPcm = byteArrayOf(0x00, 0x20, 0x00, 0x20).toByteString()
+            val recorder =
+                object : VoiceAudioRecorderBackend {
+                    override fun startRecording(): Result<File> = Result.success(tmpAudio)
+
+                    override fun stopRecording(): File? = tmpAudio
+
+                    override fun cancelAndDelete() {
+                        fileCancels.incrementAndGet()
+                        tmpAudio.delete()
+                    }
+
+                    override fun currentAmplitudeNormalized(): Float = 0.3f
+
+                    override fun openLive(): LiveMicrophone =
+                        object : LiveMicrophone {
+                            override fun read(): ByteString = loudPcm
+
+                            override fun captureProblem(): String? = null
+
+                            override fun close() {
+                                liveMicClosed.set(true)
+                            }
+                        }
+                }
+            val controllerScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+            try {
+                withDashboardTestApi { _, api ->
+                    var authGen = 1
+                    var logged = true
+                    var grant = 1L
+                    val prefs = context.getSharedPreferences("vo02_prefs", Context.MODE_PRIVATE)
+                    val store = ComposerDraftStore(prefs)
+                    val session =
+                        SessionState("vo02-s1").apply {
+                            botProfile = "alpha"
+                            sessionId = "sid-vo02"
+                            bindDraft(store, localSessionSlot("alpha", "sid-vo02", localArchive = false))
+                        }
+                    val chatState =
+                        ChatState(store).apply {
+                            this.logged = true
+                            this.authGeneration = 1
+                            queueRestoreReady = true
+                            sessions[session.key] = session
+                            currentKey = session.key
+                        }
+                    val sprint =
+                        SprintWorkspaceController(
+                            context = context,
+                            api = api,
+                            accountKey = "acct-vo02",
+                            scope = controllerScope,
+                            currentAuthGeneration = { authGen },
+                            isLogged = { logged },
+                            isProfileAllowed = { it == "alpha" },
+                        )
+                    val wave2 =
+                        Wave2WorkspaceController(
+                            context = context,
+                            api = api,
+                            sprint = sprint,
+                            accountKey = "acct-vo02",
+                            scope = controllerScope,
+                            currentAuthGeneration = { authGen },
+                            isLogged = { logged },
+                            isProfileAllowed = { it == "alpha" },
+                            directoryGrant = { grant },
+                            recorder = recorder,
+                        )
+                    try {
+                        // No active voice target: fail closed.
+                        assertFalse(wave2.updateVoiceSlideToCancel(80f, 64f))
+
+                        // 1. File-based recorder delegation + invalid guard + stale-target reset.
+                        val fileTarget =
+                            VoiceDraftTarget(
+                                state = chatState,
+                                session = session,
+                                profile = "alpha",
+                                options = VoiceOptions(input = VoiceInputMode.Hermes, streamInput = false),
+                                grant = { grant },
+                                available = { true },
+                            )
+                        assertTrue(wave2.startVoiceRecording(fileTarget) {})
+                        assertFalse(wave2.updateVoiceSlideToCancel(Float.NaN, 64f))
+                        assertFalse(wave2.updateVoiceSlideToCancel(80f, 0f))
+                        assertTrue(wave2.updateVoiceSlideToCancel(64f, 64f))
+                        assertFalse(wave2.updateVoiceSlideToCancel(90f, 64f))
+                        assertTrue((wave2.voiceState as VoiceDictationState.Recording).slideToCancelActive)
+
+                        // Stale directory grant rejects update and resets voice recording.
+                        grant = 2L
+                        assertFalse(wave2.updateVoiceSlideToCancel(0f, 64f))
+                        assertEquals(VoiceDictationState.Idle, wave2.voiceState)
+                        assertEquals(1, fileCancels.get())
+
+                        // 2. Live streaming dictation delegation + stale-auth reset.
+                        grant = 1L
+                        val liveTarget =
+                            VoiceDraftTarget(
+                                state = chatState,
+                                session = session,
+                                profile = "alpha",
+                                options = VoiceOptions(input = VoiceInputMode.Hermes, streamInput = true, stopOnSilence = false),
+                                grant = { grant },
+                                available = { true },
+                            )
+                        assertTrue(wave2.startVoiceRecording(liveTarget) {})
+                        assertTrue(wave2.updateVoiceSlideToCancel(64f, 64f))
+                        assertFalse(wave2.updateVoiceSlideToCancel(88f, 64f))
+                        assertTrue((wave2.voiceState as VoiceDictationState.Recording).slideToCancelActive)
+
+                        authGen = 2
+                        assertFalse(wave2.updateVoiceSlideToCancel(10f, 64f))
+                        assertEquals(VoiceDictationState.Idle, wave2.voiceState)
+                        assertTrue(liveMicClosed.get())
+                    } finally {
+                        logged = false
+                        wave2.resetVoiceForSessionSwitch()
+                    }
+                }
+            } finally {
+                controllerScope.cancel()
+                root.deleteRecursively()
+            }
         }
 }

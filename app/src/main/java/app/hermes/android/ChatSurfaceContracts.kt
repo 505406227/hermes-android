@@ -91,6 +91,7 @@ internal class VoiceDictationSlice(
     val voiceState: VoiceDictationState = VoiceDictationState.Idle,
     val onCancelVoiceRecording: (() -> Unit)? = null,
     val onFinishVoiceRecording: (() -> Unit)? = null,
+    val onUpdateVoiceSlideToCancel: ((dragUpPx: Float, thresholdPx: Float) -> Boolean)? = null,
     val onRetryVoiceTranscribe: (() -> Unit)? = null,
     val onDiscardVoiceFailed: (() -> Unit)? = null,
     val onSpeakReply: ((ChatMsg, String) -> Unit)? = null,
