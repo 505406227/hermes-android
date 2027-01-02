@@ -337,6 +337,55 @@ class MobileStorageAccessTest {
         val play = storageChannelGuidance(StorageDistributionChannel.GOOGLE_PLAY_STORE)
         assertFalse(play.allFilesAccessAllowed)
         assertEquals(StorageGrantMode.SAF_TREE_PERSISTED, play.recommendedPrimaryMode)
+
+        val unknown = storageChannelGuidance(StorageDistributionChannel.UNKNOWN_OR_RESTRICTED)
+        assertFalse(unknown.allFilesAccessAllowed)
+        assertEquals(StorageGrantMode.SAF_TREE_PERSISTED, unknown.recommendedPrimaryMode)
+    }
+
+    @Test
+    fun classifyStorageDistributionChannelFailsClosedOnLookupFailureAndDetectsPlayInAllFields() {
+        // Lookup failure (e.g. NameNotFoundException / SecurityException / RuntimeException) MUST fail closed.
+        assertEquals(
+            StorageDistributionChannel.UNKNOWN_OR_RESTRICTED,
+            classifyStorageDistributionChannel(lookupSucceeded = false, installerPackages = emptyList()),
+        )
+        assertEquals(
+            StorageDistributionChannel.UNKNOWN_OR_RESTRICTED,
+            classifyStorageDistributionChannel(lookupSucceeded = false, installerPackages = listOf(null, null, null)),
+        )
+        assertFalse(
+            storageChannelGuidance(
+                classifyStorageDistributionChannel(lookupSucceeded = false, installerPackages = listOf("com.example.installer")),
+            ).allFilesAccessAllowed,
+        )
+
+        // Play Store detected in ANY of installing / initiating / originating fields.
+        assertEquals(
+            StorageDistributionChannel.GOOGLE_PLAY_STORE,
+            classifyStorageDistributionChannel(lookupSucceeded = true, installerPackages = listOf("com.android.vending", null, null)),
+        )
+        assertEquals(
+            StorageDistributionChannel.GOOGLE_PLAY_STORE,
+            classifyStorageDistributionChannel(lookupSucceeded = true, installerPackages = listOf(null, "com.android.vending", null)),
+        )
+        assertEquals(
+            StorageDistributionChannel.GOOGLE_PLAY_STORE,
+            classifyStorageDistributionChannel(
+                lookupSucceeded = true,
+                installerPackages = listOf("com.example.mdm", null, "com.android.vending"),
+            ),
+        )
+
+        // Successful lookup with null (adb/sideload) or non-Play installer allows sideload guidance.
+        assertEquals(
+            StorageDistributionChannel.DIRECT_SIDELOAD_OR_ENTERPRISE,
+            classifyStorageDistributionChannel(lookupSucceeded = true, installerPackages = listOf(null, null, null)),
+        )
+        assertEquals(
+            StorageDistributionChannel.DIRECT_SIDELOAD_OR_ENTERPRISE,
+            classifyStorageDistributionChannel(lookupSucceeded = true, installerPackages = listOf("com.example.mdm", null, null)),
+        )
     }
 
     @Test

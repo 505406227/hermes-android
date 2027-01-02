@@ -3054,4 +3054,49 @@ class MobileGrantPolicyTest {
         val deleteReq = updateReq.copy(operation = MobileOperationType.DELETE, actionName = "phone_calendar.delete", requestId = "req-del")
         assertTrue(localEngine.evaluate(deleteReq, localCalendarHandlerEnabled = true) is MobileGrantDecision.RequireConfirmation)
     }
+
+    @Test
+    fun allFilesScopeFailsClosedWithoutOsPermissionAndMatchesWhenGranted() {
+        val nowMs = 1_767_000_000_000L
+        val subject = MobileGrantSubject("https://phone.local", "acct-1", "dev-1", "default")
+        val scope = MobileDataScope(fileAccessTier = FileAccessTier.ALL_FILES, maxFileBytes = 1024L)
+        val store = MobileGrantStore(InMemoryMobileGrantStorage(), clockWallMs = { nowMs })
+        store.upsert(
+            MobileCapabilityGrant(
+                grantId = "all-files-read",
+                subject = subject,
+                capability = MobileCapability.FILES,
+                allowedOperations = setOf(MobileOperationType.READ),
+                dataScope = scope,
+                confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                createdAtWallMs = nowMs,
+            ),
+        )
+        val engine = MobileGrantPolicyEngine(store)
+        val reqWithoutOs =
+            MobileActionAccessRequest(
+                subject = subject,
+                capability = MobileCapability.FILES,
+                operation = MobileOperationType.READ,
+                actionName = "read_file",
+                requestId = "req-all-off",
+                nowWallMs = nowMs,
+                requestedFileRoot = "content://com.android.externalstorage.documents/tree/primary%3ADocs",
+                requestedFileBytes = 256L,
+                osPermissionGranted = true,
+            )
+        assertFalse(reqWithoutOs.allFilesOsPermissionGranted)
+        assertTrue(scope.matches(reqWithoutOs) is ScopeMatchResult.OutOfScope)
+        val decisionOff = engine.evaluate(reqWithoutOs)
+        assertTrue(decisionOff is MobileGrantDecision.RequireConfirmation)
+        assertEquals(ConfirmationReason.OUT_OF_SCOPE, (decisionOff as MobileGrantDecision.RequireConfirmation).reason)
+
+        val reqWithOs = reqWithoutOs.copy(requestId = "req-all-on", allFilesOsPermissionGranted = true)
+        assertEquals(ScopeMatchResult.InScope, scope.matches(reqWithOs))
+        assertTrue(engine.evaluate(reqWithOs) is MobileGrantDecision.AllowAutonomous)
+
+        val reqOversized = reqWithOs.copy(requestId = "req-all-big", requestedFileBytes = 2048L)
+        assertTrue(scope.matches(reqOversized) is ScopeMatchResult.OutOfScope)
+    }
 }

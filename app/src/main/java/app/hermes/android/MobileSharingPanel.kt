@@ -602,7 +602,9 @@ internal fun MobileSharingControls(
             .removeSuffix("/")
     var grantedFolders by remember(account, profile) { mutableStateOf(emptyList<PersistedFolderGrant>()) }
     var folderStatus by remember(account, profile) { mutableStateOf<String?>(null) }
-    var allFilesGranted by remember(context) { mutableStateOf(storageBackend.isAllFilesAccessGranted()) }
+    var allFilesGranted by remember(context) {
+        mutableStateOf(runCatching { storageBackend.isAllFilesAccessGranted() }.getOrDefault(false))
+    }
     val location = locationSource ?: remember(context) { LocalMobileLocationSource(context) }
     val consent = remember(account, profile) { MobileLocationConsent() }
     val chat = LocalMobileActions.current
@@ -1872,7 +1874,8 @@ internal fun MobileSharingControls(
             }
         }
         SettingsSectionHeader(localized.getString(R.string.sharing_folders_section))
-        val guidance = storageChannelGuidance(StorageDistributionChannel.DIRECT_SIDELOAD_OR_ENTERPRISE)
+        val distributionChannel = remember(context) { detectStorageDistributionChannel(context) }
+        val guidance = remember(distributionChannel) { storageChannelGuidance(distributionChannel) }
         Text(guidance.explanation, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         folderStatus?.let {
             Text(
@@ -1911,23 +1914,25 @@ internal fun MobileSharingControls(
                     }
                 },
             ) { Text(localized.getString(R.string.sharing_add_folder)) }
-            TextButton(onClick = {
-                val launcher = AndroidSystemPermissionLauncher(context)
-                val plan =
-                    SystemPermissionRouter.planIntents(
-                        packageName = context.packageName,
-                        request = SystemPermissionRequest(SystemPermissionDestination.ALL_FILES_ACCESS),
+            if (guidance.allFilesAccessAllowed || allFilesGranted) {
+                TextButton(onClick = {
+                    val launcher = AndroidSystemPermissionLauncher(context)
+                    val plan =
+                        SystemPermissionRouter.planIntents(
+                            packageName = context.packageName,
+                            request = SystemPermissionRequest(SystemPermissionDestination.ALL_FILES_ACCESS),
+                        )
+                    val result = launcher.launch(plan)
+                    if (result is SystemPermissionLaunchResult.Failed) {
+                        folderStatus = result.reason
+                    }
+                }) {
+                    Text(
+                        localized.getString(
+                            if (allFilesGranted) R.string.sharing_all_files_on else R.string.sharing_all_files_open,
+                        ),
                     )
-                val result = launcher.launch(plan)
-                if (result is SystemPermissionLaunchResult.Failed) {
-                    folderStatus = result.reason
                 }
-            }) {
-                Text(
-                    localized.getString(
-                        if (allFilesGranted) R.string.sharing_all_files_on else R.string.sharing_all_files_open,
-                    ),
-                )
             }
         }
         for (folder in grantedFolders) {

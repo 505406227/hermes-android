@@ -443,7 +443,7 @@
     <string name="grants_files_all_title">모든 파일 접근 권한</string>
     <string name="grants_files_all_status_granted">허용됨</string>
     <string name="grants_files_all_status_disabled">꺼짐</string>
-    <string name="grants_files_all_detail_granted">모든 파일 접근이 켜져 있습니다. 원격 파일 브리지는 선택한 공유 폴더에만 접근하며 잠금 화면 중에는 중지됩니다.</string>
+    <string name="grants_files_all_detail_granted">Android에서 모든 파일 접근이 켜져 있습니다. 원격 파일 브리지는 이 서버에서 이 봇에 허용된 모든 공유 폴더를 포함하며(기존 폴더 권한 유지), 잠금 또는 권한 철회 시 즉시 중지됩니다.</string>
     <string name="grants_files_all_detail_disabled">Android ‘모든 파일 접근’ 설정에서 직접 켜세요. 돌아오면 상태가 새로고침됩니다.</string>
     <string name="grants_files_all_action">파일 접근 설정 열기</string>
     <string name="grants_files_folders_title">지정된 공유 폴더</string>

@@ -255,6 +255,7 @@ class PhoneFolderTest {
                     sessionId = { "sess-ph09" },
                     nowWallMs = { nowWall },
                     onCancelActive = { cancelledIds.add(it) },
+                    allFilesOsPermissionGranted = { true },
                 )
             try {
                 store.upsert(ph09Grant("g-rev-auto", ops = setOf(MobileOperationType.READ), mode = MobileConfirmationMode.AUTO_IN_SCOPE))
@@ -332,6 +333,7 @@ class PhoneFolderTest {
                     sessionId = { "sess-ph09" },
                     nowWallMs = { nowWall },
                     onCancelActive = { cancelledIds.add(it) },
+                    allFilesOsPermissionGranted = { true },
                 )
             try {
                 store.upsert(ph09Grant("g-deny-allow", ops = setOf(MobileOperationType.READ), mode = MobileConfirmationMode.AUTO_IN_SCOPE))
@@ -415,6 +417,7 @@ class PhoneFolderTest {
                     sessionId = { "sess-ph09" },
                     nowWallMs = { nowWall },
                     onCancelActive = { cancelledIds.add(it) },
+                    allFilesOsPermissionGranted = { true },
                 )
             try {
                 store.upsert(
@@ -774,6 +777,7 @@ class PhoneFolderTest {
                     sessionId = { "sess-ph09" },
                     nowWallMs = { nowWall },
                     onCancelActive = { cancelledIds.add(it) },
+                    allFilesOsPermissionGranted = { true },
                 )
             try {
                 store.upsert(ph09Grant("g-coord-count", ops = setOf(MobileOperationType.READ), mode = MobileConfirmationMode.AUTO_IN_SCOPE))
@@ -829,6 +833,7 @@ class PhoneFolderTest {
                         sessionId = { "sess-ph09" },
                         nowWallMs = { nowWall },
                         onCancelActive = { cancelledIds.add(it) },
+                        allFilesOsPermissionGranted = { true },
                     )
                 try {
                     store.upsert(
@@ -1177,6 +1182,341 @@ class PhoneFolderTest {
                         .single { it.requestId == "twopass-child-b" }
                         .status,
                 )
+            } finally {
+                binding.close()
+            }
+        }
+
+    @Test
+    fun allFilesGrantWithoutOsPermissionFailsClosedAndCancelsOnOsFlip() =
+        runTest {
+            val nowWall = ph09BaseWallMs
+            val store = MobileGrantStore(InMemoryMobileGrantStorage()) { nowWall }
+            val coordinator = MobileExecutionCoordinator(store) { nowWall }
+            val engine = MobileGrantPolicyEngine(store, coordinator)
+            val folderA = allocatePh09Folder("RootA", edit = false, revision = "rev-all-files-os")
+            val cancelledIds = mutableListOf<String>()
+            var hasOsPermission = false
+            val binding =
+                PhonePermissions.bindSubjectPolicy(
+                    store = store,
+                    coordinator = coordinator,
+                    subjectForFolder = { target -> if (target === folderA) ph09Subject else null },
+                    sessionId = { "sess-ph09" },
+                    nowWallMs = { nowWall },
+                    onCancelActive = { cancelledIds.add(it) },
+                    allFilesOsPermissionGranted = { hasOsPermission },
+                )
+            try {
+                store.upsert(
+                    ph09Grant(
+                        grantId = "g-all-auto",
+                        tier = FileAccessTier.ALL_FILES,
+                        ops = setOf(MobileOperationType.READ),
+                        mode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                        duration = MobileGrantDuration.ONCE,
+                    ),
+                )
+                assertFalse(
+                    filesGrantStateAllowsScope(
+                        store = store,
+                        subject = ph09Subject,
+                        roots = setOf(ph09RootA),
+                        operation = MobileOperationType.READ,
+                        taskId = null,
+                        sessionId = "sess-ph09",
+                        nowWallMs = nowWall,
+                        hasAllFilesOsPermission = false,
+                    ),
+                )
+                assertFalse(
+                    filesGrantStateAllowsScope(
+                        store = store,
+                        subject = ph09Subject,
+                        roots = emptySet(),
+                        operation = MobileOperationType.READ,
+                        taskId = null,
+                        sessionId = "sess-ph09",
+                        nowWallMs = nowWall,
+                        hasAllFilesOsPermission = false,
+                    ),
+                )
+                val readReq = requireNotNull(PhoneFileRequest.parse("read_file", "Read a.txt", "a.txt", false))
+                val deniedCtx =
+                    PhoneFilePolicyContext(
+                        subject = ph09Subject,
+                        policyEngine = engine,
+                        coordinator = coordinator,
+                        sessionId = { "sess-ph09" },
+                        nowWallMs = { nowWall },
+                        rootOverride = ph09RootA,
+                        store = store,
+                        allFilesOsPermissionGranted = { false },
+                    )
+                val decisionOff = evaluatePhoneFileAccess(ph09RootA, false, readReq, deniedCtx, requestId = "all-off")
+                assertTrue(decisionOff is PhoneFileAccessDecision.PromptUser)
+                assertEquals(ConfirmationReason.OUT_OF_SCOPE, (decisionOff as PhoneFileAccessDecision.PromptUser).reason)
+
+                hasOsPermission = true
+                assertTrue(
+                    filesGrantStateAllowsScope(
+                        store = store,
+                        subject = ph09Subject,
+                        roots = setOf(ph09RootA),
+                        operation = MobileOperationType.READ,
+                        taskId = null,
+                        sessionId = "sess-ph09",
+                        nowWallMs = nowWall,
+                        hasAllFilesOsPermission = true,
+                    ),
+                )
+                val liveLease =
+                    PhonePermissions.beginAccess(
+                        folder = folderA,
+                        access = readReq,
+                        deadline = Long.MAX_VALUE,
+                        requestId = "all-once-live",
+                        sessionId = "sess-ph09",
+                    )
+                assertTrue(liveLease.allowed)
+                assertTrue(liveLease.autonomous)
+                assertTrue(liveLease.isStillValid())
+
+                // Flip OS permission off and notify store -> self-consumed ONCE ALL_FILES lease cancels immediately.
+                hasOsPermission = false
+                store.pruneInactive(ph09Subject, nowWall + 5L)
+                assertFalse(PhonePermissions.hasActiveLease("all-once-live"))
+                assertFalse(liveLease.isStillValid())
+                assertEquals(listOf("all-once-live"), cancelledIds)
+                assertEquals(
+                    MobileExecutionStatus.CANCELLED_BY_REVOCATION,
+                    coordinator.ledgerFlow
+                        .value
+                        .single { it.requestId == "all-once-live" }
+                        .status,
+                )
+            } finally {
+                binding.close()
+            }
+        }
+
+    @Test
+    fun mixedSpecificAlwaysAskAndAllFilesAutoWithoutOsPermissionNeverEscalates() =
+        runTest {
+            val nowWall = ph09BaseWallMs
+            val store = MobileGrantStore(InMemoryMobileGrantStorage()) { nowWall }
+            val coordinator = MobileExecutionCoordinator(store) { nowWall }
+            val engine = MobileGrantPolicyEngine(store, coordinator)
+            val folderA = allocatePh09Folder("RootA", edit = false, revision = "rev-mixed-no-os")
+            val binding =
+                PhonePermissions.bindSubjectPolicy(
+                    store = store,
+                    coordinator = coordinator,
+                    subjectForFolder = { target -> if (target === folderA) ph09Subject else null },
+                    sessionId = { "sess-ph09" },
+                    nowWallMs = { nowWall },
+                    allFilesOsPermissionGranted = { false },
+                )
+            try {
+                store.upsert(
+                    ph09Grant(
+                        grantId = "g-specific-ask",
+                        tier = FileAccessTier.SPECIFIC_FOLDERS,
+                        roots = setOf(ph09RootA),
+                        ops = setOf(MobileOperationType.READ),
+                        mode = MobileConfirmationMode.ALWAYS_ASK,
+                        createdAtWallMs = nowWall,
+                    ),
+                )
+                store.upsert(
+                    ph09Grant(
+                        grantId = "g-all-auto-no-os",
+                        tier = FileAccessTier.ALL_FILES,
+                        ops = setOf(MobileOperationType.READ),
+                        mode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                        createdAtWallMs = nowWall + 10L,
+                    ),
+                )
+                val readReq = requireNotNull(PhoneFileRequest.parse("read_file", "Read a.txt", "a.txt", false))
+                val policyCtx =
+                    PhoneFilePolicyContext(
+                        subject = ph09Subject,
+                        policyEngine = engine,
+                        coordinator = coordinator,
+                        sessionId = { "sess-ph09" },
+                        nowWallMs = { nowWall },
+                        rootOverride = ph09RootA,
+                        store = store,
+                        allFilesOsPermissionGranted = { false },
+                    )
+                val decision = evaluatePhoneFileAccess(ph09RootA, false, readReq, policyCtx, requestId = "mixed-no-os")
+                assertTrue(decision is PhoneFileAccessDecision.PromptUser)
+                assertEquals(ConfirmationReason.USER_ALWAYS_ASK, (decision as PhoneFileAccessDecision.PromptUser).reason)
+
+                var promptResult: PhoneFileExecutionLease? = null
+                val promptJob =
+                    launch {
+                        promptResult =
+                            PhonePermissions.beginAccess(
+                                folder = folderA,
+                                access = readReq,
+                                deadline = Long.MAX_VALUE,
+                                requestId = "mixed-no-os-prompt",
+                                sessionId = "sess-ph09",
+                            )
+                    }
+                runCurrent()
+                assertEquals(1, pendingPrompts().size)
+                val deny =
+                    Class
+                        .forName("app.hermes.android.PhonePermissions\$PhonePromptResult\$Decided")
+                        .getDeclaredConstructor(PhonePromptDecision::class.java)
+                        .apply { isAccessible = true }
+                        .newInstance(PhonePromptDecision.DENY)
+                decisionDeferred(pendingPrompts().single()).complete(deny)
+                promptJob.join()
+                assertFalse(requireNotNull(promptResult).allowed)
+            } finally {
+                binding.close()
+            }
+        }
+
+    @Test
+    fun leaseIsStillValidAndRecheckFilesPolicyCatchMidSessionAllFilesOsRevocation() =
+        runTest {
+            val nowWall = ph09BaseWallMs
+            val store = MobileGrantStore(InMemoryMobileGrantStorage()) { nowWall }
+            val coordinator = MobileExecutionCoordinator(store) { nowWall }
+            val folderA = allocatePh09Folder("RootA", edit = false, revision = "rev-mid-os-revoke")
+            val cancelledIds = mutableListOf<String>()
+            var hasOsPermission = true
+            val binding =
+                PhonePermissions.bindSubjectPolicy(
+                    store = store,
+                    coordinator = coordinator,
+                    subjectForFolder = { target -> if (target === folderA) ph09Subject else null },
+                    sessionId = { "sess-ph09" },
+                    nowWallMs = { nowWall },
+                    onCancelActive = { cancelledIds.add(it) },
+                    allFilesOsPermissionGranted = { hasOsPermission },
+                )
+            try {
+                store.upsert(
+                    ph09Grant(
+                        grantId = "g-all-persistent",
+                        tier = FileAccessTier.ALL_FILES,
+                        ops = setOf(MobileOperationType.READ),
+                        mode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                        duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                    ),
+                )
+                val readReq = requireNotNull(PhoneFileRequest.parse("read_file", "Read a.txt", "a.txt", false))
+                val lease =
+                    PhonePermissions.beginAccess(
+                        folder = folderA,
+                        access = readReq,
+                        deadline = Long.MAX_VALUE,
+                        requestId = "all-persist-live",
+                        sessionId = "sess-ph09",
+                    )
+                assertTrue(lease.allowed)
+                assertTrue(lease.isStillValid())
+
+                // Flip OS permission off WITHOUT calling store.pruneInactive(...).
+                hasOsPermission = false
+                assertFalse(lease.isStillValid())
+
+                // ON_RESUME recheck cancels active lease immediately without needing a store mutation.
+                PhonePermissions.recheckFilesPolicy()
+                assertFalse(PhonePermissions.hasActiveLease("all-persist-live"))
+                assertEquals(listOf("all-persist-live"), cancelledIds)
+                assertEquals(
+                    MobileExecutionStatus.CANCELLED_BY_REVOCATION,
+                    coordinator.ledgerFlow
+                        .value
+                        .single { it.requestId == "all-persist-live" }
+                        .status,
+                )
+            } finally {
+                binding.close()
+            }
+        }
+
+    @Test
+    fun explicitAllowOnceLeaseRemainsValidWhenAllFilesOsPermissionIsOff() =
+        runTest {
+            val nowWall = ph09BaseWallMs
+            val store = MobileGrantStore(InMemoryMobileGrantStorage()) { nowWall }
+            val coordinator = MobileExecutionCoordinator(store) { nowWall }
+            val folderA = allocatePh09Folder("RootA", edit = false, revision = "rev-allow-once-all")
+            val binding =
+                PhonePermissions.bindSubjectPolicy(
+                    store = store,
+                    coordinator = coordinator,
+                    subjectForFolder = { target -> if (target === folderA) ph09Subject else null },
+                    sessionId = { "sess-ph09" },
+                    nowWallMs = { nowWall },
+                    allFilesOsPermissionGranted = { false },
+                )
+            try {
+                store.upsert(
+                    ph09Grant(
+                        grantId = "g-all-no-os",
+                        tier = FileAccessTier.ALL_FILES,
+                        ops = setOf(MobileOperationType.READ),
+                        mode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                        duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                    ),
+                )
+                val readReq = requireNotNull(PhoneFileRequest.parse("read_file", "Read a.txt", "a.txt", false))
+                var onceLease: PhoneFileExecutionLease? = null
+                val promptJob =
+                    launch {
+                        onceLease =
+                            PhonePermissions.beginAccess(
+                                folder = folderA,
+                                access = readReq,
+                                deadline = Long.MAX_VALUE,
+                                requestId = "all-allow-once",
+                                sessionId = "sess-ph09",
+                            )
+                    }
+                runCurrent()
+                assertEquals(1, pendingPrompts().size)
+                val allowOnce =
+                    Class
+                        .forName("app.hermes.android.PhonePermissions\$PhonePromptResult\$Decided")
+                        .getDeclaredConstructor(PhonePromptDecision::class.java)
+                        .apply { isAccessible = true }
+                        .newInstance(PhonePromptDecision.ALLOW_ONCE)
+                decisionDeferred(pendingPrompts().single()).complete(allowOnce)
+                promptJob.join()
+
+                val approved = requireNotNull(onceLease)
+                assertTrue(approved.allowed)
+                assertFalse(approved.autonomous)
+                assertFalse(approved.requiresPermittingGrant)
+                assertFalse(requireNotNull(approved.handle).consumedBySelf.get())
+                assertTrue(approved.isStillValid())
+
+                // By contrast, an autonomous ALL_FILES lease without OS permission stays invalid.
+                val autoLease =
+                    PhoneFileExecutionLease(
+                        allowed = true,
+                        autonomous = true,
+                        requestId = "all-auto-no-os",
+                        handle = approved.handle,
+                        coordinator = coordinator,
+                        nowWallMs = { nowWall },
+                        folder = folderA,
+                        subject = ph09Subject,
+                        requestedRoots = setOf(ph09RootA),
+                        operation = MobileOperationType.READ,
+                        requiresPermittingGrant = true,
+                        allFilesOsPermissionGranted = { false },
+                        revocationStore = store,
+                    )
+                assertFalse(autoLease.isStillValid())
             } finally {
                 binding.close()
             }

@@ -21,6 +21,42 @@ internal enum class StorageGrantMode {
 internal enum class StorageDistributionChannel {
     DIRECT_SIDELOAD_OR_ENTERPRISE,
     GOOGLE_PLAY_STORE,
+    UNKNOWN_OR_RESTRICTED,
+}
+
+internal const val GOOGLE_PLAY_INSTALLER_PACKAGE = "com.android.vending"
+
+internal fun classifyStorageDistributionChannel(
+    lookupSucceeded: Boolean,
+    installerPackages: List<String?>,
+): StorageDistributionChannel {
+    if (!lookupSucceeded) return StorageDistributionChannel.UNKNOWN_OR_RESTRICTED
+    return if (installerPackages.any { it?.trim() == GOOGLE_PLAY_INSTALLER_PACKAGE }) {
+        StorageDistributionChannel.GOOGLE_PLAY_STORE
+    } else {
+        StorageDistributionChannel.DIRECT_SIDELOAD_OR_ENTERPRISE
+    }
+}
+
+internal fun detectStorageDistributionChannel(context: Context): StorageDistributionChannel {
+    val installerPackages =
+        try {
+            val info =
+                context.packageManager.getInstallSourceInfo(context.packageName)
+                    ?: return StorageDistributionChannel.UNKNOWN_OR_RESTRICTED
+            listOf(
+                info.installingPackageName,
+                info.initiatingPackageName,
+                info.originatingPackageName,
+                info.updateOwnerPackageName,
+            )
+        } catch (_: Exception) {
+            return StorageDistributionChannel.UNKNOWN_OR_RESTRICTED
+        }
+    return classifyStorageDistributionChannel(
+        lookupSucceeded = true,
+        installerPackages = installerPackages,
+    )
 }
 
 internal data class StorageChannelGuidance(
@@ -47,6 +83,14 @@ internal fun storageChannelGuidance(channel: StorageDistributionChannel): Storag
                 recommendedPrimaryMode = StorageGrantMode.SAF_TREE_PERSISTED,
                 explanation =
                     "当前渠道默认使用指定文件夹与媒体库访问，不开放全局所有文件权限。",
+            )
+        StorageDistributionChannel.UNKNOWN_OR_RESTRICTED ->
+            StorageChannelGuidance(
+                channel = channel,
+                allFilesAccessAllowed = false,
+                recommendedPrimaryMode = StorageGrantMode.SAF_TREE_PERSISTED,
+                explanation =
+                    "无法确认安装来源，当前默认使用指定文件夹与媒体库访问，不开放全局所有文件权限。",
             )
     }
 

@@ -463,7 +463,7 @@
     <string name="grants_files_all_title">Acesso a todos os arquivos</string>
     <string name="grants_files_all_status_granted">Concedido</string>
     <string name="grants_files_all_status_disabled">Desativado</string>
-    <string name="grants_files_all_detail_granted">O acesso a todos os arquivos está ativo. A ponte remota ainda acessa apenas pastas compartilhadas selecionadas e para com a tela bloqueada.</string>
+    <string name="grants_files_all_detail_granted">O acesso a todos os arquivos está ativo no Android. A ponte remota cobre todas as pastas compartilhadas autorizadas para este bot neste servidor (mantendo as permissões de pasta existentes) e para imediatamente ao bloquear ou revogar.</string>
     <string name="grants_files_all_detail_disabled">Ative manualmente nas configurações de Acesso a todos os arquivos do Android. O status é atualizado ao voltar.</string>
     <string name="grants_files_all_action">Abrir acesso a arquivos</string>
     <string name="grants_files_folders_title">Pastas compartilhadas selecionadas</string>

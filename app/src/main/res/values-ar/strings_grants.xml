@@ -493,7 +493,7 @@
     <string name="grants_files_all_title">الوصول إلى جميع الملفات</string>
     <string name="grants_files_all_status_granted">ممنوح</string>
     <string name="grants_files_all_status_disabled">متوقف</string>
-    <string name="grants_files_all_detail_granted">تم تفعيل الوصول إلى جميع الملفات في النظام. يظل جسر الملفات البعيد يقتصر على المجلدات المشتركة المحدّدة ويتوقف عند قفل الشاشة.</string>
+    <string name="grants_files_all_detail_granted">تم تفعيل الوصول إلى جميع الملفات في النظام. يغطي جسر الملفات البعيد جميع المجلدات المشتركة المصرّح بها لهذا البوت على هذا الخادم (مع الاحتفاظ بأذونات المجلدات القائمة) ويتوقف فورًا عند قفل الشاشة أو سحب الإذن.</string>
     <string name="grants_files_all_detail_disabled">فعّل هذا الإذن يدويًا من صفحة الوصول إلى جميع الملفات في Android. تتحدّث الحالة عند عودتك.</string>
     <string name="grants_files_all_action">فتح الوصول لجميع الملفات</string>
     <string name="grants_files_folders_title">المجلدات المشتركة المحدّدة</string>

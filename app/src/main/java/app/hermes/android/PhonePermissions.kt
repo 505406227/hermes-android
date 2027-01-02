@@ -66,6 +66,7 @@ internal class PhoneFilePolicyContext(
     val onCancelActive: ((String) -> Unit)? = null,
     val store: MobileGrantStore? = null,
     val allowPersistentPrompt: Boolean = true,
+    val allFilesOsPermissionGranted: () -> Boolean = { false },
 )
 
 /** Live execution lease tying PhonePermissions approval to the actual file/shell execution lifecycle. */
@@ -88,6 +89,8 @@ internal class PhoneFileExecutionLease(
     internal val sessionId: String? = null,
     internal val onCancelActive: ((String) -> Unit)? = null,
     internal val requiresPermittingGrant: Boolean = autonomous && handle?.grantId != null,
+    internal val allFilesOsPermissionGranted: () -> Boolean = { false },
+    internal val revocationStore: MobileGrantStore? = null,
 ) {
     private val revokedCancelFired = AtomicBoolean(false)
 
@@ -114,6 +117,8 @@ internal class PhoneFileExecutionLease(
             sessionId = sessionId,
             onCancelActive = onCancelActive,
             requiresPermittingGrant = requiresPermittingGrant,
+            allFilesOsPermissionGranted = allFilesOsPermissionGranted,
+            revocationStore = revocationStore,
         )
 
     internal fun resolveSubject(subjectForFolder: (PhoneFolder) -> MobileGrantSubject?): MobileGrantSubject? =
@@ -187,7 +192,37 @@ internal class PhoneFileExecutionLease(
         if (childLeases.isNotEmpty()) {
             return childLeases.all { it.isStillValid() }
         }
-        val activeHandle = handle ?: return true
+        val activeHandle = handle
+        val boundStore = revocationStore
+        val boundSubject = subject ?: activeHandle?.subject
+        if (activeHandle == null) {
+            if (requiresPermittingGrant && boundStore != null && boundSubject != null) {
+                return filesGrantStateAllowsScope(
+                    store = boundStore,
+                    subject = boundSubject,
+                    roots = effectiveRoots(),
+                    operation = operation,
+                    taskId = taskId,
+                    sessionId = sessionId,
+                    nowWallMs = nowWallMs(),
+                    hasAllFilesOsPermission = allFilesOsPermissionGranted(),
+                )
+            }
+            return true
+        }
+        val grantId = activeHandle.grantId
+        if (grantId != null && boundStore != null && boundSubject != null) {
+            val boundGrant = boundStore.grantById(boundSubject, grantId)
+            if (requiresPermittingGrant && boundGrant == null) {
+                return false
+            }
+            if ((requiresPermittingGrant || activeHandle.consumedBySelf.get()) &&
+                boundGrant?.dataScope?.fileAccessTier == FileAccessTier.ALL_FILES &&
+                !allFilesOsPermissionGranted()
+            ) {
+                return false
+            }
+        }
         val coord = coordinator ?: return !activeHandle.isCancelled
         return coord.isHandleValid(activeHandle, nowWallMs())
     }
@@ -245,11 +280,12 @@ private fun selfGrantCoversScope(
     grant: MobileCapabilityGrant,
     roots: Set<String>,
     operation: MobileOperationType?,
+    hasAllFilesOsPermission: Boolean = false,
 ): Boolean {
     if (operation != null && operation !in grant.effectiveSupportedOperations()) return false
     return when (grant.dataScope.fileAccessTier) {
         FileAccessTier.DENIED -> false
-        FileAccessTier.ALL_FILES -> true
+        FileAccessTier.ALL_FILES -> hasAllFilesOsPermission
         FileAccessTier.SPECIFIC_FOLDERS ->
             roots.isNotEmpty() &&
                 roots.all { root -> root.trim().let { it.isNotEmpty() && it in grant.dataScope.fileRoots } }
@@ -264,6 +300,7 @@ internal fun filesGrantStateAllowsScope(
     taskId: String?,
     sessionId: String?,
     nowWallMs: Long,
+    hasAllFilesOsPermission: Boolean = false,
 ): Boolean {
     if (store.isRetired(subject)) return false
     val activeFiles =
@@ -288,7 +325,8 @@ internal fun filesGrantStateAllowsScope(
         }
     if (permitting.isEmpty()) return false
     if (roots.isEmpty()) {
-        return permitting.any { grant -> grant.dataScope.fileAccessTier == FileAccessTier.ALL_FILES }
+        return hasAllFilesOsPermission &&
+            permitting.any { grant -> grant.dataScope.fileAccessTier == FileAccessTier.ALL_FILES }
     }
     return roots.all { requestedRoot ->
         val trimmed = requestedRoot.trim()
@@ -296,7 +334,7 @@ internal fun filesGrantStateAllowsScope(
             permitting.any { grant ->
                 when (grant.dataScope.fileAccessTier) {
                     FileAccessTier.DENIED -> false
-                    FileAccessTier.ALL_FILES -> true
+                    FileAccessTier.ALL_FILES -> hasAllFilesOsPermission
                     FileAccessTier.SPECIFIC_FOLDERS -> trimmed in grant.dataScope.fileRoots
                 }
             }
@@ -371,6 +409,7 @@ internal fun evaluatePhoneFileAccess(
             inForeground = policyContext.inForeground(),
             screenUnlocked = policyContext.screenUnlocked(),
             osPermissionGranted = !operation.isMutating || access.tool == "terminal" || folderEditable,
+            allFilesOsPermissionGranted = policyContext.allFilesOsPermissionGranted(),
         )
     val scopeSummary = "${access.tool} · ${access.detail.ifBlank { folderRoot }}"
     return when (val decision = policyContext.policyEngine.evaluate(request)) {
@@ -457,6 +496,7 @@ internal fun evaluatePhoneFileSave(
             inForeground = policyContext.inForeground(),
             screenUnlocked = policyContext.screenUnlocked(),
             osPermissionGranted = folderEditable,
+            allFilesOsPermissionGranted = policyContext.allFilesOsPermissionGranted(),
         )
     val scopeSummary = "保存 ${write.path} (${write.contents.size} B)"
     return when (val decision = policyContext.policyEngine.evaluate(request)) {
@@ -819,6 +859,9 @@ internal object PhonePermissions {
     private var policyProvider: ((PhoneFolder) -> PhoneFilePolicyContext?)? = null
 
     @Volatile
+    private var activePolicyRecheck: ((MobileGrantSubject?) -> Unit)? = null
+
+    @Volatile
     var promptTimeoutMillis: Long = DEFAULT_PHONE_PROMPT_TIMEOUT_MILLIS
 
     @Volatile
@@ -826,6 +869,11 @@ internal object PhonePermissions {
 
     fun bindPolicyProvider(provider: ((PhoneFolder) -> PhoneFilePolicyContext?)?) {
         policyProvider = provider
+    }
+
+    /** Re-evaluates active prompts and leases (e.g. on ON_RESUME after returning from Android Settings). */
+    fun recheckFilesPolicy(changed: MobileGrantSubject? = null) {
+        activePolicyRecheck?.invoke(changed)
     }
 
     /**
@@ -843,6 +891,7 @@ internal object PhonePermissions {
         nowWallMs: () -> Long = System::currentTimeMillis,
         onCancelActive: ((String) -> Unit)? = null,
         allowPersistentPrompt: (PhoneFolder) -> Boolean = { true },
+        allFilesOsPermissionGranted: () -> Boolean = { false },
     ): AutoCloseable {
         val engine = MobileGrantPolicyEngine(store, coordinator)
         val provider: (PhoneFolder) -> PhoneFilePolicyContext? = { folder ->
@@ -859,10 +908,22 @@ internal object PhonePermissions {
                     onCancelActive = onCancelActive,
                     store = store,
                     allowPersistentPrompt = allowPersistentPrompt(folder),
+                    allFilesOsPermissionGranted = allFilesOsPermissionGranted,
                 )
             }
         }
         policyProvider = provider
+        val recheck: (MobileGrantSubject?) -> Unit = { changed ->
+            revokeInvalidFilesState(
+                store = store,
+                changed = changed,
+                subjectForFolder = subjectForFolder,
+                nowWallMs = nowWallMs,
+                onCancelActive = onCancelActive,
+                clearFallbackSessionAllowances = false,
+            )
+        }
+        activePolicyRecheck = recheck
         val listener =
             store.addListener { changed ->
                 revokeInvalidFilesState(
@@ -877,6 +938,9 @@ internal object PhonePermissions {
         return AutoCloseable {
             if (closed.compareAndSet(false, true)) {
                 listener.close()
+                if (activePolicyRecheck === recheck) {
+                    activePolicyRecheck = null
+                }
                 if (policyProvider === provider) {
                     policyProvider = null
                 }
@@ -911,6 +975,7 @@ internal object PhonePermissions {
                     taskId = choice.taskId,
                     sessionId = choice.sessionId,
                     nowWallMs = nowWall,
+                    hasAllFilesOsPermission = choice.allFilesOsPermissionGranted(),
                 )
             ) {
                 return true
@@ -945,7 +1010,12 @@ internal object PhonePermissions {
             if (selfGrant.isRevoked || selfGrant.duration == MobileGrantDuration.DENY || selfGrant.isExpired(nowWall)) {
                 return true
             }
-            return !selfGrantCoversScope(selfGrant, roots, lease.operation)
+            return !selfGrantCoversScope(
+                selfGrant,
+                roots,
+                lease.operation,
+                hasAllFilesOsPermission = lease.allFilesOsPermissionGranted(),
+            )
         }
         if ((lease.requiresPermittingGrant || requirePermittingGrant) &&
             !filesGrantStateAllowsScope(
@@ -956,6 +1026,7 @@ internal object PhonePermissions {
                 taskId = lease.taskId ?: activeHandle?.taskId,
                 sessionId = lease.sessionId ?: activeHandle?.originalRequest?.sessionId,
                 nowWallMs = nowWall,
+                hasAllFilesOsPermission = lease.allFilesOsPermissionGranted(),
             )
         ) {
             return true
@@ -970,12 +1041,15 @@ internal object PhonePermissions {
         nowWallMs: () -> Long,
         onCancelActive: ((String) -> Unit)? = null,
         requirePermittingGrant: Boolean = false,
+        clearFallbackSessionAllowances: Boolean = true,
     ) {
-        if (changed == null) {
-            fallbackSessionAllowances.clear()
-        } else {
-            val ownerProfilePrefix = "${changed.accountIdentity}\u0000${changed.botProfile}\u0000"
-            fallbackSessionAllowances.keys.removeIf { it.startsWith(ownerProfilePrefix) }
+        if (clearFallbackSessionAllowances) {
+            if (changed == null) {
+                fallbackSessionAllowances.clear()
+            } else {
+                val ownerProfilePrefix = "${changed.accountIdentity}\u0000${changed.botProfile}\u0000"
+                fallbackSessionAllowances.keys.removeIf { it.startsWith(ownerProfilePrefix) }
+            }
         }
         val nowWall = nowWallMs()
         val choicesToDismiss =
@@ -1024,6 +1098,7 @@ internal object PhonePermissions {
         val capturedFilesCapGen: Long? = null,
         val store: MobileGrantStore? = null,
         val nowWallMs: () -> Long = System::currentTimeMillis,
+        val allFilesOsPermissionGranted: () -> Boolean = { false },
     ) {
         val answerBy: Long =
             run {
@@ -1262,6 +1337,8 @@ internal object PhonePermissions {
                 sessionId = effectiveSessionId,
                 onCancelActive = policyContext.onCancelActive,
                 requiresPermittingGrant = persistedGrant != null,
+                allFilesOsPermissionGranted = policyContext.allFilesOsPermissionGranted,
+                revocationStore = policyContext.store,
             )
         activeLeases[requestId] = lease
         return lease
@@ -1327,6 +1404,8 @@ internal object PhonePermissions {
                             sessionId = effectiveSessionId,
                             onCancelActive = policyContext.onCancelActive,
                             requiresPermittingGrant = true,
+                            allFilesOsPermissionGranted = policyContext.allFilesOsPermissionGranted,
+                            revocationStore = policyContext.store,
                         )
                     activeLeases[requestId] = lease
                     return lease
@@ -1374,6 +1453,8 @@ internal object PhonePermissions {
                                 sessionId = effectiveSessionId,
                                 onCancelActive = policyContext.onCancelActive,
                                 requiresPermittingGrant = false,
+                                allFilesOsPermissionGranted = policyContext.allFilesOsPermissionGranted,
+                                revocationStore = policyContext.store,
                             )
                         activeLeases[requestId] = lease
                         return lease
@@ -1440,6 +1521,7 @@ internal object PhonePermissions {
                             taskId = promptInfo?.request?.taskId,
                             sessionId = effectiveSessionId,
                             nowWallMs = accessNowWall,
+                            hasAllFilesOsPermission = policyContext.allFilesOsPermissionGranted(),
                         ),
                 capturedSubjectGen =
                     if (accessStore != null && accessSubject != null) accessStore.subjectGenerationFor(accessSubject) else null,
@@ -1451,6 +1533,7 @@ internal object PhonePermissions {
                     },
                 store = accessStore,
                 nowWallMs = policyContext?.nowWallMs ?: System::currentTimeMillis,
+                allFilesOsPermissionGranted = policyContext?.allFilesOsPermissionGranted ?: { false },
             )
         val promptHandle =
             if (policyContext != null && promptInfo != null) {
@@ -1557,6 +1640,8 @@ internal object PhonePermissions {
                             sessionId = effectiveSessionId,
                             onCancelActive = policyContext.onCancelActive,
                             requiresPermittingGrant = true,
+                            allFilesOsPermissionGranted = policyContext.allFilesOsPermissionGranted,
+                            revocationStore = policyContext.store,
                         )
                     activeLeases[requestId] = lease
                     return lease
@@ -1604,6 +1689,8 @@ internal object PhonePermissions {
                                 sessionId = effectiveSessionId,
                                 onCancelActive = policyContext.onCancelActive,
                                 requiresPermittingGrant = false,
+                                allFilesOsPermissionGranted = policyContext.allFilesOsPermissionGranted,
+                                revocationStore = policyContext.store,
                             )
                         activeLeases[requestId] = lease
                         return lease
@@ -1667,6 +1754,7 @@ internal object PhonePermissions {
                             taskId = promptInfo?.request?.taskId,
                             sessionId = effectiveSessionId,
                             nowWallMs = saveNowWall,
+                            hasAllFilesOsPermission = policyContext.allFilesOsPermissionGranted(),
                         ),
                 capturedSubjectGen = if (saveStore != null && saveSubject != null) saveStore.subjectGenerationFor(saveSubject) else null,
                 capturedFilesCapGen =
@@ -1677,6 +1765,7 @@ internal object PhonePermissions {
                     },
                 store = saveStore,
                 nowWallMs = policyContext?.nowWallMs ?: System::currentTimeMillis,
+                allFilesOsPermissionGranted = policyContext?.allFilesOsPermissionGranted ?: { false },
             )
         val promptHandle =
             if (policyContext != null && promptInfo != null) {
@@ -1778,6 +1867,7 @@ internal object PhonePermissions {
                     inForeground = policyContext.inForeground(),
                     screenUnlocked = policyContext.screenUnlocked(),
                     osPermissionGranted = !operation.isMutating || mountAccess.tool == "terminal" || mount.folder.edit,
+                    allFilesOsPermissionGranted = policyContext.allFilesOsPermissionGranted(),
                 )
             when (val preDecision = policyContext.policyEngine.evaluate(preflightReq)) {
                 is MobileGrantDecision.Deny -> return deniedLease(requestId, null, policyContext)
@@ -1859,6 +1949,7 @@ internal object PhonePermissions {
                                             taskId = firstPromptRequest?.taskId,
                                             sessionId = resolvedSession,
                                             nowWallMs = multiNowWall,
+                                            hasAllFilesOsPermission = firstPromptCtx.allFilesOsPermissionGranted(),
                                         )
                                     }
                             ),
@@ -1872,6 +1963,7 @@ internal object PhonePermissions {
                         },
                     store = multiStore,
                     nowWallMs = firstPromptCtx?.nowWallMs ?: System::currentTimeMillis,
+                    allFilesOsPermissionGranted = firstPromptCtx?.allFilesOsPermissionGranted ?: { false },
                 )
             val promptHandle =
                 if (firstPromptCtx != null && firstPromptInfo != null && firstPromptRequest != null) {
@@ -2105,6 +2197,7 @@ internal object PhonePermissions {
                                 inForeground = ctx.inForeground(),
                                 screenUnlocked = ctx.screenUnlocked(),
                                 osPermissionGranted = !op.isMutating || mountAccess.tool == "terminal" || mount.folder.edit,
+                                allFilesOsPermissionGranted = ctx.allFilesOsPermissionGranted(),
                             )
                         val decision = ctx.policyEngine.evaluate(req)
                         if (decision is MobileGrantDecision.Deny) {
@@ -2161,6 +2254,8 @@ internal object PhonePermissions {
                                     sessionId = effectiveSessionId,
                                     onCancelActive = ctx.onCancelActive,
                                     requiresPermittingGrant = decision is MobileGrantDecision.AllowAutonomous,
+                                    allFilesOsPermissionGranted = ctx.allFilesOsPermissionGranted,
+                                    revocationStore = ctx.store,
                                 ).also { activeLeases[childId] = it }
                             }
                         }
