@@ -121,7 +121,12 @@ internal class PhoneFileExecutionLease(
 
     internal fun effectiveRoots(): Set<String> {
         if (requestedRoots.isNotEmpty()) return requestedRoots
-        val handleRoot = handle?.originalRequest?.requestedFileRoot?.trim()?.takeIf(String::isNotEmpty)
+        val handleRoot =
+            handle
+                ?.originalRequest
+                ?.requestedFileRoot
+                ?.trim()
+                ?.takeIf(String::isNotEmpty)
         if (handleRoot != null) return setOf(handleRoot)
         return setOfNotNull(folder?.let(::safeFolderRootUri))
     }
@@ -2226,7 +2231,8 @@ internal object PhonePermissions {
             try {
                 val activeStore = choice.store
                 val activeSubject = choice.policySubject
-                if (activeStore != null && activeSubject != null &&
+                if (activeStore != null &&
+                    activeSubject != null &&
                     isChoiceRevoked(choice, activeStore, activeSubject, choice.nowWallMs())
                 ) {
                     choice.decision.complete(PhonePromptResult.Unavailable)

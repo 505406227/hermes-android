@@ -624,8 +624,7 @@ private val htmlPathSchemePrefix = Regex("^[a-zA-Z][a-zA-Z0-9+.-]+:")
 private val doubleEncodedTraversal = Regex("(?i)%25(?:2e|2f|5c)")
 private val literalEncodedTraversal = Regex("(?i)(?:%2e){2}|%2f|%5c")
 
-internal fun shouldUsePrivateMode(target: WebPreviewTarget): Boolean =
-    target is WebPreviewTarget.InlineDocument && !target.scripts
+internal fun shouldUsePrivateMode(target: WebPreviewTarget): Boolean = target is WebPreviewTarget.InlineDocument && !target.scripts
 
 /**
  * Pure security and resource-boundary resolver for local multi-file HTML projects.

@@ -178,7 +178,11 @@ internal fun resolveSshTunnelSwitchNotice(
     label: String,
     tunnel: GatewaySshTunnelStatus,
 ): String {
-    val hostNote = tunnel.host?.takeIf { it.isNotBlank() }?.let { " → $it" }.orEmpty()
+    val hostNote =
+        tunnel.host
+            ?.takeIf { it.isNotBlank() }
+            ?.let { " → $it" }
+            .orEmpty()
     val portNote = tunnel.localPort?.let { "（宿主机本地端口 $it）" }.orEmpty()
     return "SSH 隧道「$label」$hostNote 已在当前 Gateway 主机上就绪$portNote。" +
         "由于后端未向本应用提供可直接切换的远端地址，当前对话仍连接原服务器。"

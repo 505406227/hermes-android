@@ -299,11 +299,17 @@ class PhoneFolderTest {
                 assertEquals(listOf("ph09-rev-lease"), cancelledIds)
                 assertEquals(
                     MobileExecutionStatus.CANCELLED_BY_REVOCATION,
-                    coordinator.ledgerFlow.value.single { it.requestId == "ph09-rev-lease" }.status,
+                    coordinator.ledgerFlow
+                        .value
+                        .single { it.requestId == "ph09-rev-lease" }
+                        .status,
                 )
                 assertEquals(
                     MobileExecutionStatus.CANCELLED_BY_REVOCATION,
-                    coordinator.ledgerFlow.value.single { it.requestId == "ph09-rev-prompt" }.status,
+                    coordinator.ledgerFlow
+                        .value
+                        .single { it.requestId == "ph09-rev-prompt" }
+                        .status,
                 )
             } finally {
                 binding.close()
@@ -376,11 +382,17 @@ class PhoneFolderTest {
                 assertEquals(listOf("ph09-deny-lease"), cancelledIds)
                 assertEquals(
                     MobileExecutionStatus.CANCELLED_BY_REVOCATION,
-                    coordinator.ledgerFlow.value.single { it.requestId == "ph09-deny-lease" }.status,
+                    coordinator.ledgerFlow
+                        .value
+                        .single { it.requestId == "ph09-deny-lease" }
+                        .status,
                 )
                 assertEquals(
                     MobileExecutionStatus.CANCELLED_BY_REVOCATION,
-                    coordinator.ledgerFlow.value.single { it.requestId == "ph09-deny-prompt" }.status,
+                    coordinator.ledgerFlow
+                        .value
+                        .single { it.requestId == "ph09-deny-prompt" }
+                        .status,
                 )
             } finally {
                 binding.close()
@@ -463,11 +475,17 @@ class PhoneFolderTest {
                 assertEquals(listOf("ph09-exp-lease"), cancelledIds)
                 assertEquals(
                     MobileExecutionStatus.CANCELLED_BY_REVOCATION,
-                    coordinator.ledgerFlow.value.single { it.requestId == "ph09-exp-lease" }.status,
+                    coordinator.ledgerFlow
+                        .value
+                        .single { it.requestId == "ph09-exp-lease" }
+                        .status,
                 )
                 assertEquals(
                     MobileExecutionStatus.CANCELLED_BY_REVOCATION,
-                    coordinator.ledgerFlow.value.single { it.requestId == "ph09-exp-prompt" }.status,
+                    coordinator.ledgerFlow
+                        .value
+                        .single { it.requestId == "ph09-exp-prompt" }
+                        .status,
                 )
             } finally {
                 binding.close()
@@ -589,11 +607,17 @@ class PhoneFolderTest {
                 assertEquals(listOf("ph09-narrow-lease"), cancelledIds)
                 assertEquals(
                     MobileExecutionStatus.CANCELLED_BY_REVOCATION,
-                    coordinator.ledgerFlow.value.single { it.requestId == "ph09-narrow-lease" }.status,
+                    coordinator.ledgerFlow
+                        .value
+                        .single { it.requestId == "ph09-narrow-lease" }
+                        .status,
                 )
                 assertEquals(
                     MobileExecutionStatus.CANCELLED_BY_REVOCATION,
-                    coordinator.ledgerFlow.value.single { it.requestId == "ph09-narrow-prompt" }.status,
+                    coordinator.ledgerFlow
+                        .value
+                        .single { it.requestId == "ph09-narrow-prompt" }
+                        .status,
                 )
 
                 // Verify attachRevocationObserver cancels a handle-less lease strictly via narrowed scope.
@@ -774,7 +798,10 @@ class PhoneFolderTest {
                 assertEquals(listOf("ph09-coord-count-lease"), cancelledIds)
                 assertEquals(
                     MobileExecutionStatus.CANCELLED_BY_REVOCATION,
-                    coordinator.ledgerFlow.value.single { it.requestId == "ph09-coord-count-lease" }.status,
+                    coordinator.ledgerFlow
+                        .value
+                        .single { it.requestId == "ph09-coord-count-lease" }
+                        .status,
                 )
             } finally {
                 binding.close()
@@ -855,7 +882,10 @@ class PhoneFolderTest {
                     assertEquals(
                         invalidation,
                         MobileExecutionStatus.CANCELLED_BY_REVOCATION,
-                        coordinator.ledgerFlow.value.single { it.requestId == requestId }.status,
+                        coordinator.ledgerFlow
+                            .value
+                            .single { it.requestId == requestId }
+                            .status,
                     )
                 } finally {
                     binding.close()
@@ -983,11 +1013,17 @@ class PhoneFolderTest {
             assertEquals(listOf("comp-child-a", "comp-child-b"), cancelledCallbacks)
             assertEquals(
                 MobileExecutionStatus.CANCELLED_BY_REVOCATION,
-                coordinator.ledgerFlow.value.single { it.requestId == "comp-child-a" }.status,
+                coordinator.ledgerFlow
+                    .value
+                    .single { it.requestId == "comp-child-a" }
+                    .status,
             )
             assertEquals(
                 MobileExecutionStatus.CANCELLED_BY_REVOCATION,
-                coordinator.ledgerFlow.value.single { it.requestId == "comp-child-b" }.status,
+                coordinator.ledgerFlow
+                    .value
+                    .single { it.requestId == "comp-child-b" }
+                    .status,
             )
         }
 
@@ -1129,11 +1165,17 @@ class PhoneFolderTest {
                 assertEquals(listOf("twopass-child-a", "twopass-child-b"), cancelledCallbacks.sorted())
                 assertEquals(
                     MobileExecutionStatus.CANCELLED_BY_REVOCATION,
-                    coordinator.ledgerFlow.value.single { it.requestId == "twopass-child-a" }.status,
+                    coordinator.ledgerFlow
+                        .value
+                        .single { it.requestId == "twopass-child-a" }
+                        .status,
                 )
                 assertEquals(
                     MobileExecutionStatus.CANCELLED_BY_REVOCATION,
-                    coordinator.ledgerFlow.value.single { it.requestId == "twopass-child-b" }.status,
+                    coordinator.ledgerFlow
+                        .value
+                        .single { it.requestId == "twopass-child-b" }
+                        .status,
                 )
             } finally {
                 binding.close()
