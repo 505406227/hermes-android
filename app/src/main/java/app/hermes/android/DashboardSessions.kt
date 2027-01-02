@@ -1424,7 +1424,13 @@ internal class DashboardSessions(
                     }.getOrNull()
                 }
                 ?: TERMUX_LOCAL_SETUP_USER
-        val botScope = activeAccount?.api?.nativeGateway?.currentProfile?.takeIf(String::isNotBlank) ?: "default"
+        val botScope =
+            activeAccount
+                ?.api
+                ?.nativeGateway
+                ?.currentProfile
+                ?.takeIf(String::isNotBlank)
+                ?: "default"
         return TermuxRunCommandScope(
             userId = userId,
             botScope = botScope,

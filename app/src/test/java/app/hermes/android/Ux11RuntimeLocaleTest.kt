@@ -199,12 +199,24 @@ class Ux11RuntimeLocaleTest {
 
                 // Explicit caller-supplied header (canonical and lowercase) must win over active locale.
                 manager.selectLocale(HermesLocale.AR)
+                val explicitFr =
+                    Request
+                        .Builder()
+                        .url(target)
+                        .header("Accept-Language", "fr-FR")
+                        .build()
                 api.authenticatedHttpClient
-                    .newCall(Request.Builder().url(target).header("Accept-Language", "fr-FR").build())
+                    .newCall(explicitFr)
                     .execute()
                     .use { assertEquals(200, it.code) }
+                val explicitDe =
+                    Request
+                        .Builder()
+                        .url(target)
+                        .header("accept-language", "de")
+                        .build()
                 api.authenticatedHttpClient
-                    .newCall(Request.Builder().url(target).header("accept-language", "de").build())
+                    .newCall(explicitDe)
                     .execute()
                     .use { assertEquals(200, it.code) }
 

@@ -260,8 +260,18 @@ class NativeTurnStreamDirectTest {
                 ),
             ),
         )
-        assertNotNull(turn.parts.filterIsInstance<Part.Approval>().single { it.requestId == "ap-fresh" }.resolved)
-        assertNotNull(turn.parts.filterIsInstance<Part.Clarify>().single { it.requestId == "cl-fresh" }.resolved)
+        assertNotNull(
+            turn.parts
+                .filterIsInstance<Part.Approval>()
+                .single { it.requestId == "ap-fresh" }
+                .resolved,
+        )
+        assertNotNull(
+            turn.parts
+                .filterIsInstance<Part.Clarify>()
+                .single { it.requestId == "cl-fresh" }
+                .resolved,
+        )
 
         // Blank and malformed events are safely ignored.
         assertNull(stream.apply(turn, "session-1", NativeEvent.read(JSONObject())))

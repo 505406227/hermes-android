@@ -85,9 +85,7 @@ internal sealed interface RevocationCommitResult {
 /** A failed commit may already have altered the in-memory map. Retry the original edit once
  * with a fresh revision so even a same-value retry cannot be treated as an empty transaction.
  * Exceptions thrown while building the edit ([update]) are not retried as disk-write failures. */
-internal fun SharedPreferences.commitRevocationDetailed(
-    update: SharedPreferences.Editor.() -> Unit,
-): RevocationCommitResult {
+internal fun SharedPreferences.commitRevocationDetailed(update: SharedPreferences.Editor.() -> Unit): RevocationCommitResult {
     var lastResult = RevocationCommitResult.Failed(RevocationCommitFailure.WriteRejected)
     repeat(2) { attempt ->
         val edit =

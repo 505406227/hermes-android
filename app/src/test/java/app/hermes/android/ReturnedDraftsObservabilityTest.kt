@@ -75,13 +75,13 @@ class ReturnedDraftsObservabilityTest {
             }
         }
 
-        override fun registerOnSharedPreferenceChangeListener(
-            listener: SharedPreferences.OnSharedPreferenceChangeListener?,
-        ) = delegate.registerOnSharedPreferenceChangeListener(listener)
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {
+            delegate.registerOnSharedPreferenceChangeListener(listener)
+        }
 
-        override fun unregisterOnSharedPreferenceChangeListener(
-            listener: SharedPreferences.OnSharedPreferenceChangeListener?,
-        ) = delegate.unregisterOnSharedPreferenceChangeListener(listener)
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {
+            delegate.unregisterOnSharedPreferenceChangeListener(listener)
+        }
     }
 
     private fun stageDraft(
