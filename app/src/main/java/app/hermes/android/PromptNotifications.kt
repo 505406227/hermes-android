@@ -196,20 +196,20 @@ internal class PromptNotifications(
     }
 }
 
-internal fun parseDismissedPromptToken(intent: Intent): String? {
-    if (intent.action != PROMPT_NOTICE_DISMISSED_ACTION) return null
-    val data = intent.data ?: return null
-    val token = data.pathSegments?.singleOrNull() ?: return null
-    if (runCatching { UUID.fromString(token).toString() }.getOrNull() != token) return null
-    val expected =
-        Uri
-            .Builder()
-            .scheme("hermes-prompt")
-            .authority("open")
-            .appendPath(token)
-            .build()
-    return token.takeIf { data == expected }
+internal fun parseDismissedPromptToken(
+    action: String?,
+    dataString: String?,
+): String? {
+    if (action != PROMPT_NOTICE_DISMISSED_ACTION || dataString == null) return null
+    val prefix = "hermes-prompt://open/"
+    if (!dataString.startsWith(prefix)) return null
+    val token = dataString.removePrefix(prefix)
+    if (token.isEmpty() || token.any { it == '/' || it == '?' || it == '#' }) return null
+    return token.takeIf { runCatching { UUID.fromString(it).toString() }.getOrNull() == it }
 }
+
+internal fun parseDismissedPromptToken(intent: Intent): String? =
+    parseDismissedPromptToken(intent.action, intent.data?.toString())
 
 internal data class PromptNoticeSessionScope(
     val storageKey: String,
@@ -411,7 +411,7 @@ internal fun BindPromptNotifications(
     denied: (String?, String?) -> Boolean,
     snapshot: (SessionState) -> UnreadSnapshot,
     snapshotReady: () -> Boolean = { true },
-    reattachingSessionKeys: () -> Set<String> = { emptySet() },
+    reattachingSessionRevisions: () -> Map<String, Long> = { emptyMap() },
     onOpen: (InboxTarget.Prompt, ConversationReads.Entry) -> Unit,
 ) {
     if (account == null) {
@@ -427,7 +427,7 @@ internal fun BindPromptNotifications(
     val currentAllowed by rememberUpdatedState(allowed)
     val currentDenied by rememberUpdatedState(denied)
     val currentSnapshotReady by rememberUpdatedState(snapshotReady)
-    val currentReattaching by rememberUpdatedState(reattachingSessionKeys)
+    val currentReattaching by rememberUpdatedState(reattachingSessionRevisions)
     val capture by rememberUpdatedState(snapshot)
     val open by rememberUpdatedState(onOpen)
     val generation = state.authGeneration
@@ -510,68 +510,89 @@ internal fun BindPromptNotifications(
                     snapshotFlow { currentReattaching() }.distinctUntilChanged(),
                 ) { active, background, visibleSessions, ready, reattaching ->
                     PromptObserveFrame(active, background, visibleSessions, ready, reattaching)
-                }.collect { (active, background, visibleSessions, ready, reattaching) ->
+                }.collect { (active, background, _, ready, reattaching) ->
                     val isValid = valid()
                     val canNotify = isValid && notificationAvailable(activity, PROMPT_NOTICE_CHANNEL)
                     val itemBg = background && isValid
+                    val liveVisibleSessions =
+                        SessionBubbleHost.visibleSessionKey
+                            ?.takeIf { SessionBubbleHost.current?.isAvailable() == true }
+                            ?.let(::setOf)
+                            ?: emptySet()
+                    val activeReattaching = if (needsRestore) reattaching else emptyMap()
                     if (needsRestore) {
-                        queue.restoreMissingVisible(
-                            now = active,
-                            background = itemBg,
-                            visibleSessionKeys = visibleSessions,
-                            canNotify = canNotify,
-                            snapshotReady = ready,
-                            reattachingSessionKeys = reattaching,
-                            isStillPosted = system::isPosted,
-                            republishSilent = { token, request ->
-                                if (!canNotify || !account.permitsNotice(activity, request.profile)) {
-                                    false
-                                } else if (PushRelayStore(activity).enabled(account, request.profile) != null) {
-                                    false
-                                } else {
-                                    system.publish(token, silent = true)
-                                }
-                            },
-                        )
-                        if (ready && !queue.hasPostedForAny(reattaching)) needsRestore = false
+                        val hasUnchecked =
+                            queue.restoreMissingVisible(
+                                now = active,
+                                background = itemBg,
+                                visibleSessionKeys = liveVisibleSessions,
+                                canNotify = canNotify,
+                                snapshotReady = ready,
+                                reattachingSessionRevisions = activeReattaching,
+                                isStillPosted = system::isPosted,
+                                republishSilent = { token, request ->
+                                    if (!canNotify || !account.permitsNotice(activity, request.profile)) {
+                                        false
+                                    } else if (PushRelayStore(activity).enabled(account, request.profile) != null) {
+                                        false
+                                    } else {
+                                        system.publish(token, silent = true)
+                                    }
+                                },
+                            )
+                        if (ready && !hasUnchecked && !queue.hasPostedMatchingReattach(activeReattaching)) {
+                            needsRestore = false
+                        }
                     }
                     queue.refresh(
                         now = active,
                         background = itemBg,
-                        visibleSessionKeys = visibleSessions,
+                        visibleSessionKeys = liveVisibleSessions,
                         canNotify = canNotify,
                         snapshotReady = ready,
-                        reattachingSessionKeys = reattaching,
+                        reattachingSessionRevisions = if (needsRestore) activeReattaching else emptyMap(),
                     )
                 }
             }
         val listener =
             Consumer<Intent> { intent ->
                 val token = system.consume(intent) ?: return@Consumer
-                if (!queue.hasPosted(token)) {
+                val expectedNotice = queue.snapshotNotice(token)
+                val expectedClearGen = queue.currentClearGeneration()
+                if (expectedNotice == null) {
                     if (valid()) state.hint = "这项请求已处理或提醒已失效"
                     return@Consumer
                 }
-                val targetKey = queue.targetSessionKey(token)
+                val targetKey = expectedNotice.target.sessionKey
+                val targetRev = expectedNotice.accessRevision
                 val selected = openings.begin()
                 opening?.cancel()
                 opening =
                     scope.launch {
                         val readyNow =
-                            currentSnapshotReady() && (targetKey == null || targetKey !in currentReattaching())
-                        if (!readyNow) {
-                            withTimeoutOrNull(5_000L) {
-                                snapshotFlow {
-                                    !valid() ||
-                                        (
-                                            currentSnapshotReady() &&
-                                                (targetKey == null || targetKey !in currentReattaching())
-                                        )
-                                }.first { it }
+                            currentSnapshotReady() && currentReattaching()[targetKey] != targetRev
+                        val waitResult =
+                            if (!readyNow) {
+                                withTimeoutOrNull(5_000L) {
+                                    snapshotFlow {
+                                        !valid() ||
+                                            (
+                                                currentSnapshotReady() &&
+                                                    currentReattaching()[targetKey] != targetRev
+                                            )
+                                    }.first { it }
+                                }
+                            } else {
+                                true
                             }
-                        }
                         if (!selected() || !valid()) return@launch
-                        val notice = queue.take(token, pending())
+                        if (waitResult == null &&
+                            (!currentSnapshotReady() || currentReattaching()[targetKey] == targetRev)
+                        ) {
+                            state.hint = "会话仍在恢复，请稍后在动态查看"
+                            return@launch
+                        }
+                        val notice = queue.takeMatching(token, expectedNotice, expectedClearGen, pending())
                         if (notice == null ||
                             !valid() ||
                             !account.permitsNotice(activity, notice.profile) ||
@@ -646,5 +667,5 @@ private data class PromptObserveFrame(
     val background: Boolean,
     val visibleSessions: Set<String>,
     val ready: Boolean,
-    val reattaching: Set<String>,
+    val reattaching: Map<String, Long>,
 )

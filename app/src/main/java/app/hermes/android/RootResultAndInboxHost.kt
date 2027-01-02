@@ -1235,10 +1235,21 @@ internal fun rememberRootResultAndInboxHost(
             (profiles.directoryVerified && state.restored && state.queueRestoreReady) ||
                 profiles.directoryDenied
         },
-        reattachingSessionKeys = {
+        reattachingSessionRevisions = {
             (state.sessions.values + state.composer)
-                .filter { it.live == null && (it.nativePending != null || it.observedNative != null) }
-                .mapTo(mutableSetOf()) { it.key }
+                .filter { session ->
+                    val profile = session.botProfile
+                    session.live == null &&
+                        (session.nativePending != null || session.observedNative != null) &&
+                        !session.stale &&
+                        !session.previewUnavailable &&
+                        profiles.directoryVerified &&
+                        !profiles.directoryDenied &&
+                        sessionAccess.canListSessions(profile) &&
+                        !taskAccess.sessionHidden(profile, session.sessionId) &&
+                        !taskAccess.sessionHidden(profile, session.storedSessionId) &&
+                        !taskAccess.sessionHidden(profile, session.confirmedRealSid)
+                }.associate { it.key to it.accessRevision }
         },
     ) { target, captured ->
         val thread = taskAccess.session(target.sessionKey)

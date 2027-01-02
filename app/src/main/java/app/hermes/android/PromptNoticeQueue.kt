@@ -14,13 +14,16 @@ internal data class PrivatePromptNotice(
     override fun toString() = "PrivatePromptNotice(redacted)"
 }
 
-private fun PrivatePromptNotice.sameRecreateIdentity(other: PrivatePromptNotice): Boolean =
+internal fun PrivatePromptNotice.sameRecreateIdentity(other: PrivatePromptNotice): Boolean =
     profile == other.profile &&
         sessionId == other.sessionId &&
         target.sessionKey == other.target.sessionKey &&
         target.section == other.target.section &&
         requestKey == other.requestKey &&
         accessRevision == other.accessRevision
+
+private fun PrivatePromptNotice.isReattaching(revisions: Map<String, Long>): Boolean =
+    revisions[target.sessionKey] == accessRevision
 
 internal fun privatePromptNotices(
     sessions: Collection<SessionState>,
@@ -51,6 +54,7 @@ internal class PromptNoticeQueue(
 ) {
     private val lock = Any()
     private var clearGeneration = 0L
+    private var notifyRevokeGeneration = 0L
     private var observed: Set<PrivatePromptNotice>? = null
     private val posted = mutableMapOf<String, PrivatePromptNotice>()
     private val baselineOrHandledKeys = linkedSetOf<String>()
@@ -68,13 +72,15 @@ internal class PromptNoticeQueue(
 
     fun hasPosted(token: String): Boolean = synchronized(lock) { token in posted }
 
-    fun targetSessionKey(token: String): String? = synchronized(lock) { posted[token]?.target?.sessionKey }
+    fun snapshotNotice(token: String): PrivatePromptNotice? = synchronized(lock) { posted[token] }
 
-    fun hasPostedForAny(sessionKeys: Set<String>): Boolean =
-        if (sessionKeys.isEmpty()) {
+    fun currentClearGeneration(): Long = synchronized(lock) { clearGeneration }
+
+    fun hasPostedMatchingReattach(revisions: Map<String, Long>): Boolean =
+        if (revisions.isEmpty()) {
             false
         } else {
-            synchronized(lock) { posted.values.any { it.target.sessionKey in sessionKeys } }
+            synchronized(lock) { posted.values.any { it.isReattaching(revisions) } }
         }
 
     fun markDismissed(token: String) {
@@ -87,17 +93,20 @@ internal class PromptNoticeQueue(
         visibleSessionKeys: Set<String> = emptySet(),
         canNotify: Boolean = true,
         snapshotReady: Boolean = true,
-        reattachingSessionKeys: Set<String> = emptySet(),
+        reattachingSessionRevisions: Map<String, Long> = emptyMap(),
     ) {
         val toCancel = mutableListOf<String>()
         val toPublish = mutableListOf<Pair<String, PrivatePromptNotice>>()
         val publishFn: (String, PrivatePromptNotice) -> Boolean
         val cancelFn: (String) -> Unit
         val gen: Long
+        val revokeGen: Long
         synchronized(lock) {
             publishFn = publish
             cancelFn = cancel
             gen = clearGeneration
+            if (!canNotify) notifyRevokeGeneration++
+            revokeGen = notifyRevokeGeneration
             if (!snapshotReady) {
                 posted.entries.removeAll { (token, target) ->
                     (target.route?.current == false || !canNotify).also { if (it) toCancel.add(token) }
@@ -109,7 +118,7 @@ internal class PromptNoticeQueue(
                     val shouldCancel =
                         target.route?.current == false ||
                             !canNotify ||
-                            (target !in now && target.target.sessionKey !in reattachingSessionKeys)
+                            (target !in now && !target.isReattaching(reattachingSessionRevisions))
                     shouldCancel.also { if (it) toCancel.add(token) }
                 }
                 // Any deferred foreground prompt that was read, resolved, expired, or replaced
@@ -169,11 +178,15 @@ internal class PromptNoticeQueue(
         }
         for (token in toCancel) cancelFn(token)
         for ((token, item) in toPublish) {
-            if (!publishFn(token, item)) continue
+            if (!publishFn(token, item)) {
+                cancelFn(token)
+                continue
+            }
             val keep =
                 synchronized(lock) {
                     val active =
                         clearGeneration == gen &&
+                            notifyRevokeGeneration == revokeGen &&
                             item in (observed ?: emptySet()) &&
                             item.route?.current != false
                     if (active) posted[token] = item
@@ -183,25 +196,29 @@ internal class PromptNoticeQueue(
         }
     }
 
+    /** Returns true when any active notification check returned null (unknown) and should be retried. */
     fun restoreMissingVisible(
         now: Set<PrivatePromptNotice>,
         background: Boolean,
         visibleSessionKeys: Set<String> = emptySet(),
         canNotify: Boolean = true,
         snapshotReady: Boolean = true,
-        reattachingSessionKeys: Set<String> = emptySet(),
+        reattachingSessionRevisions: Map<String, Long> = emptyMap(),
         isStillPosted: (String) -> Boolean?,
         republishSilent: (String, PrivatePromptNotice) -> Boolean,
-    ) {
+    ): Boolean {
         val toCancel = mutableListOf<String>()
         val missingCheck = mutableListOf<Pair<String, PrivatePromptNotice>>()
         val toSilentReplace = mutableListOf<Pair<String, PrivatePromptNotice>>()
         val cancelFn: (String) -> Unit
         val gen: Long
+        val revokeGen: Long
         val prevObserved: Set<PrivatePromptNotice>?
         synchronized(lock) {
             cancelFn = cancel
             gen = clearGeneration
+            if (!canNotify) notifyRevokeGeneration++
+            revokeGen = notifyRevokeGeneration
             prevObserved = observed
             val iterator = posted.entries.iterator()
             while (iterator.hasNext()) {
@@ -217,7 +234,7 @@ internal class PromptNoticeQueue(
                     if (itemBackground) missingCheck.add(token to item)
                     continue
                 }
-                if (item.target.sessionKey in reattachingSessionKeys) continue
+                if (item.isReattaching(reattachingSessionRevisions)) continue
                 val replayed =
                     now.firstOrNull { candidate ->
                         item.sameRecreateIdentity(candidate) && candidate.route?.current != false
@@ -233,16 +250,55 @@ internal class PromptNoticeQueue(
             }
         }
         for (token in toCancel) cancelFn(token)
+        var hasUnchecked = false
         for ((token, item) in missingCheck) {
+            val validBeforeProbe =
+                synchronized(lock) {
+                    clearGeneration == gen &&
+                        notifyRevokeGeneration == revokeGen &&
+                        posted[token] === item &&
+                        item.route?.current != false
+                }
+            if (!validBeforeProbe) continue
             val postedState = isStillPosted(token)
-            if (postedState != false) continue
-            if (republishSilent(token, item)) continue
-            synchronized(lock) {
-                if (clearGeneration == gen && posted[token] === item) posted.remove(token)
+            if (postedState == null) {
+                hasUnchecked = true
+                continue
             }
-            cancelFn(token)
+            if (postedState) continue
+            val validBeforeRepublish =
+                synchronized(lock) {
+                    clearGeneration == gen &&
+                        notifyRevokeGeneration == revokeGen &&
+                        posted[token] === item &&
+                        item.route?.current != false
+                }
+            if (!validBeforeRepublish) continue
+            val republished = republishSilent(token, item)
+            val keepAfter =
+                republished &&
+                    synchronized(lock) {
+                        clearGeneration == gen &&
+                            notifyRevokeGeneration == revokeGen &&
+                            posted[token] === item &&
+                            item.route?.current != false
+                    }
+            if (!keepAfter) {
+                synchronized(lock) {
+                    if (clearGeneration == gen && posted[token] === item) posted.remove(token)
+                }
+                cancelFn(token)
+            }
         }
         for ((newToken, replayed) in toSilentReplace) {
+            val validBefore =
+                synchronized(lock) {
+                    clearGeneration == gen &&
+                        notifyRevokeGeneration == revokeGen &&
+                        replayed.route?.current != false &&
+                        (observed === prevObserved || replayed in (observed ?: emptySet()))
+                }
+            if (!validBefore) continue
             if (!republishSilent(newToken, replayed)) {
                 cancelFn(newToken)
                 continue
@@ -252,6 +308,7 @@ internal class PromptNoticeQueue(
                     val currentObserved = observed
                     val stillValid =
                         clearGeneration == gen &&
+                            notifyRevokeGeneration == revokeGen &&
                             replayed.route?.current != false &&
                             (currentObserved === prevObserved || replayed in (currentObserved ?: emptySet()))
                     if (stillValid) posted[newToken] = replayed
@@ -259,6 +316,7 @@ internal class PromptNoticeQueue(
                 }
             if (!keep) cancelFn(newToken)
         }
+        return hasUnchecked
     }
 
     fun take(
@@ -274,6 +332,47 @@ internal class PromptNoticeQueue(
         if (item == null) return null
         cancelFn(token)
         return item.takeIf { it in now }
+    }
+
+    fun takeMatching(
+        token: String,
+        expected: PrivatePromptNotice?,
+        expectedClearGeneration: Long,
+        now: Set<PrivatePromptNotice>,
+    ): PrivatePromptNotice? {
+        val cancelFn: (String) -> Unit
+        val tokenToCancel: String?
+        val matched: PrivatePromptNotice?
+        synchronized(lock) {
+            if (clearGeneration != expectedClearGeneration) return null
+            cancelFn = cancel
+            val direct = posted.remove(token)
+            if (direct != null) {
+                tokenToCancel = token
+                matched = direct.takeIf { it in now }
+            } else if (expected != null && expected.route?.current != false) {
+                val swapped =
+                    posted.entries.firstOrNull { (_, item) ->
+                        expected.sameRecreateIdentity(item) && item.route?.current != false
+                    }
+                if (swapped != null) {
+                    tokenToCancel = swapped.key
+                    posted.remove(swapped.key)
+                    matched = swapped.value.takeIf { it in now }
+                } else {
+                    tokenToCancel = null
+                    matched =
+                        now.firstOrNull { candidate ->
+                            expected.sameRecreateIdentity(candidate) && candidate.route?.current != false
+                        }
+                }
+            } else {
+                tokenToCancel = null
+                matched = null
+            }
+        }
+        if (tokenToCancel != null) cancelFn(tokenToCancel)
+        return matched
     }
 
     fun clear() {

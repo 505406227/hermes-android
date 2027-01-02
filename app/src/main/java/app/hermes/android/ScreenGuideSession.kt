@@ -2185,10 +2185,12 @@ internal class ScreenGuideSession(
             return GesturePointResolution.Resolved(gesture)
         }
         val pixels = view.pixels ?: return GesturePointResolution.Stale
-        val x = args.nativeInteger("x")?.takeIf { it in 0L until pixels.width.toLong() }?.toInt()
-            ?: return GesturePointResolution.Stale
-        val y = args.nativeInteger("y")?.takeIf { it in 0L until pixels.height.toLong() }?.toInt()
-            ?: return GesturePointResolution.Stale
+        val x =
+            args.nativeInteger("x")?.takeIf { it in 0L until pixels.width.toLong() }?.toInt()
+                ?: return GesturePointResolution.Stale
+        val y =
+            args.nativeInteger("y")?.takeIf { it in 0L until pixels.height.toLong() }?.toInt()
+                ?: return GesturePointResolution.Stale
         val (px, py) = pixels.fromImage(x, y) ?: return GesturePointResolution.Stale
         val resolved = resolvePointInView(view, px, py) ?: return GesturePointResolution.Stale
         val gesture =

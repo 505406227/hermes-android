@@ -519,26 +519,34 @@ class PromptNoticeQueueTest {
             assertTrue(second.queue.hasPosted(originalToken))
 
             // Session still reattaching keeps token alive even after snapshotReady turns true.
-            val reattaching = setOf(approval.target.sessionKey)
-            second.queue.restoreMissingVisible(
-                now = emptySet(),
-                background = true,
-                snapshotReady = true,
-                reattachingSessionKeys = reattaching,
-                isStillPosted = { true },
-                republishSilent = { _, _ -> error("must not republish while reattaching") },
+            val reattaching = mapOf(approval.target.sessionKey to approval.accessRevision)
+            assertFalse(
+                second.queue.restoreMissingVisible(
+                    now = emptySet(),
+                    background = true,
+                    snapshotReady = true,
+                    reattachingSessionRevisions = reattaching,
+                    isStillPosted = { true },
+                    republishSilent = { _, _ -> error("must not republish while reattaching") },
+                ),
             )
             assertTrue(cancelled.isEmpty())
             assertTrue(second.queue.hasPosted(originalToken))
-            assertTrue(second.queue.hasPostedForAny(reattaching))
+            assertTrue(second.queue.hasPostedMatchingReattach(reattaching))
 
-            // isStillPosted returning null skips republish without cancelling or clobbering posted.
-            second.queue.restoreMissingVisible(
-                now = setOf(approval),
-                background = true,
-                snapshotReady = true,
-                isStillPosted = { null },
-                republishSilent = { _, _ -> error("must not republish on unknown notification state") },
+            // Stale accessRevision (e.g., after holdForAccessLoss) does not protect the old token.
+            val staleReattach = mapOf(approval.target.sessionKey to approval.accessRevision + 1L)
+            assertFalse(second.queue.hasPostedMatchingReattach(staleReattach))
+
+            // isStillPosted returning null skips republish and signals hasUnchecked = true.
+            assertTrue(
+                second.queue.restoreMissingVisible(
+                    now = setOf(approval),
+                    background = true,
+                    snapshotReady = true,
+                    isStillPosted = { null },
+                    republishSilent = { _, _ -> error("must not republish on unknown notification state") },
+                ),
             )
             assertTrue(cancelled.isEmpty())
             assertTrue(second.queue.hasPosted(originalToken))
@@ -546,16 +554,18 @@ class PromptNoticeQueueTest {
             // Same-ID replay with refreshed startedAt swaps silently without audible alert.
             val replayed = approval.copy(target = approval.target.copy(startedAt = 999L))
             val silentTokens = mutableListOf<String>()
-            second.queue.restoreMissingVisible(
-                now = setOf(replayed),
-                background = true,
-                snapshotReady = true,
-                isStillPosted = { true },
-                republishSilent = { token, notice ->
-                    assertEquals(replayed, notice)
-                    silentTokens.add(token)
-                    true
-                },
+            assertFalse(
+                second.queue.restoreMissingVisible(
+                    now = setOf(replayed),
+                    background = true,
+                    snapshotReady = true,
+                    isStillPosted = { true },
+                    republishSilent = { token, notice ->
+                        assertEquals(replayed, notice)
+                        silentTokens.add(token)
+                        true
+                    },
+                ),
             )
             assertEquals(listOf(originalToken), cancelled)
             assertEquals(1, silentTokens.size)
@@ -592,5 +602,99 @@ class PromptNoticeQueueTest {
         } finally {
             PromptNoticeSessionRegistry.clear()
         }
+    }
+
+    @Test fun failedPublishCancelsHandleAndRestoreGuardsConcurrentMuteAndDismiss() {
+        val cancelled = mutableListOf<String>()
+        val attempts = mutableListOf<String>()
+        val failQueue =
+            PromptNoticeQueue(
+                publish = { token, _ ->
+                    attempts.add(token)
+                    false
+                },
+                cancel = { cancelled.add(it) },
+            )
+        failQueue.refresh(emptySet(), background = true)
+        failQueue.refresh(setOf(approval), background = true)
+        assertEquals(attempts, cancelled)
+
+        // Concurrent mute (snapshotReady = false, canNotify = false) during missingCheck cancels safely.
+        val livePublished = mutableListOf<String>()
+        val liveCancelled = mutableListOf<String>()
+        lateinit var raceQueue: PromptNoticeQueue
+        raceQueue =
+            PromptNoticeQueue(
+                publish = { token, _ -> livePublished.add(token) },
+                cancel = { liveCancelled.add(it) },
+            )
+        raceQueue.refresh(emptySet(), background = true)
+        raceQueue.refresh(setOf(approval), background = true)
+        val liveToken = livePublished.single()
+        var republished = false
+        raceQueue.restoreMissingVisible(
+            now = setOf(approval),
+            background = true,
+            isStillPosted = {
+                raceQueue.refresh(emptySet(), background = true, canNotify = false, snapshotReady = false)
+                false
+            },
+            republishSilent = { _, _ ->
+                republished = true
+                true
+            },
+        )
+        assertFalse(republished)
+        assertEquals(listOf(liveToken), liveCancelled)
+        assertFalse(raceQueue.hasPosted(liveToken))
+
+        // Foreground same-ID replay matches via takeMatching, and clear() invalidates prior tap generation.
+        val fgPublished = mutableListOf<String>()
+        val fgCancelled = mutableListOf<String>()
+        val fgQueue = PromptNoticeQueue({ t, _ -> fgPublished.add(t) }, { fgCancelled.add(it) })
+        fgQueue.refresh(emptySet(), background = true)
+        fgQueue.refresh(setOf(approval), background = true)
+        val fgToken = fgPublished.single()
+        val expected = requireNotNull(fgQueue.snapshotNotice(fgToken))
+        val gen = fgQueue.currentClearGeneration()
+        val replayed = approval.copy(target = approval.target.copy(startedAt = 777L))
+        fgQueue.restoreMissingVisible(
+            now = setOf(replayed),
+            background = false,
+            snapshotReady = true,
+            isStillPosted = { true },
+            republishSilent = { _, _ -> error("foreground replay should not republish") },
+        )
+        assertEquals(listOf(fgToken), fgCancelled)
+        assertEquals(replayed, fgQueue.takeMatching(fgToken, expected, gen, setOf(replayed)))
+        assertNull(fgQueue.takeMatching(fgToken, expected, gen, setOf(approval.copy(accessRevision = 1L))))
+        fgQueue.clear()
+        assertNull(fgQueue.takeMatching(fgToken, expected, gen, setOf(replayed)))
+    }
+
+    @Test fun parseDismissedPromptTokenAndSameRecreateIdentityRejectMismatches() {
+        val id = "550e8400-e29b-41d4-a716-446655440000"
+        val action = "app.hermes.android.DISMISS_PRIVATE_PROMPT"
+        assertNull(parseDismissedPromptToken("wrong.action", "hermes-prompt://open/$id"))
+        assertEquals(id, parseDismissedPromptToken(action, "hermes-prompt://open/$id"))
+        assertNull(parseDismissedPromptToken(action, "hermes-handoff://open/$id"))
+        assertNull(parseDismissedPromptToken(action, "hermes-prompt://other/$id"))
+        assertNull(parseDismissedPromptToken(action, "hermes-prompt://open/$id?extra=1"))
+        assertNull(parseDismissedPromptToken(action, "hermes-prompt://open/$id#frag"))
+        assertNull(parseDismissedPromptToken(action, "hermes-prompt://open/$id/sub"))
+        assertNull(parseDismissedPromptToken(action, "hermes-prompt://open/${id.uppercase()}"))
+        assertNull(parseDismissedPromptToken(action, "hermes-prompt://open/not-a-uuid"))
+        assertNull(parseDismissedPromptToken(action, null))
+
+        // Distinct accessRevision, requestKey, sessionId, or section must not match sameRecreateIdentity.
+        for (other in listOf(
+            approval.copy(accessRevision = approval.accessRevision + 1L),
+            approval.copy(requestKey = "different-key"),
+            approval.copy(sessionId = "different-session"),
+            approval.copy(target = approval.target.copy(section = "clarify:other")),
+        )) {
+            assertFalse(approval.sameRecreateIdentity(other))
+        }
+        assertTrue(approval.sameRecreateIdentity(approval.copy(target = approval.target.copy(startedAt = 555L))))
     }
 }
