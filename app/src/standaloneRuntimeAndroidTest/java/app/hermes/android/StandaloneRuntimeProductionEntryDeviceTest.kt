@@ -7,6 +7,7 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
 import android.os.Parcel
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import androidx.core.content.edit
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -23,6 +24,10 @@ import app.hermes.android.runtime.contract.RuntimeStartConfig
 import app.hermes.android.runtime.contract.RuntimeStopResponse
 import app.hermes.android.runtime.contract.RuntimeTicketResponse
 import app.hermes.android.runtime.contract.StandaloneRuntimeProtocol
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -37,6 +42,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -47,6 +53,7 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -152,10 +159,17 @@ class StandaloneRuntimeProductionEntryDeviceTest {
     private fun mockModelTransport(
         sawTurnPrompt: AtomicBoolean,
         sawAppOnlyBearer: AtomicBoolean,
+        expectedPrompt: String = "prod-entry-turn-check",
+        replyText: String = "prod-entry-ok",
+        inflightPrompt: String? = null,
+        inflightPromptCount: AtomicInteger? = null,
+        inflightEnteredLatch: CountDownLatch? = null,
+        releaseInflightLatch: CountDownLatch? = null,
     ): OkHttpClient =
         OkHttpClient
             .Builder()
             .proxy(Proxy.NO_PROXY)
+            .retryOnConnectionFailure(false)
             .readTimeout(90, TimeUnit.SECONDS)
             .writeTimeout(90, TimeUnit.SECONDS)
             .addInterceptor { chain ->
@@ -166,21 +180,32 @@ class StandaloneRuntimeProductionEntryDeviceTest {
                 }
                 val body = Buffer().also { request.body?.writeTo(it) }.readUtf8()
                 val stream = body.isNotEmpty() && JSONObject(body).optBoolean("stream")
-                if (body.contains("prod-entry-turn-check")) {
+                if (body.contains(expectedPrompt)) {
                     sawTurnPrompt.set(true)
                 }
+                val isInflight =
+                    inflightPrompt != null &&
+                        request.method == "POST" &&
+                        stream &&
+                        body.contains(inflightPrompt)
+                if (isInflight) {
+                    inflightPromptCount?.incrementAndGet()
+                    inflightEnteredLatch?.countDown()
+                    releaseInflightLatch?.await(180_000L, TimeUnit.MILLISECONDS)
+                }
+                val activeReply = if (isInflight) "crash-inflight-should-never-complete" else replyText
                 val type = if (stream) "text/event-stream" else "application/json"
                 val chunkContent =
                     """{"id":"chatcmpl-prod","object":"chat.completion.chunk","created":1,""" +
                         """"model":"sample","choices":[{"index":0,""" +
-                        """"delta":{"role":"assistant","content":"prod-entry-ok"},""" +
+                        """"delta":{"role":"assistant","content":"$activeReply"},""" +
                         """"finish_reason":null}]}"""
                 val chunkStop =
                     """{"id":"chatcmpl-prod","object":"chat.completion.chunk","created":1,""" +
                         """"model":"sample","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"""
                 val okJson =
                     """{"id":"chatcmpl-prod","object":"chat.completion","created":1,"model":"sample",""" +
-                        """"choices":[{"index":0,"message":{"role":"assistant","content":"prod-entry-ok"},""" +
+                        """"choices":[{"index":0,"message":{"role":"assistant","content":"$activeReply"},""" +
                         """"finish_reason":"stop"}]}"""
                 val payload =
                     when {
@@ -528,6 +553,360 @@ class StandaloneRuntimeProductionEntryDeviceTest {
                 prefs.edit(commit = true) { clear() }
             }
         }
+
+    @Test
+    fun realRuntimeProcessDeathPreservesSameIdentityDataDraftsBlocksAutoResumeAndIsolatesOtherAccount() =
+        runBlocking {
+            val prefs =
+                context.getSharedPreferences(
+                    SharedPreferencesStandaloneRuntimePrefs.PREFS_NAME,
+                    Context.MODE_PRIVATE,
+                )
+            prefs.edit(commit = true) { clear() }
+
+            val hermesHomeDir = File(context.noBackupFilesDir, "hermes-home")
+            val hermesHomeExisted = hermesHomeDir.exists()
+            val sentinelFile = File(hermesHomeDir, "personal-sentinel.txt")
+            val sentinelExisted = sentinelFile.exists()
+            val sentinelBackup = if (sentinelExisted) sentinelFile.readText() else null
+            val sentinelToken = "sentinel-crash-do-not-copy-${UUID.randomUUID()}"
+            hermesHomeDir.mkdirs()
+            sentinelFile.writeText(sentinelToken)
+
+            val sawSeedPrompt = AtomicBoolean(false)
+            val sawAppOnlyBearer = AtomicBoolean(false)
+            val inflightPrompt = "crash-inflight-do-not-resume"
+            val inflightPromptCount = AtomicInteger(0)
+            val inflightEnteredLatch = CountDownLatch(1)
+            val releaseInflightLatch = CountDownLatch(1)
+            val modelTransport =
+                mockModelTransport(
+                    sawTurnPrompt = sawSeedPrompt,
+                    sawAppOnlyBearer = sawAppOnlyBearer,
+                    expectedPrompt = "crash-seed-turn-check",
+                    replyText = "crash-seed-ok",
+                    inflightPrompt = inflightPrompt,
+                    inflightPromptCount = inflightPromptCount,
+                    inflightEnteredLatch = inflightEnteredLatch,
+                    releaseInflightLatch = releaseInflightLatch,
+                )
+            val provider =
+                Provider(
+                    url = "https://model.invalid/v1".toHttpUrl(),
+                    model = "sample",
+                    key = appOnlySyntheticKey,
+                    label = "Sample",
+                )
+            val clientRef = AtomicReference<CapturingClientHandle?>()
+            val rawClientRef = AtomicReference<StandaloneRuntimeClient?>()
+            val rawRelayRef = AtomicReference<ModelRelay?>()
+
+            val hostA =
+                StandaloneRuntimeSessionHost(
+                    runtimePackage = runtimePackage,
+                    clientFactory = { ctx, pkg ->
+                        val raw = StandaloneRuntimeClient(ctx, runtimePackage = pkg)
+                        rawClientRef.set(raw)
+                        CapturingClientHandle(raw).also(clientRef::set)
+                    },
+                    providersReader = { listOf(provider) },
+                    relayFactory = { p ->
+                        val relay = ModelRelay(p, modelTransport).also(rawRelayRef::set)
+                        ModelRelayHandle(relay, p)
+                    },
+                )
+
+            var access: PhoneAccess? = null
+            var hostBRef: StandaloneRuntimeSessionHost? = null
+            var scopeARef: AccountStorageScope? = null
+            var inflightJob: Deferred<Result<NativeCompletion>>? = null
+            val draftKey = "crash_recovery_draft_marker"
+            try {
+                hostA.setOptIn(context, true)
+                val opened =
+                    withTimeout(320_000L) {
+                        hostA.startAndOpenAccess(context) {}
+                    }
+                access = opened
+                val startA1 = requireNotNull(clientRef.get()?.lastStart?.get())
+                val runtimeAppInfo =
+                    context.packageManager.getApplicationInfo(
+                        runtimePackage,
+                        PackageManager.ApplicationInfoFlags.of(0L),
+                    )
+                val runtimeUid = runtimeAppInfo.uid
+                assertNotEquals("RT_UID must differ from APP_UID", Process.myUid(), runtimeUid)
+                assertEquals(runtimeUid, startA1.serviceUid)
+                assertTrue(PhoneProtocol.instance.matches(startA1.home))
+                val homeA1 = startA1.home
+                val rtPid1 = findRuntimePid()
+                assertTrue(
+                    "Expected positive runtime PID before force-stop (got $rtPid1)",
+                    rtPid1 != null && rtPid1 > 0,
+                )
+
+                val apiA1 = Api(context, opened)
+                val directoryA1 = withTimeout(90_000L) { apiA1.nativeGateway.profileDirectory() }
+                assertTrue(directoryA1.profiles.contains("default"))
+                val identityA = requireNotNull(apiA1.identity)
+                val scopeA = AccountStorageScope.forAccount(phoneOrigin, identityA).also { scopeARef = it }
+                val draftValue = "crash-draft-${UUID.randomUUID()}"
+                scopeA.chatPreferences(context).edit(commit = true) { putString(draftKey, draftValue) }
+
+                val sessionIdA: String
+                val seedConn = withTimeout(60_000L) { apiA1.nativeGateway.open() }
+                try {
+                    val key = Api.newIdempotencyKey()
+                    val attached = withTimeout(60_000L) { attachNative(seedConn, null, key) }
+                    val checkpoint =
+                        NativeCheckpoint(
+                            attached.snapshot.getString("replay_epoch"),
+                            attached.snapshot.getLong("last_sequence"),
+                        )
+                    val stream = NativeTurnStream(checkpoint)
+                    val turn = LiveTurn().apply { native = stream }
+                    val completion =
+                        withTimeout(180_000L) {
+                            stream.read(
+                                seedConn,
+                                attached,
+                                turn,
+                                "crash-seed-turn-check",
+                                key,
+                                false,
+                                checkpoint,
+                                save = { true },
+                            )
+                        }
+                    assertEquals("completed", completion.status)
+                    assertTrue("ModelRelay did not receive seed prompt", sawSeedPrompt.get())
+                    assertTrue("ModelRelay did not attach app-only key", sawAppOnlyBearer.get())
+                    assertEquals("crash-seed-ok", turn.streamedText.trim())
+                    sessionIdA = attached.storedSessionId
+                    assertTrue("Persisted sessionIdA must be non-blank", sessionIdA.isNotBlank())
+                } finally {
+                    seedConn.close()
+                }
+
+                val onLostFired = CountDownLatch(1)
+                opened.binding.onLost = { onLostFired.countDown() }
+
+                val inflightConn = withTimeout(60_000L) { apiA1.nativeGateway.open() }
+                val inflightTurn = LiveTurn()
+                val inflightDeferred =
+                    async(Dispatchers.IO) {
+                        try {
+                            val key = Api.newIdempotencyKey()
+                            val attached = withTimeout(60_000L) { attachNative(inflightConn, null, key) }
+                            val checkpoint =
+                                NativeCheckpoint(
+                                    attached.snapshot.getString("replay_epoch"),
+                                    attached.snapshot.getLong("last_sequence"),
+                                )
+                            val stream = NativeTurnStream(checkpoint)
+                            inflightTurn.native = stream
+                            Result.success(
+                                stream.read(
+                                    inflightConn,
+                                    attached,
+                                    inflightTurn,
+                                    inflightPrompt,
+                                    key,
+                                    false,
+                                    checkpoint,
+                                    save = { true },
+                                ),
+                            )
+                        } catch (cancelled: CancellationException) {
+                            Result.failure(cancelled)
+                        } catch (failure: Exception) {
+                            Result.failure(failure)
+                        } finally {
+                            inflightConn.close()
+                        }
+                    }.also { inflightJob = it }
+
+                assertTrue(
+                    "In-flight turn must reach ModelRelay before force-stop",
+                    inflightEnteredLatch.await(120_000L, TimeUnit.MILLISECONDS),
+                )
+                assertEquals(1, inflightPromptCount.get())
+                assertFalse("In-flight turn must still be running before force-stop", inflightDeferred.isCompleted)
+
+                runShellCommand("am force-stop $runtimePackage")
+                withTimeout(15_000L) {
+                    while (findRuntimePid() != null) {
+                        delay(50L)
+                    }
+                }
+                assertTrue("onLost must fire after force-stop", onLostFired.await(15_000L, TimeUnit.MILLISECONDS))
+                assertFalse("binding.alive must be false after force-stop", opened.binding.alive)
+                assertFalse("hostA.status.active must be false after force-stop", hostA.status(context).active)
+                val inflightOutcome = withTimeout(30_000L) { inflightDeferred.await() }
+                assertTrue(
+                    "In-flight turn must fail or cancel after process death (got $inflightOutcome)",
+                    inflightOutcome.isFailure || inflightOutcome.getOrNull()?.status != "completed",
+                )
+                releaseInflightLatch.countDown()
+                delay(2_000L)
+                assertEquals(
+                    "Killed turn must not auto-retry or auto-resume after process death",
+                    1,
+                    inflightPromptCount.get(),
+                )
+                assertNull("Runtime process must not auto-respawn after force-stop", findRuntimePid())
+                access = null
+
+                // Explicitly restart the same authorized identity A in a new OS process.
+                val restartedA =
+                    withTimeout(320_000L) {
+                        hostA.startAndOpenAccess(context) {}
+                    }
+                access = restartedA
+                val rtPid2 = findRuntimePid()
+                assertTrue(
+                    "Expected a new positive runtime PID after restart (rtPid1=$rtPid1, rtPid2=$rtPid2)",
+                    rtPid2 != null && rtPid2 > 0 && rtPid2 != rtPid1,
+                )
+                val homeA2 = requireNotNull(clientRef.get()?.lastStart?.get()).home
+                assertEquals("Restarting same identity must reload KEY_HOME_SALT and preserve home", homeA1, homeA2)
+                val apiA2 = Api(context, restartedA)
+                val scopeA2 = AccountStorageScope.forAccount(phoneOrigin, requireNotNull(apiA2.identity))
+                assertEquals(scopeA.key, scopeA2.key)
+                assertEquals(draftValue, scopeA2.chatPreferences(context).getString(draftKey, null))
+
+                val directoryA2 = withTimeout(90_000L) { apiA2.nativeGateway.profileDirectory() }
+                assertTrue(directoryA2.profiles.contains("default"))
+                val listedA2 =
+                    withTimeout(60_000L) {
+                        apiA2.loadHistoryDirectory("default", DirectoryArchivedMode.INCLUDE)
+                    }
+                assertNull("Session directory load failed for restarted identity A", listedA2.error())
+                val sessionsA2 = listedA2.page.getOrThrow()
+                val expectedSessionKeyA = profileSessionKey("default", sessionIdA)
+                assertTrue(
+                    "Restarted identity A must still list persisted session $sessionIdA",
+                    sessionsA2.any { row ->
+                        expectedSessionKeyA in row.allKnownKeys() || row.storedSessionId.rawSessionId() == sessionIdA
+                    },
+                )
+                val historyA2 = withTimeout(60_000L) { apiA2.getSessionMessagesOutcome(sessionIdA, "default") }
+                assertTrue(
+                    "Restarted identity A must read persisted session messages",
+                    historyA2 is SessionMessagesOutcome.Success,
+                )
+                val messagesA2 = (historyA2 as SessionMessagesOutcome.Success).messages
+                assertTrue(messagesA2.any { it.role == "user" && it.content.contains("crash-seed-turn-check") })
+                assertTrue(messagesA2.any { it.role == "assistant" && it.content.contains("crash-seed-ok") })
+                delay(1_000L)
+                assertEquals(
+                    "Restarting same identity must never auto-resume killed in-flight turn",
+                    1,
+                    inflightPromptCount.get(),
+                )
+                assertEquals(sentinelToken, sentinelFile.readText())
+
+                val prefStore = SharedPreferencesStandaloneRuntimePrefs(prefs)
+                val deviceIdA = prefStore.deviceId()
+                hostA.stopActive(context)
+                hostA.awaitPendingStops()
+                access = null
+
+                // Distinct identity B must get a distinct home, draft scope, and session list without sessionIdA.
+                val deviceIdB = "device-b-${UUID.randomUUID().toString().replace("-", "").take(16)}"
+                assertNotEquals(deviceIdA, deviceIdB)
+                val prefsB =
+                    object : StandaloneRuntimePreferenceStore by prefStore {
+                        override fun deviceId(): String = deviceIdB
+                    }
+                val hostB =
+                    StandaloneRuntimeSessionHost(
+                        runtimePackage = runtimePackage,
+                        clientFactory = { ctx, pkg ->
+                            val raw = StandaloneRuntimeClient(ctx, runtimePackage = pkg)
+                            rawClientRef.set(raw)
+                            CapturingClientHandle(raw).also(clientRef::set)
+                        },
+                        providersReader = { listOf(provider) },
+                        relayFactory = { p ->
+                            val relay = ModelRelay(p, modelTransport).also(rawRelayRef::set)
+                            ModelRelayHandle(relay, p)
+                        },
+                        prefsStoreFactory = { prefsB },
+                    ).also { hostBRef = it }
+                val openedB =
+                    withTimeout(320_000L) {
+                        hostB.startAndOpenAccess(context) {}
+                    }
+                access = openedB
+                val homeB = requireNotNull(clientRef.get()?.lastStart?.get()).home
+                assertNotEquals("Distinct identity must receive a distinct gatewayHome", homeA1, homeB)
+                val apiB = Api(context, openedB)
+                val scopeB = AccountStorageScope.forAccount(phoneOrigin, requireNotNull(apiB.identity))
+                assertNotEquals(scopeA.key, scopeB.key)
+                assertNull(scopeB.chatPreferences(context).getString(draftKey, null))
+
+                val directoryB = withTimeout(90_000L) { apiB.nativeGateway.profileDirectory() }
+                assertTrue(directoryB.profiles.contains("default"))
+                val listedB =
+                    withTimeout(60_000L) {
+                        apiB.loadHistoryDirectory("default", DirectoryArchivedMode.INCLUDE)
+                    }
+                assertNull("Session directory load failed for identity B", listedB.error())
+                val sessionsB = listedB.page.getOrThrow()
+                assertFalse(
+                    "Distinct identity B must never list identity A's session $sessionIdA",
+                    sessionsB.any { row ->
+                        expectedSessionKeyA in row.allKnownKeys() || row.storedSessionId.rawSessionId() == sessionIdA
+                    },
+                )
+                val getSessionB = withTimeout(60_000L) { apiB.getSession(sessionIdA, "default") }
+                assertTrue(
+                    "Identity B must not read identity A's session (got $getSessionB)",
+                    getSessionB.isSuccess && getSessionB.getOrNull() == null,
+                )
+
+                hostB.stopActive(context)
+                hostB.awaitPendingStops()
+                access = null
+            } finally {
+                releaseInflightLatch.countDown()
+                inflightJob?.cancel()
+                hostBRef?.stopActive(context)
+                hostBRef?.awaitPendingStops()
+                hostA.stopActive(context)
+                hostA.awaitPendingStops()
+                access?.release()
+                scopeARef?.chatPreferences(context)?.edit(commit = true) { remove(draftKey) }
+                rawClientRef.get()?.close()
+                rawRelayRef.get()?.close()
+                if (sentinelExisted && sentinelBackup != null) {
+                    sentinelFile.writeText(sentinelBackup)
+                } else {
+                    sentinelFile.delete()
+                }
+                if (!hermesHomeExisted && hermesHomeDir.list().isNullOrEmpty()) {
+                    hermesHomeDir.delete()
+                }
+                prefs.edit(commit = true) { clear() }
+                modelTransport.connectionPool.evictAll()
+                modelTransport.dispatcher.executorService.shutdown()
+            }
+        }
+
+    private fun runShellCommand(command: String): String {
+        val pfd = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
+        return ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
+            input.bufferedReader(Charsets.UTF_8).readText()
+        }
+    }
+
+    private fun findRuntimePid(): Int? {
+        val output = runShellCommand("pidof $runtimePackage").trim()
+        return output
+            .split(Regex("\\s+"))
+            .firstNotNullOfOrNull { token -> token.toIntOrNull()?.takeIf { it > 0 } }
+    }
 
     private fun makeGrant(
         grantId: String,
