@@ -141,7 +141,7 @@ internal class PhoneFileExecutionLease(
         callbacks.forEach { callback -> runCatching { callback() } }
     }
 
-    private fun collectAndFenceRevocation(
+    internal fun collectAndFenceRevocation(
         nowWall: Long,
         fallbackCancel: ((String) -> Unit)?,
         callbacks: MutableList<() -> Unit>,
@@ -989,10 +989,12 @@ internal object PhonePermissions {
                     isLeaseRevoked(lease, store, changed, subjectForFolder, nowWall, requirePermittingGrant)
                 }
         choicesToDismiss.forEach { it.decision.complete(PhonePromptResult.Unavailable) }
+        val callbacks = mutableListOf<() -> Unit>()
         leasesToCancel.forEach { (requestId, lease) ->
             activeLeases.remove(requestId, lease)
-            lease.cancelFromRevocation(nowWall, onCancelActive)
+            lease.collectAndFenceRevocation(nowWall, onCancelActive, callbacks)
         }
+        callbacks.forEach { callback -> runCatching { callback() } }
     }
 
     private class Choice(

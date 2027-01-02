@@ -2271,11 +2271,9 @@ internal class MobileExecutionCoordinator(
     ): Int {
         val targetCapability = store.grantById(subject, grantId)?.capability
         var failure: Throwable? = null
-        var transferChanged = false
         try {
             store.revokeGrant(subject, grantId, nowWallMs, expected, notify = false)
         } catch (changed: GrantTransferChanged) {
-            transferChanged = true
             throw changed
         } catch (error: Throwable) {
             failure = error
@@ -2292,9 +2290,7 @@ internal class MobileExecutionCoordinator(
                         )
                 }
             } finally {
-                if (!transferChanged) {
-                    store.notifyChanged(subject)
-                }
+                store.notifyChanged(subject)
             }
         (failure ?: fenceFailure)?.let { throw it }
         return cancelled

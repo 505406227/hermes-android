@@ -990,4 +990,153 @@ class PhoneFolderTest {
                 coordinator.ledgerFlow.value.single { it.requestId == "comp-child-b" }.status,
             )
         }
+
+    @Test
+    fun bindSubjectPolicyRevokeCapabilityRunsTwoPassFenceAcrossChildrenAndComposite() =
+        runTest {
+            val nowWall = ph09BaseWallMs
+            val store = MobileGrantStore(InMemoryMobileGrantStorage()) { nowWall }
+            val coordinator = MobileExecutionCoordinator(store) { nowWall }
+            val engine = MobileGrantPolicyEngine(store, coordinator)
+            val folderA = allocatePh09Folder("RootA", edit = false, revision = "rev-2p-a")
+            val folderB = allocatePh09Folder("RootB", edit = false, revision = "rev-2p-b")
+            val cancelledCallbacks = mutableListOf<String>()
+            val binding =
+                PhonePermissions.bindSubjectPolicy(
+                    store = store,
+                    coordinator = coordinator,
+                    subjectForFolder = { target ->
+                        if (target === folderA || target === folderB) ph09Subject else null
+                    },
+                    sessionId = { "sess-ph09" },
+                    nowWallMs = { nowWall },
+                )
+            try {
+                store.upsert(
+                    ph09Grant(
+                        grantId = "g-2p",
+                        tier = FileAccessTier.SPECIFIC_FOLDERS,
+                        roots = setOf(ph09RootA, ph09RootB),
+                        ops = setOf(MobileOperationType.READ),
+                        mode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                    ),
+                )
+                val readReq = requireNotNull(PhoneFileRequest.parse("read_file", "Read a.txt", "a.txt", false))
+                var leaseA: PhoneFileExecutionLease? = null
+                var leaseB: PhoneFileExecutionLease? = null
+                val ctxA =
+                    PhoneFilePolicyContext(
+                        subject = ph09Subject,
+                        policyEngine = engine,
+                        coordinator = coordinator,
+                        sessionId = { "sess-ph09" },
+                        nowWallMs = { nowWall },
+                        rootOverride = ph09RootA,
+                        store = store,
+                    )
+                val ctxB =
+                    PhoneFilePolicyContext(
+                        subject = ph09Subject,
+                        policyEngine = engine,
+                        coordinator = coordinator,
+                        sessionId = { "sess-ph09" },
+                        nowWallMs = { nowWall },
+                        rootOverride = ph09RootB,
+                        store = store,
+                    )
+                // Regardless of ConcurrentHashMap iteration order, neither sibling may mark the other FAILED.
+                val decisionA =
+                    evaluatePhoneFileAccess(
+                        folderRoot = ph09RootA,
+                        folderEditable = false,
+                        access = readReq,
+                        policyContext = ctxA,
+                        requestId = "twopass-child-a",
+                        onCancel = {
+                            cancelledCallbacks.add("twopass-child-a")
+                            leaseB?.finish(succeeded = false, error = "sibling cleanup from A")
+                        },
+                    ) as PhoneFileAccessDecision.AllowAutonomous
+                val decisionB =
+                    evaluatePhoneFileAccess(
+                        folderRoot = ph09RootB,
+                        folderEditable = false,
+                        access = readReq,
+                        policyContext = ctxB,
+                        requestId = "twopass-child-b",
+                        onCancel = {
+                            cancelledCallbacks.add("twopass-child-b")
+                            leaseA?.finish(succeeded = false, error = "sibling cleanup from B")
+                        },
+                    ) as PhoneFileAccessDecision.AllowAutonomous
+                val childA =
+                    PhoneFileExecutionLease(
+                        allowed = true,
+                        autonomous = true,
+                        requestId = "twopass-child-a",
+                        handle = decisionA.handle,
+                        coordinator = coordinator,
+                        nowWallMs = { nowWall },
+                        onFinish = { activeLeasesMap().remove("twopass-child-a") },
+                        folder = folderA,
+                        subject = ph09Subject,
+                        requestedRoots = setOf(ph09RootA),
+                        operation = MobileOperationType.READ,
+                        requiresPermittingGrant = true,
+                    )
+                val childB =
+                    PhoneFileExecutionLease(
+                        allowed = true,
+                        autonomous = true,
+                        requestId = "twopass-child-b",
+                        handle = decisionB.handle,
+                        coordinator = coordinator,
+                        nowWallMs = { nowWall },
+                        onFinish = { activeLeasesMap().remove("twopass-child-b") },
+                        folder = folderB,
+                        subject = ph09Subject,
+                        requestedRoots = setOf(ph09RootB),
+                        operation = MobileOperationType.READ,
+                        requiresPermittingGrant = true,
+                    )
+                leaseA = childA
+                leaseB = childB
+                val composite =
+                    PhoneFileExecutionLease(
+                        allowed = true,
+                        autonomous = true,
+                        requestId = "twopass-parent",
+                        handle = null,
+                        coordinator = null,
+                        childLeases = listOf(childA, childB),
+                        onFinish = {
+                            activeLeasesMap().remove("twopass-parent")
+                            activeLeasesMap().remove("twopass-child-a")
+                            activeLeasesMap().remove("twopass-child-b")
+                        },
+                    )
+                activeLeasesMap()["twopass-child-a"] = childA
+                activeLeasesMap()["twopass-child-b"] = childB
+                activeLeasesMap()["twopass-parent"] = composite
+
+                store.revokeCapability(ph09Subject, MobileCapability.FILES, nowWall + 10L)
+
+                assertFalse(store.isRetired(ph09Subject))
+                assertTrue(activeLeasesMap().isEmpty())
+                assertFalse(childA.isStillValid())
+                assertFalse(childB.isStillValid())
+                assertFalse(composite.isStillValid())
+                assertEquals(listOf("twopass-child-a", "twopass-child-b"), cancelledCallbacks.sorted())
+                assertEquals(
+                    MobileExecutionStatus.CANCELLED_BY_REVOCATION,
+                    coordinator.ledgerFlow.value.single { it.requestId == "twopass-child-a" }.status,
+                )
+                assertEquals(
+                    MobileExecutionStatus.CANCELLED_BY_REVOCATION,
+                    coordinator.ledgerFlow.value.single { it.requestId == "twopass-child-b" }.status,
+                )
+            } finally {
+                binding.close()
+            }
+        }
 }
