@@ -206,6 +206,29 @@
     <string name="chat_misc_control_issue_busy_reason">Nach Abschluss der aktuellen Aufgabe verfügbar</string>
     <string name="chat_misc_reasoning_title">Denken</string>
     <string name="chat_misc_reasoning_effort_description">Denktiefe</string>
+    <string name="chat_misc_error_dismiss_notice">Hinweis schließen</string>
+    <string name="chat_misc_error_subtitle_armed">Einmaliger Wiederholungsversuch vorgemerkt</string>
+    <string name="chat_misc_error_subtitle_executing">Wiederholungsbeleg wird geprüft…</string>
+    <string name="chat_misc_error_subtitle_partial_side_effects">Einige Aktionen liefen eventuell schon. Bitte prüfen</string>
+    <string name="chat_misc_error_subtitle_draft_returned">Entwurf wurde ins Eingabefeld zurückgelegt</string>
+    <string name="chat_misc_error_subtitle_draft_preserved_rate_limit">Entwurf behalten, nicht automatisch erneut gesendet</string>
+    <string name="chat_misc_retry_invalidated_session_switched">Ursprünglicher Chat verlassen. Auto-Wiederholung abgebrochen</string>
+    <string name="chat_misc_retry_invalidated_network_changed">Verbindung geändert. Termin abgebrochen. Bitte ursprüngliche Nachricht prüfen.</string>
+    <string name="chat_misc_retry_invalidated_process_restarted">App neu gestartet. Ausstehende Auto-Wiederholung abgebrochen</string>
+    <string name="chat_misc_retry_invalidated_expired_after_restart">Wiederholungsfenster abgelaufen. Veraltete Anfrage nicht gesendet</string>
+    <string name="chat_misc_retry_invalidated_permission_revoked">Berechtigung oder Freigabe widerrufen. Auto-Wiederholung gestoppt</string>
+    <string name="chat_misc_retry_invalidated_account_switched">Konto gewechselt. Auto-Wiederholung des vorherigen Kontos verworfen</string>
+    <string name="chat_misc_retry_invalidated_server_switched">Server gewechselt. Auto-Wiederholung des vorherigen Servers verworfen</string>
+    <string name="chat_misc_retry_invalidated_auth_changed">Anmeldung oder Zugangsdaten geändert. Auto-Wiederholung verworfen</string>
+    <string name="chat_misc_retry_invalidated_superseded">Neue Eingabe erkannt. Vorherige Auto-Wiederholung abgebrochen</string>
+    <string name="chat_misc_retry_invalidated_already_applied">Ursprüngliche Anfrage hatte bereits ein Ergebnis. Erneutes Senden blockiert</string>
+    <string name="chat_misc_retry_invalidated_duplicate_key">Anfrage bereits ausgeführt oder ungültig. Doppelausführung blockiert</string>
+    <string name="chat_misc_retry_invalidated_session_gone">Ursprünglicher Chat gelöscht oder archiviert. Auto-Wiederholung abgebrochen</string>
+    <string name="chat_misc_retry_invalidated_policy_disallowed">Aktuelle Richtlinie erlaubt keine Auto-Wiederholung</string>
+    <string name="chat_misc_reasoning_collapse">Denkvorgang einklappen</string>
+    <string name="chat_misc_reasoning_expand">Denkvorgang ausklappen</string>
+    <string name="chat_misc_reasoning_segment_label">Abschnitt %1$d</string>
+    <string name="chat_misc_reasoning_segment_toggle_description">Denkabschnitt %1$d, aus- oder einklappen</string>
     <plurals name="chat_misc_sidebar_scope_assistants">
         <item quantity="one">%1$s Assistent</item>
         <item quantity="other">%1$s Assistenten</item>
@@ -213,5 +236,13 @@
     <plurals name="chat_misc_process_summary_steps">
         <item quantity="one">Ablauf · %1$s Schritt</item>
         <item quantity="other">Ablauf · %1$s Schritte</item>
+    </plurals>
+    <plurals name="chat_misc_reasoning_segments">
+        <item quantity="one">%1$d Abschnitt</item>
+        <item quantity="other">%1$d Abschnitte</item>
+    </plurals>
+    <plurals name="chat_misc_reasoning_elapsed_seconds">
+        <item quantity="one">%1$d Sek.</item>
+        <item quantity="other">%1$d Sek.</item>
     </plurals>
 </resources>

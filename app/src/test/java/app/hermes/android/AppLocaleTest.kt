@@ -517,7 +517,7 @@ class AppLocaleTest {
                 }
             }
         assertEquals("Expected all 14 base XML files", 14, allBaseFiles.size)
-        assertEquals("Expected all 32 base plural resources", 32, basePlurals.size)
+        assertEquals("Expected all 34 base plural resources", 34, basePlurals.size)
 
         fun assertNoMissingTranslationIgnore(file: File) {
             val doc = parseXml(file)

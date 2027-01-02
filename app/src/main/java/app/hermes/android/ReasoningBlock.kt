@@ -24,12 +24,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -84,14 +81,7 @@ fun ReasoningBlock(
 ) {
     val last = segments.lastOrNull() ?: return
     val typography = MaterialTheme.typography
-    val context = LocalContext.current
-    val locale = LocalHermesLocale.current
-    val configuration = LocalConfiguration.current
-    val localizedContext = LocalLocalizedContext.current
-    val localizedResources =
-        remember(localizedContext, context, locale, configuration) {
-            localizedContext?.resources ?: context.forHermesLocale(locale).resources
-        }
+    val localizedResources = rememberActiveLocalizedResources()
     val holdReading = LocalHoldReadingPosition.current
     val armed = rememberHermesMotionArmed()
     val reducedMotion = rememberReducedMotion()
@@ -138,10 +128,32 @@ fun ReasoningBlock(
                     if (live) R.string.chat_misc_process_thinking else R.string.chat_misc_reasoning_title,
                 ),
             )
-            if (segments.size > 1) append(" · ${segments.size} 段")
-            if (elapsed >= 1000 && (!live || !showPreview)) append(" · ${elapsed / 1000} 秒")
+            if (segments.size > 1) {
+                append(" · ")
+                append(
+                    localizedResources.getQuantityString(
+                        R.plurals.chat_misc_reasoning_segments,
+                        segments.size,
+                        segments.size,
+                    ),
+                )
+            }
+            if (elapsed >= 1000 && (!live || !showPreview)) {
+                val seconds = (elapsed / 1000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                append(" · ")
+                append(
+                    localizedResources.getQuantityString(
+                        R.plurals.chat_misc_reasoning_elapsed_seconds,
+                        seconds,
+                        seconds,
+                    ),
+                )
+            }
         }
-    val action = if (anyOpen) "收起思考内容" else "展开思考内容"
+    val action =
+        localizedResources.getString(
+            if (anyOpen) R.string.chat_misc_reasoning_collapse else R.string.chat_misc_reasoning_expand,
+        )
     val containerShape = RoundedCornerShape(16.dp)
     Column(
         Modifier
@@ -203,7 +215,11 @@ fun ReasoningBlock(
                     key(part.segmentId) {
                         val open = choice.expanded(part, defaultOpen)
                         if (segments.size > 1) {
-                            val description = "第 ${index + 1} 段思考，展开或收起"
+                            val description =
+                                localizedResources.getString(
+                                    R.string.chat_misc_reasoning_segment_toggle_description,
+                                    index + 1,
+                                )
                             TranscriptToggleRow(
                                 Modifier
                                     .fillMaxWidth()
@@ -214,9 +230,26 @@ fun ReasoningBlock(
                                         onToggle(part.segmentId)
                                     },
                             ) {
-                                val duration = if (part.done && part.durationMs >= 1000L) " · ${part.durationMs / 1000} 秒" else ""
+                                val duration =
+                                    if (part.done && part.durationMs >= 1000L) {
+                                        val seconds =
+                                            (part.durationMs / 1000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                                        " · " +
+                                            localizedResources.getQuantityString(
+                                                R.plurals.chat_misc_reasoning_elapsed_seconds,
+                                                seconds,
+                                                seconds,
+                                            )
+                                    } else {
+                                        ""
+                                    }
+                                val segmentLabel =
+                                    localizedResources.getString(
+                                        R.string.chat_misc_reasoning_segment_label,
+                                        index + 1,
+                                    )
                                 Text(
-                                    "第 ${index + 1} 段$duration",
+                                    "$segmentLabel$duration",
                                     Modifier.weight(1f),
                                     color = p.ink2,
                                     style = typography.labelMedium.tabular(),

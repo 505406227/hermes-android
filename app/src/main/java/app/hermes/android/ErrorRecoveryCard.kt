@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.Context
 import android.content.res.Resources
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
@@ -44,6 +45,7 @@ import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.delay
 import java.time.ZoneId
+import java.util.Locale
 
 /**
  * Stateful controller pairing [ErrorRecoveryClassifier] and [RetryAfterScheduler] for a session.
@@ -257,6 +259,63 @@ internal fun selectPrimaryPillAction(report: StructuredErrorReport): ErrorRecove
     return allowed.firstOrNull { it.primary } ?: allowed.firstOrNull()
 }
 
+@StringRes
+internal fun retryInvalidationReasonLabelRes(reason: RetryInvalidationReason): Int =
+    when (reason) {
+        RetryInvalidationReason.SESSION_SWITCHED -> R.string.chat_misc_retry_invalidated_session_switched
+        RetryInvalidationReason.NETWORK_CHANGED -> R.string.chat_misc_retry_invalidated_network_changed
+        RetryInvalidationReason.PROCESS_RESTARTED -> R.string.chat_misc_retry_invalidated_process_restarted
+        RetryInvalidationReason.EXPIRED_AFTER_RESTART -> R.string.chat_misc_retry_invalidated_expired_after_restart
+        RetryInvalidationReason.PERMISSION_OR_GRANT_REVOKED -> R.string.chat_misc_retry_invalidated_permission_revoked
+        RetryInvalidationReason.ACCOUNT_SWITCHED -> R.string.chat_misc_retry_invalidated_account_switched
+        RetryInvalidationReason.SERVER_SWITCHED -> R.string.chat_misc_retry_invalidated_server_switched
+        RetryInvalidationReason.AUTH_CHANGED -> R.string.chat_misc_retry_invalidated_auth_changed
+        RetryInvalidationReason.SUPERSEDED_BY_NEW_USER_INPUT -> R.string.chat_misc_retry_invalidated_superseded
+        RetryInvalidationReason.ALREADY_APPLIED_SIDE_EFFECTS -> R.string.chat_misc_retry_invalidated_already_applied
+        RetryInvalidationReason.DUPLICATE_IDEMPOTENCY_KEY -> R.string.chat_misc_retry_invalidated_duplicate_key
+        RetryInvalidationReason.SESSION_DELETED_OR_ARCHIVED -> R.string.chat_misc_retry_invalidated_session_gone
+        RetryInvalidationReason.POLICY_DISALLOWED -> R.string.chat_misc_retry_invalidated_policy_disallowed
+    }
+
+internal fun HermesLocale.matchesLocalizedContext(
+    localizedContext: Context,
+    baseContext: Context,
+): Boolean {
+    val locales = localizedContext.resources.configuration?.locales ?: return false
+    if (locales.size() != 1) return false
+    val actual = locales.get(0) ?: return false
+    val expected =
+        if (this == HermesLocale.SYSTEM) {
+            val baseLocales = baseContext.resources.configuration?.locales
+            val primary =
+                if (baseLocales != null && !baseLocales.isEmpty) {
+                    baseLocales.get(0) ?: Locale.ENGLISH
+                } else {
+                    Locale.getDefault() ?: Locale.ENGLISH
+                }
+            val mapped = resolveHermesLocale(primary.toLanguageTag())
+            if (mapped == HermesLocale.SYSTEM) primary else mapped.pinnedResourceLocale()
+        } else {
+            pinnedResourceLocale()
+        }
+    return actual.toLanguageTag() == expected.toLanguageTag()
+}
+
+@Composable
+internal fun rememberActiveLocalizedResources(): Resources {
+    val context = LocalContext.current
+    val locale = LocalHermesLocale.current
+    val configuration = LocalConfiguration.current
+    val localizedContext = LocalLocalizedContext.current
+    return remember(localizedContext, context, locale, configuration) {
+        if (localizedContext != null && locale.matchesLocalizedContext(localizedContext, context)) {
+            localizedContext.resources
+        } else {
+            context.forHermesLocale(locale).resources
+        }
+    }
+}
+
 /**
  * Lightweight Android-style pill/toast banner replacing giant error & rewind cards in chat.
  * Matte tonal surface, single accent dot, concise copy, at most one subtle action, zero modal sprawl.
@@ -277,6 +336,7 @@ internal fun ChatErrorToastPill(
 ) {
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
+    val localizedResources = rememberActiveLocalizedResources()
     val dotColor =
         when (tone) {
             HermesBadgeTone.Danger -> semantic.danger
@@ -356,7 +416,7 @@ internal fun ChatErrorToastPill(
             if (onDismiss != null) {
                 HermesIconButton(
                     icon = AppIconName.Close,
-                    contentDescription = "关闭提示",
+                    contentDescription = localizedResources.getString(R.string.chat_misc_error_dismiss_notice),
                     compact = true,
                     glyphSize = 16.dp,
                     tint = scheme.onSurfaceVariant,
@@ -461,23 +521,21 @@ internal fun ErrorRecoveryCard(
     val isArmed = armedTask?.status == ArmedRetryStatus.ARMED
     val primaryAction = remember(report) { selectPrimaryPillAction(report) }
 
-    val context = LocalContext.current
-    val locale = LocalHermesLocale.current
-    val configuration = LocalConfiguration.current
-    val localizedContext = LocalLocalizedContext.current
-    val localizedResources =
-        remember(localizedContext, context, locale, configuration) {
-            localizedContext?.resources ?: context.forHermesLocale(locale).resources
-        }
+    val localizedResources = rememberActiveLocalizedResources()
     val headline = formatCompactErrorPillText(report, localizedResources, countdown?.compactCountdownText)
     val subtitle =
         when {
-            isArmed -> "已预约恢复后重试一次"
-            armedTask?.status == ArmedRetryStatus.EXECUTING -> "正在核对重试回执…"
-            armedTask?.status == ArmedRetryStatus.INVALIDATED -> armedTask.invalidationReason?.labelZh
-            report.partialState.hasPossibleSideEffects -> "部分操作可能已生效，请先核对"
-            !failedDraftText.isNullOrBlank() && onReturnDraftToComposer == null -> "原稿已放回输入框"
-            report.partialState.draftPreserved && report.category == ErrorRecoveryCategory.RATE_LIMIT -> "原稿已保留，未自动重发"
+            isArmed -> localizedResources.getString(R.string.chat_misc_error_subtitle_armed)
+            armedTask?.status == ArmedRetryStatus.EXECUTING ->
+                localizedResources.getString(R.string.chat_misc_error_subtitle_executing)
+            armedTask?.status == ArmedRetryStatus.INVALIDATED ->
+                armedTask.invalidationReason?.let { localizedResources.getString(retryInvalidationReasonLabelRes(it)) }
+            report.partialState.hasPossibleSideEffects ->
+                localizedResources.getString(R.string.chat_misc_error_subtitle_partial_side_effects)
+            !failedDraftText.isNullOrBlank() && onReturnDraftToComposer == null ->
+                localizedResources.getString(R.string.chat_misc_error_subtitle_draft_returned)
+            report.partialState.draftPreserved && report.category == ErrorRecoveryCategory.RATE_LIMIT ->
+                localizedResources.getString(R.string.chat_misc_error_subtitle_draft_preserved_rate_limit)
             else -> null
         }
 

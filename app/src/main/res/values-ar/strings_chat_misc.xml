@@ -206,6 +206,29 @@
     <string name="chat_misc_control_issue_busy_reason">متاح بعد انتهاء المهمة الحالية</string>
     <string name="chat_misc_reasoning_title">التفكير</string>
     <string name="chat_misc_reasoning_effort_description">مستوى التفكير</string>
+    <string name="chat_misc_error_dismiss_notice">إغلاق الإشعار</string>
+    <string name="chat_misc_error_subtitle_armed">مجدول لإعادة المحاولة مرة واحدة عند الجاهزية</string>
+    <string name="chat_misc_error_subtitle_executing">جارٍ التحقق من إيصال إعادة المحاولة…</string>
+    <string name="chat_misc_error_subtitle_partial_side_effects">ربما نُفِّذت بعض الإجراءات بالفعل، تحقّق أولًا</string>
+    <string name="chat_misc_error_subtitle_draft_returned">أُعيدت المسودة إلى حقل الإدخال</string>
+    <string name="chat_misc_error_subtitle_draft_preserved_rate_limit">تم الاحتفاظ بالمسودة ولم يُعَد إرسالها تلقائيًا</string>
+    <string name="chat_misc_retry_invalidated_session_switched">تمت مغادرة المحادثة الأصلية. أُلغيت إعادة المحاولة التلقائية</string>
+    <string name="chat_misc_retry_invalidated_network_changed">تغيّر الاتصال. أُلغي الموعد، يرجى التحقق من الرسالة الأصلية.</string>
+    <string name="chat_misc_retry_invalidated_process_restarted">أُعيد تشغيل التطبيق. أُلغيت إعادة المحاولة التلقائية المعلّقة</string>
+    <string name="chat_misc_retry_invalidated_expired_after_restart">انتهت نافذة إعادة المحاولة. لم يُرسل الطلب المنتهي الصلاحية</string>
+    <string name="chat_misc_retry_invalidated_permission_revoked">سُحب الإذن أو التفويض. توقفت إعادة المحاولة التلقائية فورًا</string>
+    <string name="chat_misc_retry_invalidated_account_switched">تم تبديل الحساب. أُلغيت إعادة المحاولة التلقائية للحساب السابق</string>
+    <string name="chat_misc_retry_invalidated_server_switched">تم تبديل الخادم. أُلغيت إعادة المحاولة التلقائية للخادم السابق</string>
+    <string name="chat_misc_retry_invalidated_auth_changed">تغيّرت حالة تسجيل الدخول أو بيانات الاعتماد. أُلغيت إعادة المحاولة</string>
+    <string name="chat_misc_retry_invalidated_superseded">تم رصد إدخال جديد. أُلغيت إعادة المحاولة التلقائية السابقة</string>
+    <string name="chat_misc_retry_invalidated_already_applied">أنتج الطلب الأصلي نتيجة بالفعل. تم منع إعادة الإرسال</string>
+    <string name="chat_misc_retry_invalidated_duplicate_key">تم تنفيذ الطلب أو انتهت صلاحيته. يُمنع التكرار</string>
+    <string name="chat_misc_retry_invalidated_session_gone">تم حذف المحادثة الأصلية أو أرشفتها. أُلغيت إعادة المحاولة</string>
+    <string name="chat_misc_retry_invalidated_policy_disallowed">السياسة الحالية لا تسمح بإعادة المحاولة التلقائية</string>
+    <string name="chat_misc_reasoning_collapse">طي التفكير</string>
+    <string name="chat_misc_reasoning_expand">توسيع التفكير</string>
+    <string name="chat_misc_reasoning_segment_label">المقطع %1$d</string>
+    <string name="chat_misc_reasoning_segment_toggle_description">مقطع التفكير %1$d، توسيع أو طي</string>
     <plurals name="chat_misc_sidebar_scope_assistants">
         <item quantity="zero">عدد المساعدين: %1$s</item>
         <item quantity="one">عدد المساعدين: %1$s</item>
@@ -221,5 +244,21 @@
         <item quantity="few">التنفيذ · الخطوات (%1$s)</item>
         <item quantity="many">التنفيذ · الخطوات (%1$s)</item>
         <item quantity="other">التنفيذ · الخطوات (%1$s)</item>
+    </plurals>
+    <plurals name="chat_misc_reasoning_segments">
+        <item quantity="zero">لا توجد مقاطع</item>
+        <item quantity="one">مقطع واحد</item>
+        <item quantity="two">مقطعان</item>
+        <item quantity="few">%1$d مقاطع</item>
+        <item quantity="many">%1$d مقطعًا</item>
+        <item quantity="other">%1$d مقطع</item>
+    </plurals>
+    <plurals name="chat_misc_reasoning_elapsed_seconds">
+        <item quantity="zero">%1$d ثانية</item>
+        <item quantity="one">ثانية واحدة</item>
+        <item quantity="two">ثانيتان</item>
+        <item quantity="few">%1$d ثوانٍ</item>
+        <item quantity="many">%1$d ثانية</item>
+        <item quantity="other">%1$d ثانية</item>
     </plurals>
 </resources>

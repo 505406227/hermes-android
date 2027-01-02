@@ -206,6 +206,29 @@
     <string name="chat_misc_control_issue_busy_reason">Disponible une fois la tâche en cours terminée</string>
     <string name="chat_misc_reasoning_title">Réflexion</string>
     <string name="chat_misc_reasoning_effort_description">Niveau de réflexion</string>
+    <string name="chat_misc_error_dismiss_notice">Fermer l’avis</string>
+    <string name="chat_misc_error_subtitle_armed">Nouvelle tentative unique prévue dès la reprise</string>
+    <string name="chat_misc_error_subtitle_executing">Vérification de l’accusé de reprise…</string>
+    <string name="chat_misc_error_subtitle_partial_side_effects">Certaines actions ont peut-être déjà été exécutées. Vérifiez d’abord</string>
+    <string name="chat_misc_error_subtitle_draft_returned">Brouillon replacé dans la zone de saisie</string>
+    <string name="chat_misc_error_subtitle_draft_preserved_rate_limit">Brouillon conservé. Non renvoyé automatiquement</string>
+    <string name="chat_misc_retry_invalidated_session_switched">Discussion d’origine quittée. Nouvelle tentative auto annulée</string>
+    <string name="chat_misc_retry_invalidated_network_changed">Connexion modifiée. Reprise annulée. Vérifiez le message d’origine.</string>
+    <string name="chat_misc_retry_invalidated_process_restarted">Application redémarrée. Nouvelle tentative auto en attente annulée</string>
+    <string name="chat_misc_retry_invalidated_expired_after_restart">Délai de reprise expiré. Requête obsolète non envoyée</string>
+    <string name="chat_misc_retry_invalidated_permission_revoked">Autorisation révoquée. Nouvelle tentative auto arrêtée</string>
+    <string name="chat_misc_retry_invalidated_account_switched">Compte changé. Nouvelle tentative auto du compte précédent annulée</string>
+    <string name="chat_misc_retry_invalidated_server_switched">Serveur changé. Nouvelle tentative auto du serveur précédent annulée</string>
+    <string name="chat_misc_retry_invalidated_auth_changed">Connexion ou identifiants modifiés. Nouvelle tentative auto annulée</string>
+    <string name="chat_misc_retry_invalidated_superseded">Nouvelle saisie détectée. Ancienne reprise auto annulée</string>
+    <string name="chat_misc_retry_invalidated_already_applied">La requête d’origine a déjà produit un résultat. Renvoi bloqué</string>
+    <string name="chat_misc_retry_invalidated_duplicate_key">Requête déjà exécutée ou expirée. Doublon bloqué</string>
+    <string name="chat_misc_retry_invalidated_session_gone">Discussion d’origine supprimée ou archivée. Reprise auto annulée</string>
+    <string name="chat_misc_retry_invalidated_policy_disallowed">La stratégie actuelle n’autorise pas la reprise auto</string>
+    <string name="chat_misc_reasoning_collapse">Réduire la réflexion</string>
+    <string name="chat_misc_reasoning_expand">Développer la réflexion</string>
+    <string name="chat_misc_reasoning_segment_label">Segment %1$d</string>
+    <string name="chat_misc_reasoning_segment_toggle_description">Segment de réflexion %1$d, développer ou réduire</string>
     <plurals name="chat_misc_sidebar_scope_assistants">
         <item quantity="one">%1$s assistant</item>
         <item quantity="many">%1$s assistants</item>
@@ -215,5 +238,15 @@
         <item quantity="one">Exécution · %1$s étape</item>
         <item quantity="many">Exécution · %1$s étapes</item>
         <item quantity="other">Exécution · %1$s étapes</item>
+    </plurals>
+    <plurals name="chat_misc_reasoning_segments">
+        <item quantity="one">%1$d segment</item>
+        <item quantity="many">%1$d segments</item>
+        <item quantity="other">%1$d segments</item>
+    </plurals>
+    <plurals name="chat_misc_reasoning_elapsed_seconds">
+        <item quantity="one">%1$d s</item>
+        <item quantity="many">%1$d s</item>
+        <item quantity="other">%1$d s</item>
     </plurals>
 </resources>

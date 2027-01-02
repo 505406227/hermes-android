@@ -206,10 +206,39 @@
     <string name="chat_misc_control_issue_busy_reason">当前任务结束后可用</string>
     <string name="chat_misc_reasoning_title">思考</string>
     <string name="chat_misc_reasoning_effort_description">思考强度</string>
+    <string name="chat_misc_error_dismiss_notice">关闭提示</string>
+    <string name="chat_misc_error_subtitle_armed">已预约恢复后重试一次</string>
+    <string name="chat_misc_error_subtitle_executing">正在核对重试回执…</string>
+    <string name="chat_misc_error_subtitle_partial_side_effects">部分操作可能已生效，请先核对</string>
+    <string name="chat_misc_error_subtitle_draft_returned">原稿已放回输入框</string>
+    <string name="chat_misc_error_subtitle_draft_preserved_rate_limit">原稿已保留，未自动重发</string>
+    <string name="chat_misc_retry_invalidated_session_switched">已离开原会话，自动重试已取消</string>
+    <string name="chat_misc_retry_invalidated_network_changed">连接已变化。预约已取消，请核对原消息。</string>
+    <string name="chat_misc_retry_invalidated_process_restarted">应用重启后已取消未执行的自动重试</string>
+    <string name="chat_misc_retry_invalidated_expired_after_restart">已超过恢复重试有效期，避免补发过期请求</string>
+    <string name="chat_misc_retry_invalidated_permission_revoked">权限或授权已撤销，已立即停止自动重试</string>
+    <string name="chat_misc_retry_invalidated_account_switched">已切换账号，原账号自动重试已失效</string>
+    <string name="chat_misc_retry_invalidated_server_switched">已切换服务器，原服务器自动重试已失效</string>
+    <string name="chat_misc_retry_invalidated_auth_changed">登录态或凭据已变更，原自动重试已失效</string>
+    <string name="chat_misc_retry_invalidated_superseded">检测到新的用户输入，已取消旧的自动重试</string>
+    <string name="chat_misc_retry_invalidated_already_applied">检测到原请求已产生执行结果，已阻止重复发送</string>
+    <string name="chat_misc_retry_invalidated_duplicate_key">该请求已执行或已失效，禁止重复触发</string>
+    <string name="chat_misc_retry_invalidated_session_gone">原会话已删除或归档，自动重试已取消</string>
+    <string name="chat_misc_retry_invalidated_policy_disallowed">当前策略不允许自动重试</string>
+    <string name="chat_misc_reasoning_collapse">收起思考内容</string>
+    <string name="chat_misc_reasoning_expand">展开思考内容</string>
+    <string name="chat_misc_reasoning_segment_label">第 %1$d 段</string>
+    <string name="chat_misc_reasoning_segment_toggle_description">第 %1$d 段思考，展开或收起</string>
     <plurals name="chat_misc_sidebar_scope_assistants">
         <item quantity="other">%1$s 个 Bot</item>
     </plurals>
     <plurals name="chat_misc_process_summary_steps">
         <item quantity="other">执行过程 · %1$s 步</item>
+    </plurals>
+    <plurals name="chat_misc_reasoning_segments">
+        <item quantity="other">%1$d 段</item>
+    </plurals>
+    <plurals name="chat_misc_reasoning_elapsed_seconds">
+        <item quantity="other">%1$d 秒</item>
     </plurals>
 </resources>

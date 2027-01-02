@@ -206,10 +206,39 @@
     <string name="chat_misc_control_issue_busy_reason">現在のタスク終了後に利用できます</string>
     <string name="chat_misc_reasoning_title">思考</string>
     <string name="chat_misc_reasoning_effort_description">思考の強さ</string>
+    <string name="chat_misc_error_dismiss_notice">通知を閉じる</string>
+    <string name="chat_misc_error_subtitle_armed">回復後に 1 回だけ再試行するよう予約済み</string>
+    <string name="chat_misc_error_subtitle_executing">再試行の結果を確認しています…</string>
+    <string name="chat_misc_error_subtitle_partial_side_effects">一部の操作は実行済みの可能性があります。先に確認してください</string>
+    <string name="chat_misc_error_subtitle_draft_returned">下書きを入力欄に戻しました</string>
+    <string name="chat_misc_error_subtitle_draft_preserved_rate_limit">下書きは保持されました。自動では再送信されません</string>
+    <string name="chat_misc_retry_invalidated_session_switched">元の会話から移動したため、自動再試行をキャンセルしました</string>
+    <string name="chat_misc_retry_invalidated_network_changed">接続が変わりました。予約をキャンセルしたため、元のメッセージを確認してください。</string>
+    <string name="chat_misc_retry_invalidated_process_restarted">アプリが再起動されたため、未実行の自動再試行をキャンセルしました</string>
+    <string name="chat_misc_retry_invalidated_expired_after_restart">再試行の有効期限を過ぎたため、古いリクエストは送信しませんでした</string>
+    <string name="chat_misc_retry_invalidated_permission_revoked">権限または許可が取り消されたため、自動再試行を停止しました</string>
+    <string name="chat_misc_retry_invalidated_account_switched">アカウントが切り替わったため、元の自動再試行は無効になりました</string>
+    <string name="chat_misc_retry_invalidated_server_switched">サーバーが切り替わったため、元の自動再試行は無効になりました</string>
+    <string name="chat_misc_retry_invalidated_auth_changed">ログイン状態または認証情報が変更されたため、自動再試行は無効になりました</string>
+    <string name="chat_misc_retry_invalidated_superseded">新しい入力が検出されたため、前の自動再試行をキャンセルしました</string>
+    <string name="chat_misc_retry_invalidated_already_applied">元のリクエストはすでに結果を生じているため、再送信をブロックしました</string>
+    <string name="chat_misc_retry_invalidated_duplicate_key">このリクエストは実行済みまたは無効なため、重複実行をブロックしました</string>
+    <string name="chat_misc_retry_invalidated_session_gone">元の会話が削除またはアーカイブされたため、自動再試行をキャンセルしました</string>
+    <string name="chat_misc_retry_invalidated_policy_disallowed">現在のポリシーでは自動再試行が許可されていません</string>
+    <string name="chat_misc_reasoning_collapse">思考内容を折りたたむ</string>
+    <string name="chat_misc_reasoning_expand">思考内容を展開</string>
+    <string name="chat_misc_reasoning_segment_label">パート %1$d</string>
+    <string name="chat_misc_reasoning_segment_toggle_description">思考パート %1$d、展開または折りたたみ</string>
     <plurals name="chat_misc_sidebar_scope_assistants">
         <item quantity="other">アシスタント %1$s 件</item>
     </plurals>
     <plurals name="chat_misc_process_summary_steps">
         <item quantity="other">実行過程 · %1$s ステップ</item>
+    </plurals>
+    <plurals name="chat_misc_reasoning_segments">
+        <item quantity="other">%1$d パート</item>
+    </plurals>
+    <plurals name="chat_misc_reasoning_elapsed_seconds">
+        <item quantity="other">%1$d 秒</item>
     </plurals>
 </resources>

@@ -206,6 +206,29 @@
     <string name="chat_misc_control_issue_busy_reason">Available after the current task finishes</string>
     <string name="chat_misc_reasoning_title">Thinking</string>
     <string name="chat_misc_reasoning_effort_description">Thinking effort</string>
+    <string name="chat_misc_error_dismiss_notice">Dismiss notice</string>
+    <string name="chat_misc_error_subtitle_armed">Scheduled to retry once when ready</string>
+    <string name="chat_misc_error_subtitle_executing">Checking retry receipt…</string>
+    <string name="chat_misc_error_subtitle_partial_side_effects">Some actions may have already run. Check first</string>
+    <string name="chat_misc_error_subtitle_draft_returned">Draft returned to input</string>
+    <string name="chat_misc_error_subtitle_draft_preserved_rate_limit">Draft kept. Not resent automatically</string>
+    <string name="chat_misc_retry_invalidated_session_switched">Left the original chat. Auto-retry canceled</string>
+    <string name="chat_misc_retry_invalidated_network_changed">Connection changed. Retry canceled. Check the original message.</string>
+    <string name="chat_misc_retry_invalidated_process_restarted">App restarted. Pending auto-retry canceled</string>
+    <string name="chat_misc_retry_invalidated_expired_after_restart">Retry window expired. Stale request not sent</string>
+    <string name="chat_misc_retry_invalidated_permission_revoked">Permission or access revoked. Auto-retry stopped</string>
+    <string name="chat_misc_retry_invalidated_account_switched">Account changed. Previous account’s auto-retry canceled</string>
+    <string name="chat_misc_retry_invalidated_server_switched">Server changed. Previous server’s auto-retry canceled</string>
+    <string name="chat_misc_retry_invalidated_auth_changed">Sign-in or credentials changed. Auto-retry canceled</string>
+    <string name="chat_misc_retry_invalidated_superseded">New input detected. Previous auto-retry canceled</string>
+    <string name="chat_misc_retry_invalidated_already_applied">Original request already produced a result. Resend blocked</string>
+    <string name="chat_misc_retry_invalidated_duplicate_key">Request already ran or expired. Duplicate blocked</string>
+    <string name="chat_misc_retry_invalidated_session_gone">Original chat deleted or archived. Auto-retry canceled</string>
+    <string name="chat_misc_retry_invalidated_policy_disallowed">Current policy does not allow auto-retry</string>
+    <string name="chat_misc_reasoning_collapse">Collapse thinking</string>
+    <string name="chat_misc_reasoning_expand">Expand thinking</string>
+    <string name="chat_misc_reasoning_segment_label">Segment %1$d</string>
+    <string name="chat_misc_reasoning_segment_toggle_description">Thinking segment %1$d, expand or collapse</string>
     <plurals name="chat_misc_sidebar_scope_assistants">
         <item quantity="one">%1$s assistant</item>
         <item quantity="other">%1$s assistants</item>
@@ -213,5 +236,13 @@
     <plurals name="chat_misc_process_summary_steps">
         <item quantity="one">Process · %1$s step</item>
         <item quantity="other">Process · %1$s steps</item>
+    </plurals>
+    <plurals name="chat_misc_reasoning_segments">
+        <item quantity="one">%1$d segment</item>
+        <item quantity="other">%1$d segments</item>
+    </plurals>
+    <plurals name="chat_misc_reasoning_elapsed_seconds">
+        <item quantity="one">%1$d s</item>
+        <item quantity="other">%1$d s</item>
     </plurals>
 </resources>

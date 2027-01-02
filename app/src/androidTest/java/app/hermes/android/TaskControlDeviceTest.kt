@@ -70,7 +70,10 @@ class TaskControlDeviceTest {
             )
         val tapped = mutableListOf<ErrorRecoveryActionKind>()
         ui.setContent {
-            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
+            CompositionLocalProvider(
+                LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f),
+                LocalHermesLocale provides HermesLocale.ZH_CN,
+            ) {
                 HermesTheme {
                     Column(Modifier.width(262.dp).verticalScroll(rememberScrollState())) {
                         ErrorRecoveryCard(report = report, onAction = { tapped.add(it.kind) }, onDismiss = {})
@@ -90,20 +93,14 @@ class TaskControlDeviceTest {
             ).assertCountEquals(0)
         assertTrue(report.actions.any { it.kind == ErrorRecoveryActionKind.INSPECT_PARTIAL_RESULTS })
         val primary = requireNotNull(selectPrimaryPillAction(report))
-        assertTrue(primary.kind != ErrorRecoveryActionKind.RETRY_IN_PLACE)
+        assertEquals(ErrorRecoveryActionKind.SWITCH_MODEL, primary.kind)
         val layouts = mutableListOf<TextLayoutResult>()
         ui
             .onNodeWithTag("error-action:${primary.kind.name}")
             .performScrollTo()
             .assertIsDisplayed()
             .performClick()
-        val resources =
-            InstrumentationRegistry
-                .getInstrumentation()
-                .targetContext
-                .forHermesLocale(HermesLocale.ZH_CN)
-                .resources
-        val expectedLabel = compactErrorActionLabel(primary.kind, resources)
+        val expectedLabel = "换模型"
         ui
             .onNodeWithText(expectedLabel, useUnmergedTree = true)
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }

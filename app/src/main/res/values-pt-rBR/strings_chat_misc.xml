@@ -206,6 +206,29 @@
     <string name="chat_misc_control_issue_busy_reason">Disponível após o término da tarefa atual</string>
     <string name="chat_misc_reasoning_title">Raciocínio</string>
     <string name="chat_misc_reasoning_effort_description">Nível de raciocínio</string>
+    <string name="chat_misc_error_dismiss_notice">Fechar aviso</string>
+    <string name="chat_misc_error_subtitle_armed">Agendado para tentar novamente uma vez quando pronto</string>
+    <string name="chat_misc_error_subtitle_executing">Verificando o comprovante da nova tentativa…</string>
+    <string name="chat_misc_error_subtitle_partial_side_effects">Algumas ações podem já ter sido executadas. Verifique antes</string>
+    <string name="chat_misc_error_subtitle_draft_returned">Rascunho devolvido ao campo de entrada</string>
+    <string name="chat_misc_error_subtitle_draft_preserved_rate_limit">Rascunho mantido. Não foi reenviado automaticamente</string>
+    <string name="chat_misc_retry_invalidated_session_switched">Você saiu da conversa original. Nova tentativa automática cancelada</string>
+    <string name="chat_misc_retry_invalidated_network_changed">A conexão mudou. Agendamento cancelado. Verifique a mensagem original.</string>
+    <string name="chat_misc_retry_invalidated_process_restarted">O app foi reiniciado. Nova tentativa automática pendente cancelada</string>
+    <string name="chat_misc_retry_invalidated_expired_after_restart">A janela de nova tentativa expirou. Solicitação antiga não enviada</string>
+    <string name="chat_misc_retry_invalidated_permission_revoked">Permissão ou acesso revogado. Nova tentativa automática interrompida</string>
+    <string name="chat_misc_retry_invalidated_account_switched">Conta alterada. Nova tentativa automática da conta anterior cancelada</string>
+    <string name="chat_misc_retry_invalidated_server_switched">Servidor alterado. Nova tentativa automática do servidor anterior cancelada</string>
+    <string name="chat_misc_retry_invalidated_auth_changed">O login ou as credenciais mudaram. Nova tentativa automática cancelada</string>
+    <string name="chat_misc_retry_invalidated_superseded">Nova entrada detectada. Nova tentativa automática anterior cancelada</string>
+    <string name="chat_misc_retry_invalidated_already_applied">A solicitação original já produziu um resultado. Reenvio bloqueado</string>
+    <string name="chat_misc_retry_invalidated_duplicate_key">A solicitação já foi executada ou expirou. Duplicação bloqueada</string>
+    <string name="chat_misc_retry_invalidated_session_gone">Conversa original excluída ou arquivada. Nova tentativa automática cancelada</string>
+    <string name="chat_misc_retry_invalidated_policy_disallowed">A política atual não permite nova tentativa automática</string>
+    <string name="chat_misc_reasoning_collapse">Recolher raciocínio</string>
+    <string name="chat_misc_reasoning_expand">Expandir raciocínio</string>
+    <string name="chat_misc_reasoning_segment_label">Segmento %1$d</string>
+    <string name="chat_misc_reasoning_segment_toggle_description">Segmento de raciocínio %1$d, expandir ou recolher</string>
     <plurals name="chat_misc_sidebar_scope_assistants">
         <item quantity="one">%1$s assistente</item>
         <item quantity="many">%1$s assistentes</item>
@@ -215,5 +238,15 @@
         <item quantity="one">Processo · %1$s etapa</item>
         <item quantity="many">Processo · %1$s etapas</item>
         <item quantity="other">Processo · %1$s etapas</item>
+    </plurals>
+    <plurals name="chat_misc_reasoning_segments">
+        <item quantity="one">%1$d segmento</item>
+        <item quantity="many">%1$d segmentos</item>
+        <item quantity="other">%1$d segmentos</item>
+    </plurals>
+    <plurals name="chat_misc_reasoning_elapsed_seconds">
+        <item quantity="one">%1$d s</item>
+        <item quantity="many">%1$d s</item>
+        <item quantity="other">%1$d s</item>
     </plurals>
 </resources>

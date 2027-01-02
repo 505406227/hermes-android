@@ -36,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -56,6 +57,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import java.util.WeakHashMap
 
 private const val GRANT_PERMISSION_PROMPT_HISTORY_PREFS = "mobile_grant_perm_prompt_history_v1"
 
@@ -192,11 +194,10 @@ private fun decodeSafFolderCandidate(raw: String): Pair<SafFolderPlaceholderKind
             afterTree.contains('/') -> afterTree.substringAfterLast('/')
             else -> afterTree
         }.trim()
-    return when {
-        candidate.isEmpty() -> SafFolderPlaceholderKind.AUTHORIZED_DEFAULT to ""
-        afterColon.isEmpty() && candidate.equals("primary", ignoreCase = true) ->
-            SafFolderPlaceholderKind.INTERNAL_STORAGE to ""
-        else -> null to candidate
+    return if (candidate.isEmpty()) {
+        SafFolderPlaceholderKind.AUTHORIZED_DEFAULT to ""
+    } else {
+        null to candidate
     }
 }
 
@@ -220,6 +221,34 @@ internal fun persistedSafFolderLabel(raw: String): String {
         SafFolderPlaceholderKind.INTERNAL_STORAGE -> "primary"
         SafFolderPlaceholderKind.AUTHORIZED_DEFAULT -> "folder"
         null -> candidate
+    }
+}
+
+private val safFolderPlaceholderCache = WeakHashMap<Context, MutableMap<Int, Set<String>>>()
+
+private fun knownSafFolderPlaceholders(
+    context: Context,
+    resId: Int,
+): Set<String> {
+    val cacheKey = context.applicationContext ?: context
+    synchronized(safFolderPlaceholderCache) {
+        safFolderPlaceholderCache[cacheKey]?.get(resId)?.let { return it }
+    }
+    val resolved =
+        buildSet {
+            HermesLocale.explicitLocales.forEach { loc ->
+                runCatching { cacheKey.forHermesLocale(loc).resources.getString(resId) }
+                    .getOrNull()
+                    ?.let(::add)
+            }
+        }
+    return if (resolved.isNotEmpty()) {
+        synchronized(safFolderPlaceholderCache) {
+            val perRes = safFolderPlaceholderCache.getOrPut(cacheKey) { mutableMapOf() }
+            perRes.getOrPut(resId) { resolved }
+        }
+    } else {
+        resolved
     }
 }
 
@@ -253,9 +282,7 @@ internal fun formatPersistedFolderDisplayLabel(
     val isKnownPlaceholder =
         isCanonicalToken ||
             trimmed == localized ||
-            HermesLocale.explicitLocales.any { loc ->
-                runCatching { context.forHermesLocale(loc).resources.getString(resId) }.getOrNull() == trimmed
-            }
+            trimmed in knownSafFolderPlaceholders(context, resId)
     return if (isKnownPlaceholder) localized else storedLabel
 }
 
@@ -1878,7 +1905,8 @@ internal fun rememberMobileGrantPermissionController(
 ): MobileGrantPermissionController {
     val context = LocalContext.current
     val locale = LocalHermesLocale.current
-    val localizedRes = remember(context, locale) { context.forHermesLocale(locale).resources }
+    val configuration = LocalConfiguration.current
+    val localizedRes = remember(context, locale, configuration) { context.forHermesLocale(locale).resources }
     val activity = LocalActivity.current ?: context.findGrantHostActivityOrNull()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var refreshTick by remember { mutableIntStateOf(0) }

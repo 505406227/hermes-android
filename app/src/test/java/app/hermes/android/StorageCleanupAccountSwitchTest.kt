@@ -851,4 +851,125 @@ class StorageCleanupAccountSwitchTest {
             assertTrue(dbTranscripts.deleteCalls.isEmpty())
             assertTrue(dbSearch.deleteCalls.isEmpty())
         }
+
+    @Test
+    fun manualStorageCleanupRemovesEligibleLegacyRecordsAndPreservesUnindexedAndActiveDrafts() =
+        runBlocking {
+            val ctx = CleanerTestContext(tempDir)
+            val scope = scopeFor("synth-u52")
+            val chat = ChatPreferences.of(ctx.getSharedPreferences(scope.chatFile, Context.MODE_PRIVATE))
+            // Unindexed drafts are intentionally preserved rather than guessed or auto-deleted.
+            val unindexedDraftKey = "mo_composer_draft:session:mo-bot/synth-bot/sess-u52-001"
+            val unindexedDraftText =
+                "Sample-B line 1: keep draft context\n" +
+                    "Sample-B line 2: multi-line note\n" +
+                    "Sample-B line 3: verify utf-8 text\n" +
+                    "Sample-B line 4: do not auto-delete"
+            val activeDraftKey = "mo_composer_draft:new"
+            val activeDraftText = "active composer draft"
+            val orphanRunId = "run-orphan-u52-001"
+            val corruptText = "{corrupt-draft-backup-u52"
+            val corruptKey = draftBackupKey(corruptText)
+            val expectedOrphanBytes =
+                "last_run_id".encodeToByteArray().size.toLong() +
+                    orphanRunId.encodeToByteArray().size.toLong()
+            val expectedCorruptBytes =
+                corruptKey.encodeToByteArray().size.toLong() +
+                    corruptText.encodeToByteArray().size.toLong()
+
+            chat
+                .edit()
+                .putString(unindexedDraftKey, unindexedDraftText)
+                .putString(activeDraftKey, activeDraftText)
+                .putString("last_run_id", orphanRunId)
+                .putString(corruptKey, corruptText)
+                .commit()
+            assertFalse(chat.contains(KEY_SESSIONS))
+            assertFalse(chat.contains("session_id"))
+
+            val db = RecordingSearchDb(previewCount = 2, bodyCount = 3)
+            val search = LocalSessionSearch.forTestingDatabase(db = db, owner = scope.key)
+            val offlineChat = OfflineContent(scope.key, revision = 0L, previews = 2, bodies = 3)
+
+            val workbench = WorkspaceReadStores(ctx, scope.key)
+            val beforeStores = ctx.stores.keys.toSet()
+            val workspaceCache = workbench.forProfile("default")
+            val workspaceKey = (ctx.stores.keys - beforeStores).single { it.endsWith(".default") }
+            val workspacePrefs = ctx.stores.getValue(workspaceKey)
+            workspacePrefs
+                .edit()
+                .putString("workspace.data.sess-u52-001", "cached-workspace-preview")
+                .putLong("workspace.time.sess-u52-001", 100L)
+                .putBoolean("workspace.denied.secret", true)
+                .commit()
+            assertEquals(1, workspaceCache.offlineCount())
+
+            val cleaner = LegacyRecordsCleaner(ctx, scope, LocalDataMigration(ctx))
+            val reviewed = cleaner.inspect()
+            assertFalse(reviewed.incomplete)
+            assertEquals(scope.key, reviewed.ownerKey)
+            assertEquals(
+                listOf(LegacyRecordCategory.OrphanedLastRunKey, LegacyRecordCategory.DamagedDraftCopies),
+                reviewed.groups.map { it.category },
+            )
+            assertEquals(2, reviewed.totalItems)
+            assertEquals(expectedOrphanBytes + expectedCorruptBytes, reviewed.totalLogicalBytes)
+
+            val removal = cleaner.clean(reviewed) { true }
+            assertEquals(2, removal.removedItems)
+            assertEquals(0, removal.protectedOrChangedItems)
+            assertEquals(0, removal.failedItems)
+            assertEquals(0L, removal.removedFileBytes)
+            assertEquals(expectedOrphanBytes + expectedCorruptBytes, removal.removedLogicalBytes)
+
+            assertTrue(
+                clearOfflinePart(
+                    part = OfflinePart.Transcripts,
+                    chat = offlineChat,
+                    workspaceRows = null,
+                    photos = null,
+                    search = search,
+                    workbench = workbench,
+                    photoStore = null,
+                    current = { true },
+                ),
+            )
+            assertTrue(
+                clearOfflinePart(
+                    part = OfflinePart.Search,
+                    chat = offlineChat,
+                    workspaceRows = null,
+                    photos = null,
+                    search = search,
+                    workbench = workbench,
+                    photoStore = null,
+                    current = { true },
+                ),
+            )
+            assertTrue(
+                clearOfflinePart(
+                    part = OfflinePart.Workspace,
+                    chat = null,
+                    workspaceRows = 1,
+                    photos = null,
+                    search = search,
+                    workbench = workbench,
+                    photoStore = null,
+                    current = { true },
+                ),
+            )
+
+            assertEquals(listOf("transcript_previews", "bodies"), db.deleteCalls)
+            assertEquals(0, workspaceCache.offlineCount())
+            assertEquals(null, workspaceCache.peek("sess-u52-001"))
+            assertEquals(0L, workspaceCache.confirmedAt("sess-u52-001"))
+            assertTrue(workspaceCache.isBlocked("secret"))
+
+            assertFalse(chat.contains("last_run_id"))
+            assertFalse(chat.contains(corruptKey))
+            assertFalse(chat.contains(KEY_SESSIONS))
+            assertEquals(setOf(unindexedDraftKey, activeDraftKey), chat.all.keys)
+            assertEquals(unindexedDraftText, chat.getString(unindexedDraftKey, null))
+            assertEquals(activeDraftText, chat.getString(activeDraftKey, null))
+        }
 }
