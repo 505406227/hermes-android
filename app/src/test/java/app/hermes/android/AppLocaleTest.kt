@@ -335,6 +335,20 @@ class AppLocaleTest {
     }
 
     @Test
+    fun testXmlResourcesFormatsArabicNumeralsConsistentlyAcrossJdkCldr() {
+        assertEquals("ar", HermesLocale.AR.pinnedResourceLocale().toLanguageTag())
+        assertEquals(
+            "٣ استدعاءات أدوات",
+            TestXmlResources.getQuantityString(HermesLocale.AR, R.plurals.progress_tool_calls, 3, 3),
+        )
+        assertTrue(
+            TestXmlResources
+                .getString(HermesLocale.AR, R.string.sys_misc_weekly_review_holiday_pause, 2027)
+                .contains("٢٠٢٧"),
+        )
+    }
+
+    @Test
     fun xmlStringsResolveAllParityKeysAcrossZhCnEnArAndExtraLocalesWithoutFormatErrors() {
         val parityKeys = parseStringResources(File(TestXmlResources.resDir, "values/strings_parity.xml")).keys
         assertEquals(813, parityKeys.count { it.startsWith("parity_") })

@@ -811,6 +811,7 @@ class MobileGrantPolicyLabelsTest {
                 listOf(
                     formatSafFolderLabel("content://com.android.externalstorage.documents/tree/primary%3A", res),
                     formatSafFolderLabel("primary:", res),
+                    formatSafFolderLabel("primary:/", res),
                     formatSafFolderLabel("primary", res),
                     formatSafFolderLabel("", res),
                 )
@@ -835,6 +836,20 @@ class MobileGrantPolicyLabelsTest {
                     res,
                 ),
             )
+            assertEquals(
+                "primary",
+                formatSafFolderLabel(
+                    "content://com.android.externalstorage.documents/tree/primary%3AProjects%2Fprimary",
+                    res,
+                ),
+            )
+            assertEquals(
+                "primary",
+                formatSafFolderLabel(
+                    "content://com.android.externalstorage.documents/tree/primary%3Aprimary",
+                    res,
+                ),
+            )
         }
 
         val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
@@ -854,10 +869,80 @@ class MobileGrantPolicyLabelsTest {
             "内部存储",
             formatSafFolderLabel("content://com.android.externalstorage.documents/tree/primary%3A", zhRes),
         )
+        assertEquals("内部存储", formatSafFolderLabel("primary:/", zhRes))
+        assertEquals(
+            "primary",
+            formatSafFolderLabel(
+                "content://com.android.externalstorage.documents/tree/primary%3AProjects%2Fprimary",
+                zhRes,
+            ),
+        )
+        assertEquals(
+            "primary",
+            formatSafFolderLabel("content://com.android.externalstorage.documents/tree/primary%3Aprimary", zhRes),
+        )
         assertEquals("授权文件夹", formatSafFolderLabel("", zhRes))
         assertEquals(
             "Documents",
             formatSafFolderLabel("content://com.android.externalstorage.documents/tree/primary%3ADocuments", zhRes),
+        )
+    }
+
+    @Test
+    fun persistedSafFolderPlaceholdersReLocalizeWithoutOverwritingRealOrCustomNames() {
+        val multiCtx = TestXmlResources.multiLocaleContext()
+        val rootUri = "content://com.android.externalstorage.documents/tree/primary%3A"
+        val docsUri = "content://com.android.externalstorage.documents/tree/primary%3ADocuments"
+        val realPrimarySub =
+            "content://com.android.externalstorage.documents/tree/primary%3AProjects%2Fprimary"
+
+        assertEquals("primary", persistedSafFolderLabel(rootUri))
+        assertEquals("primary", persistedSafFolderLabel("primary:/"))
+        assertEquals("folder", persistedSafFolderLabel(""))
+        assertEquals("Documents", persistedSafFolderLabel(docsUri))
+        assertEquals("primary", persistedSafFolderLabel(realPrimarySub))
+
+        val enRes = TestXmlResources.resourcesFor(HermesLocale.EN)
+        val arRes = TestXmlResources.resourcesFor(HermesLocale.AR)
+        val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+
+        for (stored in listOf("内部存储", "Interner Speicher", "primary", "")) {
+            assertEquals(
+                "Internal storage",
+                formatPersistedFolderDisplayLabel(rootUri, stored, multiCtx, enRes),
+            )
+            assertEquals(
+                "التخزين الداخلي",
+                formatPersistedFolderDisplayLabel(rootUri, stored, multiCtx, arRes),
+            )
+            assertEquals(
+                "内部存储",
+                formatPersistedFolderDisplayLabel(rootUri, stored, multiCtx, zhRes),
+            )
+        }
+        assertEquals(
+            "MyWorkDrive",
+            formatPersistedFolderDisplayLabel(rootUri, "MyWorkDrive", multiCtx, enRes),
+        )
+        assertEquals(
+            "LegacyDocs",
+            formatPersistedFolderDisplayLabel(docsUri, "LegacyDocs", multiCtx, enRes),
+        )
+        assertEquals(
+            "Authorized folder",
+            formatPersistedFolderDisplayLabel("", "授权文件夹", multiCtx, enRes),
+        )
+        assertEquals(
+            "primary",
+            formatPersistedFolderDisplayLabel(realPrimarySub, "primary", multiCtx, enRes),
+        )
+        assertEquals(
+            "primary",
+            formatPersistedFolderDisplayLabel(realPrimarySub, "primary", multiCtx, arRes),
+        )
+        assertEquals(
+            "primary",
+            formatPersistedFolderDisplayLabel(realPrimarySub, "primary", multiCtx, zhRes),
         )
     }
 }

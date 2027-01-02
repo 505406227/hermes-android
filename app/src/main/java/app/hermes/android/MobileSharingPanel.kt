@@ -914,7 +914,7 @@ internal fun MobileSharingControls(
                     folderStatus = "不允许选择应用私有目录，请选择外部共享文件夹。"
                     return@rememberLauncherForActivityResult
                 }
-                val label = formatSafFolderLabel(uri.toString(), localized.resources)
+                val persistedLabel = persistedSafFolderLabel(uri.toString())
                 val folders = PhoneFolders(context)
                 val synced =
                     runCatching {
@@ -924,7 +924,7 @@ internal fun MobileSharingControls(
                                     owner = folderOwner,
                                     profile = profile,
                                     treeUri = uri.toString(),
-                                    label = label,
+                                    label = persistedLabel,
                                     writable = true,
                                     siteKey = folderSiteKey,
                                     allowBatchWrites = false,
@@ -935,7 +935,7 @@ internal fun MobileSharingControls(
                                     owner = folderOwner,
                                     profile = profile,
                                     treeUri = uri.toString(),
-                                    label = label,
+                                    label = persistedLabel,
                                     writable = false,
                                     siteKey = folderSiteKey,
                                     allowBatchWrites = false,
@@ -953,7 +953,14 @@ internal fun MobileSharingControls(
                         runCatching { account.api.nativeGateway.forgetPhoneAccess(profile) }
                         grantedFolders = folderManager.listFolders(folderOwner, profile)
                         val modeText = if (it.writable) "可读写" else "只读"
-                        folderStatus = "已授权文件夹「${it.label}」（$modeText）"
+                        val displayLabel =
+                            formatPersistedFolderDisplayLabel(
+                                it.treeUri,
+                                it.label,
+                                context,
+                                localized.resources,
+                            )
+                        folderStatus = "已授权文件夹「$displayLabel」（$modeText）"
                     }.onFailure {
                         folderStatus = "无法持久化该文件夹权限，请重新选择。"
                     }
@@ -1924,18 +1931,25 @@ internal fun MobileSharingControls(
             }
         }
         for (folder in grantedFolders) {
+            val displayLabel =
+                formatPersistedFolderDisplayLabel(
+                    folder.treeUri,
+                    folder.label,
+                    context,
+                    localized.resources,
+                )
             Row(modifier = Modifier.fillMaxWidth()) {
                 val modeLabel =
                     localized.getString(
                         if (folder.writable) R.string.sharing_folder_rw else R.string.sharing_folder_ro,
                     )
                 Text(
-                    localized.getString(R.string.sharing_folder_row, folder.label, modeLabel),
+                    localized.getString(R.string.sharing_folder_row, displayLabel, modeLabel),
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.weight(1f),
                 )
                 if (folder.writable) {
-                    val downgradeCd = localized.getString(R.string.sharing_folder_downgrade_cd, folder.label)
+                    val downgradeCd = localized.getString(R.string.sharing_folder_downgrade_cd, displayLabel)
                     TextButton(
                         onClick = {
                             val folders = PhoneFolders(context)
@@ -1948,7 +1962,7 @@ internal fun MobileSharingControls(
                                         runCatching { folders.revokeWrites(current) }.exceptionOrNull()
                                     }
                             if (revokeError != null) {
-                                folderStatus = "无法将「${folder.label}」降为只读：${revokeError.message ?: "请重试"}"
+                                folderStatus = "无法将「$displayLabel」降为只读：${revokeError.message ?: "请重试"}"
                                 return@TextButton
                             }
                             folderManager.downgradeFolderToReadOnly(folder.id)
@@ -1956,12 +1970,12 @@ internal fun MobileSharingControls(
                             val remaining = folderManager.listFolders(folderOwner, profile)
                             grantedFolders = remaining
                             syncFolderChangeToGrants(remainingFolders = remaining)
-                            folderStatus = "已将「${folder.label}」降为只读"
+                            folderStatus = "已将「$displayLabel」降为只读"
                         },
                         modifier = Modifier.semantics { contentDescription = downgradeCd },
                     ) { Text(localized.getString(R.string.sharing_folder_downgrade)) }
                 }
-                val revokeCd = localized.getString(R.string.sharing_folder_revoke_cd, folder.label)
+                val revokeCd = localized.getString(R.string.sharing_folder_revoke_cd, displayLabel)
                 TextButton(
                     onClick = {
                         val folders = PhoneFolders(context)
@@ -1974,7 +1988,7 @@ internal fun MobileSharingControls(
                                     runCatching { folders.remove(current) }.exceptionOrNull()
                                 }
                         if (removeError != null) {
-                            folderStatus = "无法撤销「${folder.label}」目录授权：${removeError.message ?: "请重试"}"
+                            folderStatus = "无法撤销「$displayLabel」目录授权：${removeError.message ?: "请重试"}"
                             return@TextButton
                         }
                         folderManager.revokeFolder(folder.id)
@@ -1982,7 +1996,7 @@ internal fun MobileSharingControls(
                         val remaining = folderManager.listFolders(folderOwner, profile)
                         grantedFolders = remaining
                         syncFolderChangeToGrants(removedTreeUri = folder.treeUri, remainingFolders = remaining)
-                        folderStatus = "已撤销「${folder.label}」目录授权"
+                        folderStatus = "已撤销「$displayLabel」目录授权"
                     },
                     modifier = Modifier.semantics { contentDescription = revokeCd },
                 ) { Text(localized.getString(R.string.sharing_folder_revoke)) }

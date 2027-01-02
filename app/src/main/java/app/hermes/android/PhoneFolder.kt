@@ -3,7 +3,6 @@ package app.hermes.android
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
-import android.content.res.Resources
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
@@ -701,7 +700,6 @@ internal fun syncMultiFolderRootsForGrant(
     site: String,
     hasOsWritePermission: (String) -> Boolean,
     writableRegrantRoots: Set<String> = emptySet(),
-    resources: Resources,
 ) {
     if (site.isBlank()) {
         throw IllegalStateException("缺少服务器地址，无法同步共享文件夹状态。")
@@ -728,7 +726,7 @@ internal fun syncMultiFolderRootsForGrant(
                     owner = owner,
                     profile = profile,
                     treeUri = rootUri,
-                    label = formatSafFolderLabel(rootUri, resources),
+                    label = persistedSafFolderLabel(rootUri),
                     writable = writable,
                     siteKey = site,
                     allowBatchWrites = false,
@@ -1365,7 +1363,6 @@ internal fun syncPhoneFolderWithFilesGrant(
                     site = subject.normalizedOrigin,
                     hasOsWritePermission = { it in writableUris },
                     writableRegrantRoots = regrantedWritableRoots,
-                    resources = context.currentHermesResources(),
                 )
                 if (!legacyOwnedByOtherOrigin) {
                     val ops = activePermit.effectiveSupportedOperations()

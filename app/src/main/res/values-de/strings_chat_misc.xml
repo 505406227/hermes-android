@@ -193,7 +193,7 @@
     <string name="chat_misc_error_action_check_config">Konfig prüfen</string>
     <string name="chat_misc_error_action_restart_service">Dienst neu starten</string>
     <string name="chat_misc_error_action_view_storage">Speicher</string>
-    <string name="chat_misc_error_action_open_grants">Berechtigen</string>
+    <string name="chat_misc_error_action_open_grants">Freigeben</string>
     <string name="chat_misc_error_action_new_chat">Neuer Chat</string>
     <string name="chat_misc_error_action_view_logs">Logs</string>
     <string name="chat_misc_error_action_diagnose">Diagnose</string>

@@ -156,25 +156,36 @@ internal fun missingWritableFolderLabels(
     return missing.map { formatSafFolderLabel(it, resources) }.distinct()
 }
 
-internal fun formatSafFolderLabel(
-    raw: String,
-    resources: Resources,
-): String {
+internal enum class SafFolderPlaceholderKind {
+    INTERNAL_STORAGE,
+    AUTHORIZED_DEFAULT,
+}
+
+private fun decodeSafFolderCandidate(raw: String): Pair<SafFolderPlaceholderKind?, String> {
     val decoded =
         runCatching { URLDecoder.decode(raw, StandardCharsets.UTF_8.name()) }
             .getOrDefault(raw)
             .trim()
-    if (decoded.isEmpty()) return resources.getString(R.string.grants_folder_authorized_default)
+    if (decoded.isEmpty()) return SafFolderPlaceholderKind.AUTHORIZED_DEFAULT to ""
     val afterTree =
         if (decoded.contains("/tree/")) {
             decoded.substringAfterLast("/tree/").substringBefore("/document/")
         } else {
             decoded
         }
-    if (afterTree.equals("primary:", ignoreCase = true) || afterTree.equals("primary", ignoreCase = true)) {
-        return resources.getString(R.string.grants_folder_internal_storage)
-    }
+    val trimmedTree = afterTree.trim('/', ' ')
     val afterColon = afterTree.substringAfterLast(':').trim('/', ' ')
+    val isPrimaryRootPlaceholder =
+        trimmedTree.equals("primary:", ignoreCase = true) ||
+            trimmedTree.equals("primary", ignoreCase = true) ||
+            (
+                afterTree.contains(':') &&
+                    afterColon.isEmpty() &&
+                    afterTree.substringBeforeLast(':').trim('/', ' ').equals("primary", ignoreCase = true)
+            )
+    if (isPrimaryRootPlaceholder) {
+        return SafFolderPlaceholderKind.INTERNAL_STORAGE to ""
+    }
     val candidate =
         when {
             afterColon.isNotEmpty() -> afterColon.substringAfterLast('/')
@@ -182,10 +193,69 @@ internal fun formatSafFolderLabel(
             else -> afterTree
         }.trim()
     return when {
-        candidate.isEmpty() -> resources.getString(R.string.grants_folder_authorized_default)
-        candidate.equals("primary", ignoreCase = true) -> resources.getString(R.string.grants_folder_internal_storage)
-        else -> candidate
+        candidate.isEmpty() -> SafFolderPlaceholderKind.AUTHORIZED_DEFAULT to ""
+        afterColon.isEmpty() && candidate.equals("primary", ignoreCase = true) ->
+            SafFolderPlaceholderKind.INTERNAL_STORAGE to ""
+        else -> null to candidate
     }
+}
+
+internal fun classifySafFolderPlaceholder(raw: String): SafFolderPlaceholderKind? = decodeSafFolderCandidate(raw).first
+
+internal fun formatSafFolderLabel(
+    raw: String,
+    resources: Resources,
+): String {
+    val (placeholder, candidate) = decodeSafFolderCandidate(raw)
+    return when (placeholder) {
+        SafFolderPlaceholderKind.INTERNAL_STORAGE -> resources.getString(R.string.grants_folder_internal_storage)
+        SafFolderPlaceholderKind.AUTHORIZED_DEFAULT -> resources.getString(R.string.grants_folder_authorized_default)
+        null -> candidate
+    }
+}
+
+internal fun persistedSafFolderLabel(raw: String): String {
+    val (placeholder, candidate) = decodeSafFolderCandidate(raw)
+    return when (placeholder) {
+        SafFolderPlaceholderKind.INTERNAL_STORAGE -> "primary"
+        SafFolderPlaceholderKind.AUTHORIZED_DEFAULT -> "folder"
+        null -> candidate
+    }
+}
+
+internal fun formatPersistedFolderDisplayLabel(
+    treeUri: String,
+    storedLabel: String,
+    context: Context,
+    resources: Resources = context.resources,
+): String {
+    val placeholderKind = classifySafFolderPlaceholder(treeUri)
+        ?: return storedLabel.takeIf { it.isNotBlank() } ?: formatSafFolderLabel(treeUri, resources)
+    val trimmed = storedLabel.trim()
+    val resId =
+        if (placeholderKind == SafFolderPlaceholderKind.INTERNAL_STORAGE) {
+            R.string.grants_folder_internal_storage
+        } else {
+            R.string.grants_folder_authorized_default
+        }
+    val localized = resources.getString(resId)
+    val isCanonicalToken =
+        trimmed.isEmpty() ||
+            (
+                placeholderKind == SafFolderPlaceholderKind.INTERNAL_STORAGE &&
+                    (trimmed.equals("primary", ignoreCase = true) || trimmed.equals("primary:", ignoreCase = true))
+            ) ||
+            (
+                placeholderKind == SafFolderPlaceholderKind.AUTHORIZED_DEFAULT &&
+                    trimmed.equals("folder", ignoreCase = true)
+            )
+    val isKnownPlaceholder =
+        isCanonicalToken ||
+            trimmed == localized ||
+            HermesLocale.explicitLocales.any { loc ->
+                runCatching { context.forHermesLocale(loc).resources.getString(resId) }.getOrNull() == trimmed
+            }
+    return if (isKnownPlaceholder) localized else storedLabel
 }
 
 internal fun formatLocalHealthSourceLabels(
@@ -1875,6 +1945,7 @@ internal fun rememberMobileGrantPermissionController(
             } else if (owner != null && profile != null && siteKey != null) {
                 val manager = MultiFolderStorageManager(AndroidStorageGrantBackend(context))
                 val folders = PhoneFolders(context)
+                val persistedLabel = persistedSafFolderLabel(uri.toString())
                 val synced =
                     runCatching {
                         val added =
@@ -1883,7 +1954,7 @@ internal fun rememberMobileGrantPermissionController(
                                     owner = owner,
                                     profile = profile,
                                     treeUri = uri.toString(),
-                                    label = label,
+                                    label = persistedLabel,
                                     writable = true,
                                     siteKey = siteKey,
                                     allowBatchWrites = false,
@@ -1893,7 +1964,7 @@ internal fun rememberMobileGrantPermissionController(
                                     owner = owner,
                                     profile = profile,
                                     treeUri = uri.toString(),
-                                    label = label,
+                                    label = persistedLabel,
                                     writable = false,
                                     siteKey = siteKey,
                                     allowBatchWrites = false,
@@ -1912,9 +1983,16 @@ internal fun rememberMobileGrantPermissionController(
                             localizedRes.getString(
                                 if (granted.writable) R.string.grants_folder_mode_read_write else R.string.grants_folder_mode_read_only,
                             )
+                        val displayLabel =
+                            formatPersistedFolderDisplayLabel(
+                                granted.treeUri,
+                                granted.label,
+                                context,
+                                localizedRes,
+                            )
                         lastNotice =
                             GrantPermissionNotice.Folder(
-                                localizedRes.getString(R.string.grants_folder_granted, granted.label, modeText),
+                                localizedRes.getString(R.string.grants_folder_granted, displayLabel, modeText),
                             )
                         onFolderPicked?.invoke(granted.treeUri)
                         refreshTick++

@@ -188,8 +188,10 @@ private fun MobileScopedAction.AlarmCreate.weeklyReview(
     reasonText: String,
     context: Context,
 ): MobileActionReview {
-    if (locale == HermesLocale.ZH_CN) return review(zone, deadline, reason, reasonText, existing = null)
     val res = context.forHermesLocale(locale).resources
+    if (locale == HermesLocale.ZH_CN) {
+        return review(zone, deadline, reason, reasonText, existing = null, locale = locale, resources = res)
+    }
 
     fun isolate(value: String) = if (locale.isRtl) "\u2068$value\u2069" else value
 

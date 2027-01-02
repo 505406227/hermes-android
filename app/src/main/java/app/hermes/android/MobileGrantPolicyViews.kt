@@ -546,6 +546,11 @@ internal fun MobileGrantPolicyOverview(
         }
 
         // Card 1: 已授权（N）
+        val localeConfiguration = LocalConfiguration.current
+        val localeResources =
+            remember(context, locale, localeConfiguration) {
+                context.forHermesLocale(locale).resources
+            }
         if (grantedCapabilities.isNotEmpty()) {
             Column(
                 modifier = Modifier.fillMaxWidth().testTag("mobile-grants-active-section"),
@@ -573,7 +578,7 @@ internal fun MobileGrantPolicyOverview(
                                         missingWritableFolderLabels(
                                             primary.dataScope.fileRoots,
                                             writableUris,
-                                            context.forHermesLocale(locale).resources,
+                                            localeResources,
                                         )
                                     } else {
                                         emptyList()
@@ -1877,8 +1882,9 @@ internal fun MobileGrantEditorDialog(
         onDismiss()
     }
     val permissionLocale = LocalHermesLocale.current
+    val permissionConfiguration = LocalConfiguration.current
     val permissionResources =
-        remember(permissionDialogContext, permissionLocale) {
+        remember(permissionDialogContext, permissionLocale, permissionConfiguration) {
             permissionDialogContext.forHermesLocale(permissionLocale).resources
         }
     val nonWritableFolderLabels =
