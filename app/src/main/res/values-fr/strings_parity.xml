@@ -828,8 +828,8 @@
     <string name="parity_keep_awake_lease_2h">2 h</string>
     <string name="parity_keep_awake_power_save_label">Suspendre en économie d’énergie</string>
     <string name="parity_keep_awake_battery_label">Seuil batterie faible (non branché)</string>
-    <string name="parity_keep_awake_battery_hint">Sans limite pendant la charge</string>
-    <string name="parity_keep_awake_status_label">État</string>
+    <string name="parity_keep_awake_battery_hint">Non appliqué pendant la charge</string>
+    <string name="parity_keep_awake_status_label">État : %1$s</string>
     <string name="parity_keep_awake_status_idle">Inactif</string>
     <string name="parity_keep_awake_status_screen">Maintien d’écran actif</string>
     <string name="parity_keep_awake_status_cpu">Verrou CPU actif</string>
@@ -844,7 +844,7 @@
     <string name="parity_keep_awake_reason_expired">Durée maximale atteinte</string>
     <string name="parity_keep_awake_remote_section">Maintien de l’hôte actif</string>
     <string name="parity_keep_awake_remote_local">Cette session s’exécute localement sur ce téléphone. Seul le réglage du téléphone ci-dessus s’applique.</string>
-    <string name="parity_keep_awake_remote_unsupported">Le protocole Hermes v1.1.2 connecté ne propose pas de contrôle de mise en veille de l’hôte distant. Réglez la veille dans le système de l’hôte.</string>
+    <string name="parity_keep_awake_remote_unsupported">Le protocole Hermes connecté ne propose pas de contrôle de mise en veille de l’hôte distant. Réglez la veille dans le système de l’hôte.</string>
     <string name="parity_keep_awake_remote_host_prefix">Hôte : %1$s</string>
     <string name="parity_keep_awake_remote_supported_active">Le maintien actif de l’hôte distant est activé (lecture seule).</string>
     <string name="parity_keep_awake_remote_supported_idle">Le maintien actif de l’hôte distant est inactif (lecture seule).</string>

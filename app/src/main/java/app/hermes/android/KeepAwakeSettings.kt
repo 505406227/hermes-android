@@ -192,9 +192,7 @@ internal fun KeepAwakeSettings(
             }
         val statusSummary =
             buildString {
-                append(stringResource(R.string.parity_keep_awake_status_label))
-                append(": ")
-                append(statusText)
+                append(stringResource(R.string.parity_keep_awake_status_label, statusText))
                 if (releaseReasonText != null) {
                     append('\n')
                     append(releaseReasonText)

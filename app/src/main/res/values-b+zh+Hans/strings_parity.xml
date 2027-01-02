@@ -857,7 +857,7 @@
     <string name="parity_keep_awake_power_save_label">省电模式自动暂停</string>
     <string name="parity_keep_awake_battery_label">未充电低电量阈值</string>
     <string name="parity_keep_awake_battery_hint">充电时不受此阈值限制</string>
-    <string name="parity_keep_awake_status_label">当前状态</string>
+    <string name="parity_keep_awake_status_label">当前状态：%1$s</string>
     <string name="parity_keep_awake_status_idle">未持有唤醒锁</string>
     <string name="parity_keep_awake_status_screen">亮屏保持已启用</string>
     <string name="parity_keep_awake_status_cpu">CPU 唤醒锁已持有</string>
@@ -872,7 +872,7 @@
     <string name="parity_keep_awake_reason_expired">达到时长上限</string>
     <string name="parity_keep_awake_remote_section">宿主机防休眠</string>
     <string name="parity_keep_awake_remote_local">当前会话运行在这台手机上，仅上方手机保持唤醒设置生效。</string>
-    <string name="parity_keep_awake_remote_unsupported">当前连接的 Hermes v1.1.2 协议暂不提供远端宿主机防休眠控制，请在宿主机系统中调整睡眠设置。</string>
+    <string name="parity_keep_awake_remote_unsupported">当前连接的 Hermes 协议未提供远端宿主机防休眠控制，请在宿主机系统设置中调整。</string>
     <string name="parity_keep_awake_remote_host_prefix">当前主机：%1$s</string>
     <string name="parity_keep_awake_remote_supported_active">远端宿主机当前已启用防休眠（只读）。</string>
     <string name="parity_keep_awake_remote_supported_idle">远端宿主机当前未启用防休眠（只读）。</string>

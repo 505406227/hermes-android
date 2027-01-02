@@ -27,6 +27,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import org.json.JSONObject
 
 /**
@@ -95,7 +96,10 @@ internal class KeepAwakePolicyStore(
     private val storageKey: String =
         if (scopeKey.isBlank()) PREF_KEY else "$PREF_KEY.$scopeKey"
 
-    fun load(): PhoneKeepAwakePolicy = decode(prefs.getString(storageKey, null))
+    fun load(): PhoneKeepAwakePolicy =
+        runCatching { prefs.getString(storageKey, null) }
+            .map(::decode)
+            .getOrDefault(PhoneKeepAwakePolicy())
 
     fun save(policy: PhoneKeepAwakePolicy) {
         prefs
@@ -508,6 +512,7 @@ internal class KeepAwakeController(
                                 activeRunId = null,
                                 activeRunCount = 0,
                                 leaseExpiresAtMs = null,
+                                batteryGuardBlocked = false,
                                 lastReleaseReason =
                                     if (hadLock || current.keepScreenOnFlag) {
                                         KeepAwakeReleaseReason.RUN_FINISHED_OR_STOPPED
@@ -577,6 +582,7 @@ internal class KeepAwakeController(
                                 activeRunId = null,
                                 activeRunCount = 0,
                                 leaseExpiresAtMs = null,
+                                batteryGuardBlocked = false,
                                 lastReleaseReason = KeepAwakeReleaseReason.REVOKED_OR_SIGNED_OUT,
                             ),
                         remoteHost = RemoteHostKeepAwakeState(),
@@ -694,6 +700,8 @@ internal class KeepAwakeController(
         return result
     }
 
+    fun currentTimeMs(): Long = nowProvider()
+
     private fun batteryGuardReason(
         policy: PhoneKeepAwakePolicy,
         battery: BatteryStatusSnapshot,
@@ -711,6 +719,19 @@ internal fun shouldKeepScreenOn(
     isForeground: Boolean,
     keepScreenOnFlag: Boolean,
 ): Boolean = isForeground && keepScreenOnFlag
+
+internal fun nextLeaseRecheckDelayMs(
+    leaseExpiresAtMs: Long,
+    nowMs: Long,
+): Long =
+    when {
+        leaseExpiresAtMs <= nowMs -> LEASE_RECHECK_MIN_DELAY_MS
+        leaseExpiresAtMs - nowMs >= LEASE_RECHECK_MAX_DELAY_MS -> LEASE_RECHECK_MAX_DELAY_MS
+        else -> (leaseExpiresAtMs - nowMs + LEASE_RECHECK_MIN_DELAY_MS).coerceAtMost(LEASE_RECHECK_MAX_DELAY_MS)
+    }
+
+private const val LEASE_RECHECK_MIN_DELAY_MS = 50L
+private const val LEASE_RECHECK_MAX_DELAY_MS = 60_000L
 
 /**
  * Runtime observer bridging lifecycle foreground state, battery/power-save broadcasts, and finite
@@ -774,9 +795,17 @@ internal fun KeepAwakeRuntimeEffects(controller: KeepAwakeController) {
     val leaseExpiresAtMs = combined.phone.leaseExpiresAtMs
     LaunchedEffect(controller, leaseExpiresAtMs) {
         if (leaseExpiresAtMs == null) return@LaunchedEffect
-        val remaining = (leaseExpiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
-        delay(remaining + 50L)
-        controller.onBatteryOrClockChanged()
+        while (isActive) {
+            if (controller.state.value.phone.leaseExpiresAtMs == null) break
+            controller.onBatteryOrClockChanged()
+            val afterExpiry = controller.state.value.phone.leaseExpiresAtMs ?: break
+            delay(
+                nextLeaseRecheckDelayMs(
+                    leaseExpiresAtMs = afterExpiry,
+                    nowMs = controller.currentTimeMs(),
+                ),
+            )
+        }
     }
 }
 

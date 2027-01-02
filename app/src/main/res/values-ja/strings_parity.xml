@@ -829,7 +829,7 @@
     <string name="parity_keep_awake_power_save_label">省電力モードで自動停止</string>
     <string name="parity_keep_awake_battery_label">非充電時の低バッテリー停止</string>
     <string name="parity_keep_awake_battery_hint">充電中は制限されません</string>
-    <string name="parity_keep_awake_status_label">状態</string>
+    <string name="parity_keep_awake_status_label">状態：%1$s</string>
     <string name="parity_keep_awake_status_idle">停止中</string>
     <string name="parity_keep_awake_status_screen">画面点灯を維持中</string>
     <string name="parity_keep_awake_status_cpu">CPU スリープ防止を保持中</string>
@@ -844,7 +844,7 @@
     <string name="parity_keep_awake_reason_expired">上限時間に到達</string>
     <string name="parity_keep_awake_remote_section">ホストのスリープ防止</string>
     <string name="parity_keep_awake_remote_local">このセッションはこのスマートフォン上で実行されています。上のスマートフォン設定のみが適用されます。</string>
-    <string name="parity_keep_awake_remote_unsupported">接続中の Hermes v1.1.2 プロトコルではリモートホストのスリープ防止制御は提供されていません。ホスト OS 側でスリープ設定を調整してください。</string>
+    <string name="parity_keep_awake_remote_unsupported">接続中の Hermes プロトコルではリモートホストのスリープ防止制御は提供されていません。ホスト OS 側でスリープ設定を調整してください。</string>
     <string name="parity_keep_awake_remote_host_prefix">ホスト：%1$s</string>
     <string name="parity_keep_awake_remote_supported_active">リモートホストのスリープ防止は有効です（読み取り専用）。</string>
     <string name="parity_keep_awake_remote_supported_idle">リモートホストのスリープ防止は無効です（読み取り専用）。</string>

@@ -857,7 +857,7 @@
     <string name="parity_keep_awake_power_save_label">Pause in power saver</string>
     <string name="parity_keep_awake_battery_label">Low battery stop (unplugged)</string>
     <string name="parity_keep_awake_battery_hint">Exempt while charging</string>
-    <string name="parity_keep_awake_status_label">Status</string>
+    <string name="parity_keep_awake_status_label">Status: %1$s</string>
     <string name="parity_keep_awake_status_idle">Inactive</string>
     <string name="parity_keep_awake_status_screen">Screen keep-awake active</string>
     <string name="parity_keep_awake_status_cpu">CPU wake-lock held</string>
@@ -872,7 +872,7 @@
     <string name="parity_keep_awake_reason_expired">Lease limit reached</string>
     <string name="parity_keep_awake_remote_section">Host keep-awake</string>
     <string name="parity_keep_awake_remote_local">This session runs locally on this phone. Only the phone keep-awake setting above applies.</string>
-    <string name="parity_keep_awake_remote_unsupported">The connected Hermes v1.1.2 protocol does not expose remote host keep-awake control. Adjust sleep settings on the host OS.</string>
+    <string name="parity_keep_awake_remote_unsupported">The connected Hermes protocol does not expose remote host keep-awake control. Adjust sleep settings on the host OS.</string>
     <string name="parity_keep_awake_remote_host_prefix">Host: %1$s</string>
     <string name="parity_keep_awake_remote_supported_active">Remote host keep-awake is active (read-only).</string>
     <string name="parity_keep_awake_remote_supported_idle">Remote host keep-awake is inactive (read-only).</string>

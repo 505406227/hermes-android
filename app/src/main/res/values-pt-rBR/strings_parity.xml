@@ -829,7 +829,7 @@
     <string name="parity_keep_awake_power_save_label">Pausar na economia de energia</string>
     <string name="parity_keep_awake_battery_label">Parar com bateria baixa (sem carregar)</string>
     <string name="parity_keep_awake_battery_hint">Isento enquanto carrega</string>
-    <string name="parity_keep_awake_status_label">Status</string>
+    <string name="parity_keep_awake_status_label">Status: %1$s</string>
     <string name="parity_keep_awake_status_idle">Inativo</string>
     <string name="parity_keep_awake_status_screen">Tela ativa habilitada</string>
     <string name="parity_keep_awake_status_cpu">Bloqueio de CPU ativo</string>
@@ -844,7 +844,7 @@
     <string name="parity_keep_awake_reason_expired">Limite de duração atingido</string>
     <string name="parity_keep_awake_remote_section">Manter host ativo</string>
     <string name="parity_keep_awake_remote_local">Esta sessão roda localmente neste celular. Apenas a configuração do celular acima se aplica.</string>
-    <string name="parity_keep_awake_remote_unsupported">O protocolo Hermes v1.1.2 conectado não expõe controle para manter o host remoto ativo. Ajuste a suspensão no sistema do host.</string>
+    <string name="parity_keep_awake_remote_unsupported">O protocolo Hermes conectado não expõe controle para manter o host remoto ativo. Ajuste a suspensão no sistema do host.</string>
     <string name="parity_keep_awake_remote_host_prefix">Host: %1$s</string>
     <string name="parity_keep_awake_remote_supported_active">Manutenção ativa do host remoto ligada (somente leitura).</string>
     <string name="parity_keep_awake_remote_supported_idle">Manutenção ativa do host remoto desligada (somente leitura).</string>

@@ -829,7 +829,7 @@
     <string name="parity_keep_awake_power_save_label">Im Energiesparmodus pausieren</string>
     <string name="parity_keep_awake_battery_label">Akkugrenze ohne Ladegerät</string>
     <string name="parity_keep_awake_battery_hint">Beim Laden ausgenommen</string>
-    <string name="parity_keep_awake_status_label">Status</string>
+    <string name="parity_keep_awake_status_label">Status: %1$s</string>
     <string name="parity_keep_awake_status_idle">Inaktiv</string>
     <string name="parity_keep_awake_status_screen">Bildschirm bleibt aktiv</string>
     <string name="parity_keep_awake_status_cpu">CPU-Wake-Lock aktiv</string>
@@ -844,7 +844,7 @@
     <string name="parity_keep_awake_reason_expired">Dauerlimit erreicht</string>
     <string name="parity_keep_awake_remote_section">Host wach halten</string>
     <string name="parity_keep_awake_remote_local">Diese Sitzung läuft lokal auf diesem Smartphone. Es gilt nur die Einstellung oben.</string>
-    <string name="parity_keep_awake_remote_unsupported">Das verbundene Hermes-Protokoll v1.1.2 bietet keine Steuerung zum Wachhalten entfernter Hosts. Passe die Ruhemoduseinstellungen auf dem Host-System an.</string>
+    <string name="parity_keep_awake_remote_unsupported">Das verbundene Hermes-Protokoll bietet keine Steuerung zum Wachhalten entfernter Hosts. Passe die Ruhemoduseinstellungen auf dem Host-System an.</string>
     <string name="parity_keep_awake_remote_host_prefix">Host: %1$s</string>
     <string name="parity_keep_awake_remote_supported_active">Wachhalten des entfernten Hosts ist aktiv (schreibgeschützt).</string>
     <string name="parity_keep_awake_remote_supported_idle">Wachhalten des entfernten Hosts ist inaktiv (schreibgeschützt).</string>

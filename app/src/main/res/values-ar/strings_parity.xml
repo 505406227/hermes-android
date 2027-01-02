@@ -857,7 +857,7 @@
     <string name="parity_keep_awake_power_save_label">إيقاف مؤقت في وضع توفير الطاقة</string>
     <string name="parity_keep_awake_battery_label">حد البطارية المنخفضة دون شحن</string>
     <string name="parity_keep_awake_battery_hint">يُستثنى أثناء الشحن</string>
-    <string name="parity_keep_awake_status_label">الحالة</string>
+    <string name="parity_keep_awake_status_label">الحالة: %1$s</string>
     <string name="parity_keep_awake_status_idle">غير نشط</string>
     <string name="parity_keep_awake_status_screen">إبقاء الشاشة مضاءة مفعّل</string>
     <string name="parity_keep_awake_status_cpu">قفل إيقاظ المعالج نشط</string>
@@ -872,7 +872,7 @@
     <string name="parity_keep_awake_reason_expired">تم بلوغ الحد الأقصى للمدة</string>
     <string name="parity_keep_awake_remote_section">منع سكون المضيف</string>
     <string name="parity_keep_awake_remote_local">تعمل هذه الجلسة محليًا على هذا الهاتف. يسري فقط إعداد إبقاء الهاتف نشطًا أعلاه.</string>
-    <string name="parity_keep_awake_remote_unsupported">لا يوفر بروتوكول Hermes v1.1.2 المتصل تحكمًا في منع سكون المضيف البعيد. اضبط إعدادات السكون في نظام المضيف.</string>
+    <string name="parity_keep_awake_remote_unsupported">لا يوفر بروتوكول Hermes المتصل تحكمًا في منع سكون المضيف البعيد. اضبط إعدادات السكون في نظام المضيف.</string>
     <string name="parity_keep_awake_remote_host_prefix">المضيف: %1$s</string>
     <string name="parity_keep_awake_remote_supported_active">منع سكون المضيف البعيد نشط (للقراءة فقط).</string>
     <string name="parity_keep_awake_remote_supported_idle">منع سكون المضيف البعيد غير نشط (للقراءة فقط).</string>

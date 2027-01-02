@@ -752,7 +752,8 @@ class SystemIntegrationExtrasTest {
         // Bounds clamping on decode and save
         val clampedLow =
             KeepAwakePolicyStore.decode(
-                """{"mode":"SCREEN_WHILE_VISIBLE","maxLeaseDurationMs":1000,"minBatteryPercent":0,"releaseOnPowerSave":true}""",
+                """{"mode":"SCREEN_WHILE_VISIBLE","maxLeaseDurationMs":1000,""" +
+                    """"minBatteryPercent":0,"releaseOnPowerSave":true}""",
             )
         assertEquals(PhoneKeepAwakeMode.SCREEN_WHILE_VISIBLE, clampedLow.mode)
         assertEquals(PhoneKeepAwakePolicy.MIN_LEASE_MS, clampedLow.maxLeaseDurationMs)
@@ -760,7 +761,8 @@ class SystemIntegrationExtrasTest {
 
         val clampedHigh =
             KeepAwakePolicyStore.decode(
-                """{"mode":"CPU_PARTIAL_WHILE_RUNNING","maxLeaseDurationMs":999999999999,"minBatteryPercent":150,"releaseOnPowerSave":false}""",
+                """{"mode":"CPU_PARTIAL_WHILE_RUNNING","maxLeaseDurationMs":999999999999,""" +
+                    """"minBatteryPercent":150,"releaseOnPowerSave":false}""",
             )
         assertEquals(PhoneKeepAwakeMode.CPU_PARTIAL_WHILE_RUNNING, clampedHigh.mode)
         assertEquals(PhoneKeepAwakePolicy.HARD_MAX_LEASE_MS, clampedHigh.maxLeaseDurationMs)
@@ -789,12 +791,18 @@ class SystemIntegrationExtrasTest {
         // Wrong-type optional fields fall back safely without crashing or disabling power-save guard
         val wrongOptionals =
             KeepAwakePolicyStore.decode(
-                """{"mode":"SCREEN_WHILE_VISIBLE","maxLeaseDurationMs":"abc","minBatteryPercent":12.5,"releaseOnPowerSave":"no"}""",
+                """{"mode":"SCREEN_WHILE_VISIBLE","maxLeaseDurationMs":"abc",""" +
+                    """"minBatteryPercent":12.5,"releaseOnPowerSave":"no"}""",
             )
         assertEquals(PhoneKeepAwakeMode.SCREEN_WHILE_VISIBLE, wrongOptionals.mode)
         assertEquals(PhoneKeepAwakePolicy.DEFAULT_MAX_LEASE_MS, wrongOptionals.maxLeaseDurationMs)
         assertEquals(PhoneKeepAwakePolicy.DEFAULT_MIN_BATTERY_PERCENT, wrongOptionals.minBatteryPercent)
         assertTrue(wrongOptionals.releaseOnPowerSave)
+
+        // Non-String preference value (ClassCastException) fails closed to OFF
+        val badTypePrefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        badTypePrefs.edit().putBoolean(KeepAwakePolicyStore.PREF_KEY, true).apply()
+        assertEquals(PhoneKeepAwakePolicy(), KeepAwakePolicyStore(badTypePrefs).load())
     }
 
     @Test
@@ -836,7 +844,16 @@ class SystemIntegrationExtrasTest {
             assertEquals(KeepAwakeReleaseReason.POWER_SAVE_MODE, paused.lastReleaseReason)
             assertEquals(R.string.parity_keep_awake_status_blocked, resolvePhoneKeepAwakeStatusRes(paused))
 
+            // Stopping the last run clears batteryGuardBlocked so idle state is never labeled paused
+            controller.onRunStopped("screen-1")
+            assertFalse(controller.state.value.phone.batteryGuardBlocked)
+            assertEquals(
+                R.string.parity_keep_awake_status_armed,
+                resolvePhoneKeepAwakeStatusRes(controller.state.value.phone),
+            )
+
             // Disabling releaseOnPowerSave permits screen keep-awake during power save until lease expiry
+            controller.onRunStarted("screen-1", nowMs = nowMs + 1_500L)
             controller.updatePhonePolicy(initial.copy(releaseOnPowerSave = false), nowMs = nowMs + 2_000L)
             assertTrue(controller.state.value.phone.keepScreenOnFlag)
             controller.onBatteryOrClockChanged(
@@ -846,18 +863,34 @@ class SystemIntegrationExtrasTest {
             assertFalse(controller.state.value.phone.keepScreenOnFlag)
             assertEquals(KeepAwakeReleaseReason.LEASE_EXPIRED, controller.state.value.phone.lastReleaseReason)
 
-            // Sign-out releases CPU wake-lock and blocks subsequent run start until explicit opt-in
+            // Sign-out clears batteryGuardBlocked, releases CPU wake-lock, and blocks reacquire
+            controller.updatePhonePolicy(
+                initial.copy(mode = PhoneKeepAwakeMode.CPU_PARTIAL_WHILE_RUNNING, releaseOnPowerSave = true),
+                nowMs = nowMs + 2_500L,
+            )
+            assertTrue(controller.state.value.phone.batteryGuardBlocked)
+            controller.onRevokedOrSignOut()
+            assertFalse(controller.state.value.phone.batteryGuardBlocked)
+            assertEquals(KeepAwakeReleaseReason.REVOKED_OR_SIGNED_OUT, controller.state.value.phone.lastReleaseReason)
+
             backend.battery = BatteryStatusSnapshot(percent = 80, isCharging = false, isPowerSaveMode = false)
             controller.updatePhonePolicy(
                 initial.copy(mode = PhoneKeepAwakeMode.CPU_PARTIAL_WHILE_RUNNING),
                 nowMs = nowMs + 3_000L,
             )
-            assertTrue(controller.state.value.phone.cpuWakeLockHeld)
+            assertFalse(controller.state.value.phone.cpuWakeLockHeld)
+            assertTrue(controller.onRunStarted("screen-2", nowMs = nowMs + 3_100L).cpuWakeLockHeld)
             controller.onRevokedOrSignOut()
             assertFalse(controller.state.value.phone.cpuWakeLockHeld)
             assertEquals(KeepAwakeReleaseReason.REVOKED_OR_SIGNED_OUT, controller.state.value.phone.lastReleaseReason)
             assertEquals(1, backend.releaseCount)
             assertFalse(controller.onRunStarted("screen-after-signout", nowMs = nowMs + 4_000L).cpuWakeLockHeld)
+
+            // Lease recheck delay handles expired, near-expiry, and backward wall-clock jumps
+            assertEquals(50L, nextLeaseRecheckDelayMs(leaseExpiresAtMs = 1_000L, nowMs = 1_000L))
+            assertEquals(50L, nextLeaseRecheckDelayMs(leaseExpiresAtMs = 900L, nowMs = 1_000L))
+            assertEquals(5_050L, nextLeaseRecheckDelayMs(leaseExpiresAtMs = 6_000L, nowMs = 1_000L))
+            assertEquals(60_000L, nextLeaseRecheckDelayMs(leaseExpiresAtMs = 86_401_000L, nowMs = 1_000L))
 
             // Honest remote-host status with remoteTransport == null
             controller.bindServer("https://remote.example", "remote.example")
