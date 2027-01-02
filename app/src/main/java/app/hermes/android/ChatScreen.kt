@@ -253,6 +253,7 @@ internal fun ChatScreen(
     val voiceState = voice.voiceState
     val onCancelVoiceRecording = voice.onCancelVoiceRecording
     val onFinishVoiceRecording = voice.onFinishVoiceRecording
+    val onUpdateVoiceSlideToCancel = voice.onUpdateVoiceSlideToCancel
     val onRetryVoiceTranscribe = voice.onRetryVoiceTranscribe
     val onDiscardVoiceFailed = voice.onDiscardVoiceFailed
     val onSpeakReply = voice.onSpeakReply
@@ -2427,6 +2428,7 @@ internal fun ChatScreen(
                                 voiceState = voiceState,
                                 onCancelVoiceRecording = onCancelVoiceRecording,
                                 onFinishVoiceRecording = onFinishVoiceRecording,
+                                onUpdateVoiceSlideToCancel = onUpdateVoiceSlideToCancel,
                                 onRetryVoiceTranscribe = onRetryVoiceTranscribe,
                                 onDiscardVoiceFailed = onDiscardVoiceFailed,
                                 mentionCandidates = mentionCandidates,

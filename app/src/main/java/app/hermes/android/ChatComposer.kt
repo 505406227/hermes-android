@@ -23,6 +23,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -221,6 +222,7 @@ internal fun ChatComposer(
     voiceState: VoiceDictationState = VoiceDictationState.Idle,
     onCancelVoiceRecording: (() -> Unit)? = null,
     onFinishVoiceRecording: (() -> Unit)? = null,
+    onUpdateVoiceSlideToCancel: ((dragUpPx: Float, thresholdPx: Float) -> Boolean)? = null,
     onRetryVoiceTranscribe: (() -> Unit)? = null,
     onDiscardVoiceFailed: (() -> Unit)? = null,
     mentionCandidates: List<BotMentionCandidate> = emptyList(),
@@ -1537,6 +1539,13 @@ internal fun ChatComposer(
                         DisposableEffect(session, composerAccess, composerSlot, voiceState) {
                             onDispose { voiceRecValid[0] = false }
                         }
+                        val voiceGestureValid = remember(session, composerAccess, composerSlot) { booleanArrayOf(true) }
+                        DisposableEffect(session, composerAccess, composerSlot) {
+                            onDispose { voiceGestureValid[0] = false }
+                        }
+                        // Exclude voiceState so 120ms amplitude/elapsed ticks do not abort an active drag.
+                        val slideGestureKey =
+                            remember(session, composerAccess, composerSlot, onUpdateVoiceSlideToCancel != null) { Any() }
                         VoiceRecordingCapsule(
                             state = voiceState,
                             onCancel = {
@@ -1551,6 +1560,14 @@ internal fun ChatComposer(
                             onFinish = {
                                 if (allowLiveComposerMutation(voiceRecValid)) onFinishVoiceRecording?.invoke()
                             },
+                            onUpdateSlideToCancel = onUpdateVoiceSlideToCancel,
+                            isGestureValid = {
+                                voiceGestureValid[0] &&
+                                    keyboardOwnerCurrent() &&
+                                    session.accessRevision == composerAccess &&
+                                    session.composerSlot == composerSlot
+                            },
+                            gestureKey = slideGestureKey,
                             modifier =
                                 Modifier
                                     .fillMaxWidth()
@@ -2250,12 +2267,75 @@ private fun VoiceRecordingCapsule(
     onCancel: () -> Unit,
     onFinish: () -> Unit,
     modifier: Modifier = Modifier,
+    onUpdateSlideToCancel: ((dragUpPx: Float, thresholdPx: Float) -> Boolean)? = null,
+    isGestureValid: () -> Boolean = { true },
+    gestureKey: Any? = Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
     val reducedMotion = rememberReducedMotion()
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val thresholdPx = with(density) { 64.dp.toPx() }
+    val latestSlideToCancelActive by rememberUpdatedState(state.slideToCancelActive)
+    val latestOnUpdateSlideToCancel by rememberUpdatedState(onUpdateSlideToCancel)
+    val latestOnCancel by rememberUpdatedState(onCancel)
+    val latestIsGestureValid by rememberUpdatedState(isGestureValid)
+    val latestHaptic by rememberUpdatedState(haptic)
+    val latestThresholdPx by rememberUpdatedState(thresholdPx)
     val clockColor = if (state.nearDurationLimit) semantic.warning else scheme.onPrimaryContainer
     val capsuleShape = RoundedCornerShape(22.dp)
+    val dragModifier =
+        if (onUpdateSlideToCancel != null) {
+            Modifier.pointerInput(gestureKey) {
+                var dragUpPx = 0f
+                var cancelArmed = false
+                detectVerticalDragGestures(
+                    onDragStart = {
+                        dragUpPx = 0f
+                        cancelArmed = false
+                    },
+                    onVerticalDrag = { change, dragAmount ->
+                        val threshold = latestThresholdPx
+                        if (!latestIsGestureValid() || !threshold.isFinite() || threshold <= 0f) {
+                            return@detectVerticalDragGestures
+                        }
+                        change.consume()
+                        dragUpPx = (dragUpPx - dragAmount).coerceAtLeast(0f)
+                        val updater = latestOnUpdateSlideToCancel ?: return@detectVerticalDragGestures
+                        if (updater(dragUpPx, threshold)) {
+                            cancelArmed = true
+                            latestHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        } else if (dragUpPx < threshold) {
+                            cancelArmed = false
+                        }
+                    },
+                    onDragEnd = {
+                        val threshold = latestThresholdPx
+                        val shouldCancel =
+                            latestIsGestureValid() &&
+                                (cancelArmed || (latestSlideToCancelActive && dragUpPx >= threshold))
+                        dragUpPx = 0f
+                        cancelArmed = false
+                        if (shouldCancel) {
+                            latestOnCancel()
+                        } else if (latestIsGestureValid() && threshold.isFinite() && threshold > 0f) {
+                            latestOnUpdateSlideToCancel?.invoke(0f, threshold)
+                        }
+                    },
+                    onDragCancel = {
+                        val threshold = latestThresholdPx
+                        dragUpPx = 0f
+                        cancelArmed = false
+                        if (latestIsGestureValid() && threshold.isFinite() && threshold > 0f) {
+                            latestOnUpdateSlideToCancel?.invoke(0f, threshold)
+                        }
+                    },
+                )
+            }
+        } else {
+            Modifier
+        }
 
     Row(
         modifier =
@@ -2263,6 +2343,7 @@ private fun VoiceRecordingCapsule(
                 .heightIn(min = 56.dp)
                 .clip(capsuleShape)
                 .background(scheme.primaryContainer, capsuleShape)
+                .then(dragModifier)
                 .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),

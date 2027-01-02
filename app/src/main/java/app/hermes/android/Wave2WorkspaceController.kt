@@ -864,6 +864,20 @@ internal class Wave2WorkspaceController(
         epoch: Long,
     ) = activeVoice === target && target.current() && isCurrent(target.auth, epoch) && isProfileAllowed(target.profile)
 
+    fun updateVoiceSlideToCancel(
+        dragUpPx: Float,
+        thresholdPx: Float,
+    ): Boolean {
+        if (!dragUpPx.isFinite() || !thresholdPx.isFinite() || thresholdPx <= 0f) return false
+        val target = activeVoice ?: return false
+        if (!currentVoice(target, boundaryEpoch)) {
+            resetVoiceForSessionSwitch()
+            return false
+        }
+        return liveDictation?.updateSlideToCancel(dragUpPx, thresholdPx)
+            ?: voiceDictation.updateSlideToCancel(dragUpPx, thresholdPx)
+    }
+
     fun cancelVoiceRecording() = resetVoiceForSessionSwitch()
 
     fun finishVoiceRecording() {

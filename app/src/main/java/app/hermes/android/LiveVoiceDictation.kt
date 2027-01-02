@@ -134,7 +134,7 @@ internal class LiveVoiceDictation(
                     received = true
                     val level = pcm.peak()
                     update(state.copy(elapsedSec = (elapsed / 1000L).toInt(), amplitudeNormalized = level))
-                    if (detector?.reached(elapsed, level) == true) {
+                    if (!state.slideToCancelActive && detector?.reached(elapsed, level) == true) {
                         finish()
                         break
                     }
@@ -156,9 +156,23 @@ internal class LiveVoiceDictation(
         onState(next)
     }
 
+    /** Returns `true` on the transition into slide-to-cancel state so caller can trigger light haptic once. */
+    fun updateSlideToCancel(
+        dragUpPx: Float,
+        thresholdPx: Float,
+    ): Boolean {
+        if (closed || !current() || microphone == null || !dragUpPx.isFinite() || !thresholdPx.isFinite() || thresholdPx <= 0f) {
+            return false
+        }
+        val shouldCancel = dragUpPx >= thresholdPx
+        if (shouldCancel == state.slideToCancelActive) return false
+        update(state.copy(slideToCancelActive = shouldCancel))
+        return shouldCancel
+    }
+
     fun finish() {
         val mic = microphone ?: return
-        if (!valid()) return cancel()
+        if (!valid() || state.slideToCancelActive) return cancel()
         val issue =
             try {
                 mic.captureProblem()
