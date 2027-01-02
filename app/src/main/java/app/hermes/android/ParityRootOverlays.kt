@@ -26,6 +26,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -1257,6 +1258,7 @@ internal fun ParityRouteOverlayHost(
             visitKey = if (route == ParityRoute.OnboardingReplay && helpAnchor != null) helpAnchor else page,
         ) { boundProfile ->
             val routeEditor = remember(page) { taskAccess.locate(session) }
+            val resources = LocalResources.current
 
             fun addToOriginal(text: String): Boolean {
                 val original =
@@ -1271,7 +1273,7 @@ internal fun ParityRouteOverlayHost(
                 if (!page.targetsSlashDraft(parity.navigation, routeEditor, session, taskAccess, boundProfile)) {
                     return SlashDraftOutcome(
                         inserted = false,
-                        reason = context.getString(R.string.parity_draft_chat_changed),
+                        reason = resources.getString(R.string.parity_draft_chat_changed),
                     )
                 }
                 val issueRes =
@@ -1285,7 +1287,7 @@ internal fun ParityRouteOverlayHost(
                 return if (issueRes == null) {
                     SlashDraftOutcome(inserted = true)
                 } else {
-                    SlashDraftOutcome(inserted = false, reason = context.getString(issueRes))
+                    SlashDraftOutcome(inserted = false, reason = resources.getString(issueRes))
                 }
             }
             ParityRouteHost(
