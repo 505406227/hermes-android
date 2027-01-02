@@ -15,8 +15,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Response
@@ -1262,7 +1264,10 @@ class LiveVoiceTest {
                             }
                         }
                 }
-            val controllerScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+            val mainDispatcher = StandardTestDispatcher(testScheduler)
+            Dispatchers.setMain(mainDispatcher)
+            val controllerScope = CoroutineScope(SupervisorJob() + mainDispatcher)
+            var chatStateRef: ChatState? = null
             try {
                 withDashboardTestApi { _, api ->
                     var authGen = 1
@@ -1277,13 +1282,14 @@ class LiveVoiceTest {
                             bindDraft(store, localSessionSlot("alpha", "sid-vo02", localArchive = false))
                         }
                     val chatState =
-                        ChatState(store).apply {
-                            this.logged = true
-                            this.authGeneration = 1
-                            queueRestoreReady = true
-                            sessions[session.key] = session
-                            currentKey = session.key
-                        }
+                        ChatState(store)
+                            .apply {
+                                this.logged = true
+                                this.authGeneration = 1
+                                queueRestoreReady = true
+                                sessions[session.key] = session
+                                currentKey = session.key
+                            }.also { chatStateRef = it }
                     val sprint =
                         SprintWorkspaceController(
                             context = context,
@@ -1360,7 +1366,9 @@ class LiveVoiceTest {
                     }
                 }
             } finally {
+                chatStateRef?.dispose()
                 controllerScope.cancel()
+                Dispatchers.resetMain()
                 root.deleteRecursively()
             }
         }
