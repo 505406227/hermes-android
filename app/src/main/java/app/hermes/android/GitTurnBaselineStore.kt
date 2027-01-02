@@ -23,7 +23,13 @@ private fun normalizeBaselineRepoPath(raw: String): String? {
     if (normalized.isEmpty() || normalized == "/") return null
     if (normalized.length == 2 && normalized[0].isLetter() && normalized[1] == ':') return null
     if (normalized.split('/').any { it == ".." }) return null
-    return normalized
+    val isUnixAbs = normalized.startsWith('/') && normalized.length > 1
+    val isWindowsAbs =
+        normalized.length >= 4 &&
+            normalized[0].isLetter() &&
+            normalized[1] == ':' &&
+            normalized[2] == '/'
+    return normalized.takeIf { isUnixAbs || isWindowsAbs }
 }
 
 /**
@@ -195,6 +201,21 @@ internal class GitTurnBaselineStore(
         }
     }
 
+    fun clearForSessionIds(
+        sessionIds: Set<String>,
+        profile: String? = null,
+    ) {
+        val cleanIds = sessionIds.mapNotNull { it.trim().takeIf(String::isNotEmpty) }.toSet()
+        if (cleanIds.isEmpty()) return
+        val cleanProfile = profile?.trim()?.takeIf(String::isNotEmpty)
+        synchronized(lock) {
+            entries.entries.removeAll { (_, value) ->
+                val profileMatches = cleanProfile == null || value.ownerProfile == cleanProfile
+                profileMatches && value.sessionIds.any { it in cleanIds }
+            }
+        }
+    }
+
     fun clearForOwner(ownerKey: String) {
         if (ownerKey.isBlank()) return
         synchronized(lock) {
@@ -207,6 +228,18 @@ internal class GitTurnBaselineStore(
         if (cleanProfile.isEmpty()) return
         synchronized(lock) {
             entries.entries.removeAll { it.value.ownerProfile == cleanProfile }
+        }
+    }
+
+    fun retainProfiles(allowed: Set<String>) {
+        synchronized(lock) {
+            if (allowed.isEmpty()) {
+                entries.clear()
+            } else {
+                entries.entries.removeAll { (_, value) ->
+                    value.ownerProfile == null || value.ownerProfile !in allowed
+                }
+            }
         }
     }
 

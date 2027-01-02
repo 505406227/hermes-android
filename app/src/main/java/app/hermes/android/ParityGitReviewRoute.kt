@@ -121,29 +121,65 @@ internal fun resolveGitReviewInitialWorkspace(
 internal fun resolveSessionGitTurnBaseline(
     owner: TaskOwner,
     ownerKey: String,
+    sessionProfile: String?,
+    sessionPreviewUnavailable: Boolean,
+    sessionPlaceholderSid: Boolean,
+    sessionKey: String,
+    storedSessionId: String?,
+    runtimeSessionId: String?,
+    baselines: GitTurnBaselineStore,
+    repoPath: String,
+    isSessionRetained: (String) -> Boolean,
+    collectArtifactPaths: (String) -> List<Pair<String, Long>>,
+): GitTurnBaselineInput? {
+    if (sessionProfile != owner.profile || sessionPreviewUnavailable) return null
+    val cleanStoredSid = if (sessionPlaceholderSid) null else storedSessionId?.takeIf(String::isNotBlank)
+    val cleanRuntimeSid = if (sessionPlaceholderSid) null else runtimeSessionId?.takeIf(String::isNotBlank)
+    if (cleanStoredSid != null && !isSessionRetained(cleanStoredSid)) return null
+    if (cleanRuntimeSid != null && cleanRuntimeSid != cleanStoredSid && !isSessionRetained(cleanRuntimeSid)) return null
+    val currentSid = cleanStoredSid ?: cleanRuntimeSid
+    val snapshot =
+        baselines.latestFor(
+            ownerKey = ownerKey,
+            sessionKey = sessionKey,
+            sessionId = currentSid,
+            repoPath = repoPath,
+        ) ?: return null
+    val artifactPaths = if (currentSid == null) emptyList() else collectArtifactPaths(currentSid)
+    val touched =
+        resolveAgentTouchedRepoRelativePaths(
+            repoPath = repoPath,
+            artifactPaths = artifactPaths,
+            capturedAtMs = snapshot.capturedAtMs,
+        )
+    return GitTurnBaselineInput(
+        snapshot = snapshot,
+        agentTouchedPaths = touched,
+    )
+}
+
+internal fun resolveSessionGitTurnBaseline(
+    owner: TaskOwner,
+    ownerKey: String,
     session: SessionState,
     sprint: SprintWorkspaceController,
     artifactTracker: ArtifactDiscoveryTracker?,
     taskAccess: TaskAccess,
     repoPath: String,
-): GitTurnBaselineInput? {
-    val currentSid =
-        if (session.placeholderSid) {
-            null
-        } else {
-            session.storedSessionId?.takeIf(String::isNotBlank) ?: session.sessionId?.takeIf(String::isNotBlank)
-        }
-    val snapshot =
-        sprint.gitTurnBaselines.latestFor(
-            ownerKey = ownerKey,
-            sessionKey = session.key,
-            sessionId = currentSid,
-            repoPath = repoPath,
-        ) ?: return null
-    val artifactPaths =
-        if (currentSid == null) {
-            emptyList()
-        } else {
+): GitTurnBaselineInput? =
+    resolveSessionGitTurnBaseline(
+        owner = owner,
+        ownerKey = ownerKey,
+        sessionProfile = session.botProfile,
+        sessionPreviewUnavailable = session.previewUnavailable,
+        sessionPlaceholderSid = session.placeholderSid,
+        sessionKey = session.key,
+        storedSessionId = session.storedSessionId,
+        runtimeSessionId = session.sessionId,
+        baselines = sprint.gitTurnBaselines,
+        repoPath = repoPath,
+        isSessionRetained = { sid -> taskAccess.retains(owner, sid) },
+        collectArtifactPaths = { currentSid ->
             artifactTracker
                 ?.allTrackedArtifacts(
                     allowed = { source ->
@@ -157,18 +193,8 @@ internal fun resolveSessionGitTurnBaseline(
                     val path = tracked.path?.takeIf(String::isNotBlank) ?: return@mapNotNull null
                     path to tracked.updatedAtMs
                 }
-        }
-    val touched =
-        resolveAgentTouchedRepoRelativePaths(
-            repoPath = repoPath,
-            artifactPaths = artifactPaths,
-            capturedAtMs = snapshot.capturedAtMs,
-        )
-    return GitTurnBaselineInput(
-        snapshot = snapshot,
-        agentTouchedPaths = touched,
+        },
     )
-}
 
 @Composable
 internal fun ParityGitReviewRoute(

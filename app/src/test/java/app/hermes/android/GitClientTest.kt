@@ -79,7 +79,8 @@ class GitClientTest {
                 // 4. github-pr
                 server.enqueue(
                     MockResponse().setBody(
-                        """{"title":"Add diff view","state":"open","draft":false,"head_ref":"feat/demo","base_ref":"main","author":"alice","additions":10,"deletions":2,"changed_files":1}""",
+                        """{"title":"Add diff view","state":"open","draft":false,"head_ref":"feat/demo","base_ref":"main",""" +
+                            """"author":"alice","additions":10,"deletions":2,"changed_files":1}""",
                     ),
                 )
                 // 5. worktrees
@@ -169,7 +170,8 @@ class GitClientTest {
                 )
                 server.enqueue(
                     MockResponse().setBody(
-                        """{"ghReady":true,"prs":[{"branch":"feat/x","draft":true,"number":9,"state":"open","title":"T","url":"https://github.com/o/r/pull/9"}]}""",
+                        """{"ghReady":true,"prs":[{"branch":"feat/x","draft":true,"number":9,"state":"open",""" +
+                            """"title":"T","url":"https://github.com/o/r/pull/9"}]}""",
                     ),
                 )
                 server.enqueue(MockResponse().setBody("""{"ok":true}""")) // stage
@@ -818,13 +820,17 @@ class GitClientTest {
         store.record(ownerAKey, "s1", null, snap("/", "bad2", 1_000L), profile = "dev")
         store.record(ownerAKey, "s1", null, snap("C:\\", "bad3", 1_000L), profile = "dev")
         store.record(ownerAKey, "s1", null, snap("/repo/../other", "bad4", 1_000L), profile = "dev")
+        store.record(ownerAKey, "s1", null, snap("relative/repo", "bad-rel", 1_000L), profile = "dev")
+        store.record(ownerAKey, "s1", null, snap("./repo", "bad-dot", 1_000L), profile = "dev")
         store.record(ownerAKey, "s1", null, snap("/repo", "bad5", 1_000L, ownerKey = ownerBKey), profile = "dev")
         assertNull(store.latestFor(ownerAKey, "s1", null, "/repo"))
+        assertNull(store.latestFor(ownerAKey, "s1", null, "relative/repo"))
 
-        // Monotonic guard: newer turn wins over older turn and older capture at same turn timestamp.
-        store.record(ownerAKey, "s1", null, snap("C:\\repos\\demo\\", "sha-new", 2_000L, turnStartedAt = 2_000L), profile = "dev")
-        store.record(ownerAKey, "s1", "sid-old", snap("C:/repos/demo", "sha-old", 1_500L, turnStartedAt = 1_500L), profile = "dev")
-        store.record(ownerAKey, "s1", null, snap("C:/repos/demo", "sha-stale-cap", 1_900L, turnStartedAt = 2_000L), profile = "dev")
+        // Monotonic guard: newer turn wins over older turn (even with later wall-clock capture)
+        // and older capture at same turn timestamp cannot overwrite newer capture.
+        store.record(ownerAKey, "s1", null, snap("C:\\repos\\demo\\", "sha-new", 2_400L, turnStartedAt = 2_000L), profile = "dev")
+        store.record(ownerAKey, "s1", "sid-old", snap("C:/repos/demo", "sha-old", 3_900L, turnStartedAt = 1_500L), profile = "dev")
+        store.record(ownerAKey, "s1", null, snap("C:/repos/demo", "sha-stale-cap", 2_300L, turnStartedAt = 2_000L), profile = "dev")
         assertEquals("sha-new", store.latestFor(ownerAKey, "s1", null, "C:/repos/demo")?.baseSha)
         assertNull(store.latestFor(ownerAKey, "s-other", "sid-old", "C:/repos/demo"))
 
@@ -839,23 +845,34 @@ class GitClientTest {
         assertNull(store.latestFor(ownerAKey, "s1", "sid-1", "C:/repos/demo2"))
 
         // Newer turn on same (ownerKey, sessionKey, repo) keeps existing sessionId alias.
-        store.record(ownerAKey, "s1", null, snap("C:/repos/demo", "sha-newer", 3_000L, turnStartedAt = 3_000L), profile = "dev")
+        store.record(ownerAKey, "s1", null, snap("C:/repos/demo", "sha-newer", 3_400L, turnStartedAt = 3_000L), profile = "dev")
         assertEquals("sha-newer", store.latestFor(ownerAKey, "s-reopened", "sid-1", "C:/repos/demo")?.baseSha)
 
-        // Clear scopes.
+        // Clear scopes, including clearForSessionIds (profile-scoped) and retainProfiles.
         store.record(ownerAKey, "s-keep", null, snap("/repos/a", "keep-a", 1_000L), profile = "dev")
-        store.record(ownerBKey, "s-ops", null, snap("/repos/a", "ops-a", 1_000L), profile = "ops")
+        store.record(ownerBKey, "s-ops", "shared-sid", snap("/repos/a", "ops-a", 1_000L), profile = "ops")
+        store.record(ownerAKey, "s-dev-sid", "shared-sid", snap("/repos/a", "dev-a", 1_000L), profile = "dev")
+        store.clearForSessionIds(setOf("shared-sid"), profile = "ops")
+        assertNull(store.latestFor(ownerBKey, "s-ops", "shared-sid", "/repos/a"))
+        assertEquals("dev-a", store.latestFor(ownerAKey, "s-dev-sid", "shared-sid", "/repos/a")?.baseSha)
+        store.clearForSessionIds(setOf("shared-sid"), profile = "dev")
+        assertNull(store.latestFor(ownerAKey, "s-dev-sid", "shared-sid", "/repos/a"))
         store.clearForSessionKeys(setOf("s1"))
         assertNull(store.latestFor(ownerAKey, "s1", "sid-1", "C:/repos/demo"))
         assertEquals("keep-a", store.latestFor(ownerAKey, "s-keep", null, "/repos/a")?.baseSha)
         store.clearForOwner(ownerBKey)
         assertNull(store.latestFor(ownerBKey, "s-ops", null, "/repos/a"))
         store.record(ownerBKey, "s-ops2", null, snap("/repos/a", "ops-a2", 1_000L), profile = "ops")
-        store.clearForProfile("ops")
+        store.record(ownerAKey, "s-no-profile", null, snap("/repos/a", "no-prof", 1_000L), profile = null)
+        store.retainProfiles(setOf("dev"))
         assertNull(store.latestFor(ownerBKey, "s-ops2", null, "/repos/a"))
+        assertNull(store.latestFor(ownerAKey, "s-no-profile", null, "/repos/a"))
         assertEquals("keep-a", store.latestFor(ownerAKey, "s-keep", null, "/repos/a")?.baseSha)
-        store.clearAll()
+        store.clearForProfile("dev")
         assertNull(store.latestFor(ownerAKey, "s-keep", null, "/repos/a"))
+        store.record(ownerAKey, "s-clear-all", null, snap("/repos/a", "all-a", 1_000L), profile = "dev")
+        store.clearAll()
+        assertNull(store.latestFor(ownerAKey, "s-clear-all", null, "/repos/a"))
 
         // LRU eviction at 32 entries: touching s0 promotes it so s1 is evicted on entry #32.
         repeat(MAX_GIT_TURN_BASELINE_ENTRIES) { idx ->
@@ -905,10 +922,80 @@ class GitClientTest {
 
         assertTrue(resolveAgentTouchedRepoRelativePaths("/", listOf("/a.kt" to 10_000L), 10_000L).isEmpty())
         assertTrue(resolveAgentTouchedRepoRelativePaths("C:\\", listOf("C:\\a.kt" to 10_000L), 10_000L).isEmpty())
+        assertTrue(resolveAgentTouchedRepoRelativePaths("relative/repo", listOf("relative/repo/a.kt" to 10_000L), 10_000L).isEmpty())
         assertEquals(
             setOf("a.kt"),
             resolveAgentTouchedRepoRelativePaths("/repo", listOf("/repo/a.kt" to Long.MIN_VALUE), Long.MIN_VALUE),
         )
+    }
+
+    @Test
+    fun resolveSessionGitTurnBaselineEnforcesSessionRevocationAndProfileGates() {
+        val owner =
+            TaskOwner(
+                server = "https://hermes.example",
+                account = "acct-1",
+                login = 1,
+                authentication = 7L,
+                profile = "dev",
+                grant = 3L,
+                profileEpoch = 0L to 0L,
+            )
+        val ownerKey = gitTurnOwnerKey(owner)
+        val repo = "/repos/demo"
+        val store = GitTurnBaselineStore()
+        store.record(
+            ownerKey = ownerKey,
+            sessionKey = "session-1",
+            sessionId = "sid-1",
+            snapshot =
+                GitTurnSnapshot(
+                    baseSha = "base-1",
+                    capturedAtMs = 5_000L,
+                    preTurnFiles = emptyMap(),
+                    repoPath = repo,
+                    ownerKey = ownerKey,
+                    sessionKey = "session-1",
+                    turnStartedAt = 4_900L,
+                ),
+            profile = "dev",
+        )
+
+        fun resolve(
+            sessionProfile: String? = "dev",
+            previewUnavailable: Boolean = false,
+            placeholderSid: Boolean = false,
+            storedSid: String? = "sid-1",
+            runtimeSid: String? = "sid-1",
+            retainedIds: Set<String> = setOf("sid-1"),
+        ) = resolveSessionGitTurnBaseline(
+            owner = owner,
+            ownerKey = ownerKey,
+            sessionProfile = sessionProfile,
+            sessionPreviewUnavailable = previewUnavailable,
+            sessionPlaceholderSid = placeholderSid,
+            sessionKey = "session-1",
+            storedSessionId = storedSid,
+            runtimeSessionId = runtimeSid,
+            baselines = store,
+            repoPath = repo,
+            isSessionRetained = { it in retainedIds },
+            collectArtifactPaths = { listOf("$repo/src/A.kt" to 5_100L) },
+        )
+
+        assertNull(resolve(sessionProfile = "ops"))
+        assertNull(resolve(previewUnavailable = true))
+        assertNull(resolve(retainedIds = emptySet()))
+        assertNull(resolve(storedSid = "sid-1", runtimeSid = "sid-hidden", retainedIds = setOf("sid-1")))
+
+        val allowed = resolve()
+        assertNotNull(allowed)
+        assertEquals("base-1", allowed!!.snapshot?.baseSha)
+        assertEquals(setOf("src/A.kt"), allowed.agentTouchedPaths)
+
+        val placeholder = resolve(placeholderSid = true, retainedIds = emptySet())
+        assertNotNull(placeholder)
+        assertTrue(placeholder!!.agentTouchedPaths.isEmpty())
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)

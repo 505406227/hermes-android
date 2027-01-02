@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Shared by both inbox panes for this account. Never retain reply text. */
 internal class RoutineDraftTransfers {
@@ -327,6 +328,7 @@ internal class SprintWorkspaceController(
         chatDraftPrefs?.dropSideSelections { it == canonical }
         deniedPhysicalPrefs.edit { putBoolean(canonical, true) }
         api.sentPhotos()?.forget(profile, setOf(raw))
+        gitTurnBaselines.clearForSessionIds(setOf(raw), profile)
         advanceRoutineBodyEpoch(bodyKey)
         emptyRoutineBodies.remove(bodyKey)
         if (isProfileAllowed(profile)) {
@@ -513,6 +515,7 @@ internal class SprintWorkspaceController(
         for ((ownerProfile, rawIds) in evictedPhysicalByProfile) {
             if (rawIds.isEmpty()) continue
             writeCoordinator.invalidateSessions(accountKey, ownerProfile, rawIds)
+            gitTurnBaselines.clearForSessionIds(rawIds, ownerProfile)
             rewindRecoveryRevision++
             subagentRosters[ownerProfile]?.let { roster ->
                 val filtered =
@@ -615,8 +618,13 @@ internal class SprintWorkspaceController(
     }
 
     /**
-     * Captures a best-effort pre-turn git baseline off the main thread without ever blocking or
-     * failing the chat turn.
+     * Captures a best-effort async pre-turn git baseline without blocking or failing a chat turn.
+     *
+     * All session/epoch/authorization state is read strictly on `Dispatchers.Main.immediate`,
+     * while the OkHttp `readGuard` checks only an [AtomicBoolean]. If the turn finishes, rolls
+     * over to another [LiveTurn], or records tool activity before snapshot completion, recording
+     * is aborted so post-edit state is not mislabeled as pre-turn; `capturedAtMs` records real
+     * capture time while `turnStartedAt` preserves monotonic turn ordering.
      *
      * Note: `worktrees[session.key]` stores [SafeWorktreeItem] (stripped of host paths), so repo
      * resolution checks authorized `projectStart`/`projectOpening` folders first, then falls back
@@ -632,45 +640,75 @@ internal class SprintWorkspaceController(
         projectOpening: ProjectOpening? = null,
     ) {
         if (ownerKey.isBlank() || profile.isBlank() || session.key.isBlank()) return
-        if (!isAllowedFor(authGeneration, profile)) return
-        if (owner != null && (owner.profile != profile || !owner.matches(api))) return
-        val profileEpoch = captureProfileEpoch(profile)
-        val sessionEpoch = captureSessionEpoch(session.key)
-        val sessionKey = session.key
-        val opening = projectOpening ?: session.projectStart
-        val initialSessionId =
-            if (session.placeholderSid) {
-                null
-            } else {
-                session.storedSessionId?.takeIf(String::isNotBlank) ?: session.sessionId?.takeIf(String::isNotBlank)
-            }
-
-        fun isStillCurrent(): Boolean =
-            isSessionAllowed(authGeneration, profile, profileEpoch, sessionKey, sessionEpoch) &&
-                !session.previewUnavailable &&
-                !isDirectoryDenied(profile) &&
-                (owner == null || owner.matches(api)) &&
-                (initialSessionId == null || !isPhysicalSessionDenied(profile, initialSessionId))
-
-        if (!isStillCurrent()) return
+        val stillAllowed = AtomicBoolean(true)
         val readGuard =
             NativeWriteGuard {
-                if (!isStillCurrent()) throw ApiException(GIT_REVOKED_MESSAGE, 401)
+                if (!stillAllowed.get()) throw ApiException(GIT_REVOKED_MESSAGE, 401)
             }
-        val gitClient =
-            runCatching {
-                GitClient(
-                    origin = api.origin,
-                    client = api.authenticatedHttpClient,
-                    readGuard = readGuard,
-                    services = api.services,
-                    termuxEndpoint = api.termuxEndpoint,
-                )
-            }.getOrNull() ?: return
-        scope.launch(Dispatchers.IO) {
+        scope.launch(Dispatchers.Main.immediate) {
             try {
+                if (!isAllowedFor(authGeneration, profile)) return@launch
+                if (owner != null && (owner.profile != profile || !owner.matches(api))) return@launch
+                val profileEpoch = captureProfileEpoch(profile)
+                val sessionEpoch = captureSessionEpoch(session.key)
+                val sessionKey = session.key
+                val opening = projectOpening ?: session.projectStart
+                val expectedLive = session.live
+                var observedNewLive: LiveTurn? = expectedLive
+                val initialSessionId =
+                    if (session.placeholderSid) {
+                        null
+                    } else {
+                        session.storedSessionId?.takeIf(String::isNotBlank)
+                            ?: session.sessionId?.takeIf(String::isNotBlank)
+                    }
+
+                fun isStillCurrentOnMain(): Boolean {
+                    val currentSid =
+                        if (session.placeholderSid) {
+                            null
+                        } else {
+                            session.storedSessionId?.takeIf(String::isNotBlank)
+                                ?: session.sessionId?.takeIf(String::isNotBlank)
+                                ?: initialSessionId
+                        }
+                    val currentLive = session.live
+                    val turnEligible =
+                        when {
+                            currentLive == null -> observedNewLive == null
+                            expectedLive != null && currentLive !== expectedLive -> false
+                            expectedLive == null && observedNewLive == null -> {
+                                observedNewLive = currentLive
+                                !currentLive.finished && currentLive.parts.none { it is Part.Tool }
+                            }
+                            expectedLive == null && currentLive !== observedNewLive -> false
+                            else -> !currentLive.finished && currentLive.parts.none { it is Part.Tool }
+                        }
+                    val allowed =
+                        turnEligible &&
+                            isSessionAllowed(authGeneration, profile, profileEpoch, sessionKey, sessionEpoch) &&
+                            !session.previewUnavailable &&
+                            !isDirectoryDenied(profile) &&
+                            (owner == null || owner.matches(api)) &&
+                            (initialSessionId == null || !isPhysicalSessionDenied(profile, initialSessionId)) &&
+                            (currentSid == null || !isPhysicalSessionDenied(profile, currentSid))
+                    stillAllowed.set(allowed)
+                    return allowed
+                }
+
+                if (!isStillCurrentOnMain()) return@launch
+                val gitClient =
+                    runCatching {
+                        GitClient(
+                            origin = api.origin,
+                            client = api.authenticatedHttpClient,
+                            readGuard = readGuard,
+                            services = api.services,
+                            termuxEndpoint = api.termuxEndpoint,
+                        )
+                    }.getOrNull() ?: return@launch
+
                 withTimeoutOrNull(4_000L) {
-                    if (!isStillCurrent()) return@withTimeoutOrNull
                     val projectFolder: String? =
                         if (opening != null) {
                             if (owner == null || owner.profile != profile) return@withTimeoutOrNull
@@ -696,56 +734,59 @@ internal class SprintWorkspaceController(
                         } else {
                             null
                         }
+
                     val repoRoot =
-                        if (!projectFolder.isNullOrBlank()) {
-                            val rootTarget =
-                                api.services.rest(
-                                    "/api/fs/git-root",
-                                    "GET",
-                                    profile = profile,
-                                    subject = ServiceScope.of(projectFolder, null),
-                                )
-                            if (api.services.mayRead(rootTarget, manual = false)) {
-                                val resolved = gitClient.discoverGitRoot(projectFolder, profile)?.trim()
-                                if (resolved.isNullOrEmpty()) return@withTimeoutOrNull
-                                resolved
+                        withContext(Dispatchers.IO) {
+                            if (!stillAllowed.get()) return@withContext null
+                            if (!projectFolder.isNullOrBlank()) {
+                                val rootTarget =
+                                    api.services.rest(
+                                        "/api/fs/git-root",
+                                        "GET",
+                                        profile = profile,
+                                        subject = ServiceScope.of(projectFolder, null),
+                                    )
+                                if (!api.services.mayRead(rootTarget, manual = false)) return@withContext null
+                                gitClient.discoverGitRoot(projectFolder, profile)?.trim()?.takeIf(String::isNotEmpty)
                             } else {
-                                projectFolder
+                                val cwdTarget = api.services.rest("/api/fs/default-cwd", "GET", profile = profile)
+                                if (!api.services.mayRead(cwdTarget, manual = false)) return@withContext null
+                                val cwd = gitClient.getDefaultWorkspace(profile).cwd.trim()
+                                if (cwd.isEmpty() || !stillAllowed.get()) return@withContext null
+                                val rootTarget =
+                                    api.services.rest(
+                                        "/api/fs/git-root",
+                                        "GET",
+                                        profile = profile,
+                                        subject = ServiceScope.of(cwd, null),
+                                    )
+                                if (!api.services.mayRead(rootTarget, manual = false)) return@withContext null
+                                gitClient.discoverGitRoot(cwd, profile)?.trim()?.takeIf(String::isNotEmpty)
                             }
-                        } else {
-                            val cwdTarget = api.services.rest("/api/fs/default-cwd", "GET", profile = profile)
-                            if (!api.services.mayRead(cwdTarget, manual = false)) return@withTimeoutOrNull
-                            val cwd = gitClient.getDefaultWorkspace(profile).cwd.trim()
-                            if (cwd.isEmpty() || !isStillCurrent()) return@withTimeoutOrNull
-                            val rootTarget =
-                                api.services.rest(
-                                    "/api/fs/git-root",
-                                    "GET",
-                                    profile = profile,
-                                    subject = ServiceScope.of(cwd, null),
-                                )
-                            if (!api.services.mayRead(rootTarget, manual = false)) return@withTimeoutOrNull
-                            gitClient.discoverGitRoot(cwd, profile)?.trim()?.takeIf(String::isNotEmpty)
-                                ?: return@withTimeoutOrNull
-                        }
-                    if (!isStillCurrent()) return@withTimeoutOrNull
-                    val repoScope = ServiceScope.of(normalizeGitRepoPath(repoRoot))
-                    val revParseTarget = api.services.rest("/api/git/review/rev-parse", "GET", null, repoScope)
-                    val listTarget = api.services.rest("/api/git/review/list", "GET", null, repoScope)
-                    if (!api.services.mayRead(revParseTarget, manual = false) ||
-                        !api.services.mayRead(listTarget, manual = false)
-                    ) {
-                        return@withTimeoutOrNull
-                    }
+                        } ?: return@withTimeoutOrNull
+
+                    if (!isStillCurrentOnMain()) return@withTimeoutOrNull
                     val snapshot =
-                        gitClient.captureTurnSnapshot(
-                            path = repoRoot,
-                            nowMs = turnStartedAt,
-                            ownerKey = ownerKey,
-                            sessionKey = sessionKey,
-                            turnStartedAt = turnStartedAt,
-                        )
-                    if (!isStillCurrent()) return@withTimeoutOrNull
+                        withContext(Dispatchers.IO) {
+                            if (!stillAllowed.get()) return@withContext null
+                            val repoScope = ServiceScope.of(normalizeGitRepoPath(repoRoot))
+                            val revParseTarget = api.services.rest("/api/git/review/rev-parse", "GET", null, repoScope)
+                            val listTarget = api.services.rest("/api/git/review/list", "GET", null, repoScope)
+                            if (!api.services.mayRead(revParseTarget, manual = false) ||
+                                !api.services.mayRead(listTarget, manual = false)
+                            ) {
+                                return@withContext null
+                            }
+                            gitClient.captureTurnSnapshot(
+                                path = repoRoot,
+                                nowMs = System.currentTimeMillis(),
+                                ownerKey = ownerKey,
+                                sessionKey = sessionKey,
+                                turnStartedAt = turnStartedAt,
+                            )
+                        } ?: return@withTimeoutOrNull
+
+                    if (!isStillCurrentOnMain()) return@withTimeoutOrNull
                     val currentSid =
                         if (session.placeholderSid) {
                             null
@@ -766,6 +807,8 @@ internal class SprintWorkspaceController(
                 throw cancelled
             } catch (_: Exception) {
                 // Pre-turn baseline capture is best-effort and must never interrupt a chat turn.
+            } finally {
+                stillAllowed.set(false)
             }
         }
     }
@@ -1055,11 +1098,7 @@ internal class SprintWorkspaceController(
             capabilityCache.clearAll()
             btwCorrelator.clear()
         }
-        if (allowed.isEmpty()) {
-            gitTurnBaselines.clearAll()
-        } else {
-            revokedProfileNames.forEach(gitTurnBaselines::clearForProfile)
-        }
+        gitTurnBaselines.retainProfiles(allowed)
         routinesSnapshots.keys.retainAll(allowed)
         subagentRosters.keys.retainAll(allowed)
         teammateWaits.keys.retainAll(allowed)
@@ -1300,6 +1339,7 @@ internal class SprintWorkspaceController(
                 clearPendingModelConfirm()
             }
         }
+        gitTurnBaselines.clearForSessionIds(deletedIds, profile)
         deletedIds.forEach { sid ->
             deliveryRevocations.revoke(profile, sid)
             val bodyKey = routineDraftKey(profile, sid)
