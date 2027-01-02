@@ -2,6 +2,7 @@
 <resources>
     <string name="reply_fill_other_app">Preencher em outro aplicativo</string>
     <string name="reply_fill_source_changed">Esta resposta ou sua permissão mudou. Abra-a novamente para preencher.</string>
+    <string name="process_text_ask_hermes">Perguntar ao Hermes</string>
     <string name="termux_companion_entry_title">Gateway complementar do Termux</string>
     <string name="termux_companion_entry_subtitle">Gateway nativo em loopback (sem RUN_COMMAND)</string>
     <string name="termux_companion_status_connected">Conectado</string>
@@ -43,4 +44,28 @@
     <string name="termux_companion_error_sign_in_failed">O login no gateway do Termux não foi concluído. Tente novamente.</string>
     <string name="termux_companion_error_cancelled">Login cancelado porque a conexão foi alterada.</string>
     <string name="termux_companion_error_clear_failed">Não foi possível concluir a limpeza do login salvo do Termux e das permissões de controle.</string>
+    <string name="termux_launch_section_title">Gerenciamento de inicialização do Termux (opcional)</string>
+    <string name="termux_launch_opt_in_label">Permitir ações opcionais de RUN_COMMAND</string>
+    <string name="termux_launch_opt_in_hint">Desativado por padrão. A conexão em loopback funciona sem isso. Desconectar, desativar ou desligar esta opção nunca para o Termux.</string>
+    <string name="termux_launch_termux_installed">App Termux: instalado</string>
+    <string name="termux_launch_termux_missing">App Termux: não instalado</string>
+    <string name="termux_launch_perm_granted">Permissão RUN_COMMAND: concedida</string>
+    <string name="termux_launch_perm_missing">Permissão RUN_COMMAND: não concedida</string>
+    <string name="termux_launch_request_perm">Conceder RUN_COMMAND</string>
+    <string name="termux_launch_open_app_settings">Abrir configurações do app</string>
+    <string name="termux_launch_props_note">Configuração no Termux: adicione allow-external-apps=true em ~/.termux/termux.properties e reinicie o Termux. O Android não oferece atalho direto para esse arquivo interno.</string>
+    <string name="termux_launch_action_status">Verificar status</string>
+    <string name="termux_launch_action_start">Iniciar gateway</string>
+    <string name="termux_launch_confirm_start_title">Confirmar inicialização do gateway Termux</string>
+    <string name="termux_launch_confirm_details">Destino: %1$s\nComando: %2$s\nEscopo: %3$s / %4$s / %5$s</string>
+    <string name="termux_launch_confirm_start_impact">Executa este comando fixo em segundo plano no Termux para iniciar o gateway local neste endereço.</string>
+    <string name="termux_launch_confirm_proceed">Confirmar e enviar</string>
+    <string name="termux_launch_confirm_cancel">Cancelar</string>
+    <string name="termux_launch_result_dispatched">%1$s apenas enviado em segundo plano ao Termux (sem código de saída). Verifique a conexão separadamente.</string>
+    <string name="termux_launch_result_termux_missing">O Termux não está instalado neste dispositivo.</string>
+    <string name="termux_launch_result_perm_required">A permissão RUN_COMMAND é necessária antes de enviar ações ao Termux.</string>
+    <string name="termux_launch_result_blocked">O Termux bloqueou o comando ou a execução em segundo plano falhou. Verifique allow-external-apps=true em ~/.termux/termux.properties e as restrições de bateria.</string>
+    <string name="termux_launch_result_denied">Ação negada pela política de inicialização (%1$s).</string>
+    <string name="termux_launch_settings_unavailable">Não foi possível abrir as configurações do app neste dispositivo.</string>
+    <string name="termux_launch_scope_mismatch_origin">O endereço mudou após abrir a confirmação. Revise o novo destino antes de enviar.</string>
 </resources>

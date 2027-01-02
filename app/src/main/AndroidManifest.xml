@@ -59,6 +59,8 @@
     <uses-permission android:name="android.permission.health.WRITE_MINDFULNESS" />
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND" />
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_HISTORY" />
+    <!-- Strictly opt-in Companion Termux RUN_COMMAND launch management. -->
+    <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
 
     <queries>
         <intent>
@@ -140,6 +142,7 @@
         </intent>
         <package android:name="com.google.android.apps.healthdata" />
         <package android:name="com.android.vending" />
+        <package android:name="com.termux" />
     </queries>
 
     <application
@@ -204,6 +207,7 @@
             android:label="@string/workspace_widget_name">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.intent.action.LOCALE_CHANGED" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -261,7 +265,7 @@
             android:name=".ProcessTextActivity"
             android:excludeFromRecents="true"
             android:exported="true"
-            android:label="问 Hermes"
+            android:label="@string/process_text_ask_hermes"
             android:theme="@android:style/Theme.DeviceDefault.Dialog.NoActionBar"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

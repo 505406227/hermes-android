@@ -15,6 +15,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 class WorkspaceWidgetProvider : AppWidgetProvider() {
+    override fun onReceive(
+        context: Context,
+        intent: Intent?,
+    ) {
+        if (intent == null) return
+        super.onReceive(context, intent)
+        if (intent.action == Intent.ACTION_LOCALE_CHANGED) {
+            WorkspaceWidgets.refresh(context, redraw = true)
+        }
+    }
+
     override fun onUpdate(
         context: Context,
         appWidgetManager: AppWidgetManager,

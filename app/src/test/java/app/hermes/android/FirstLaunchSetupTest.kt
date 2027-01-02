@@ -50,8 +50,8 @@ class FirstLaunchSetupTest {
             manifest.childElements("uses-permission").map { it.androidAttr("name") }
         val manifestUniquePermissions = manifestUsesPermissions.toSet()
 
-        assertEquals("Main manifest should contain no duplicate uses-permission tags", 52, manifestUsesPermissions.size)
-        assertEquals(52, manifestUniquePermissions.size)
+        assertEquals("Main manifest should contain no duplicate uses-permission tags", 53, manifestUsesPermissions.size)
+        assertEquals(53, manifestUniquePermissions.size)
 
         val application = manifest.childElements("application").single()
         val hasAccessibilityService =
@@ -75,7 +75,9 @@ class FirstLaunchSetupTest {
 
         val catalogUsesPermissions =
             allNames.toSet() - Manifest.permission.BIND_ACCESSIBILITY_SERVICE
-        assertEquals(manifestUniquePermissions, catalogUsesPermissions)
+        assertEquals(manifestUniquePermissions - TERMUX_RUN_COMMAND_PERMISSION, catalogUsesPermissions)
+        assertTrue(TERMUX_RUN_COMMAND_PERMISSION in manifestUniquePermissions)
+        assertFalse(TERMUX_RUN_COMMAND_PERMISSION in catalogUsesPermissions)
 
         val expectedHealthPermissions =
             HealthConnectPermissionCatalog.requiredReadPermissions(HEALTH_ANDROID_SUPPORTED_METRICS) +

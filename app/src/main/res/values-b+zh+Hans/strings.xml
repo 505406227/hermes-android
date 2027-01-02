@@ -2,6 +2,7 @@
 <resources>
     <string name="reply_fill_other_app">填入其他应用</string>
     <string name="reply_fill_source_changed">原回复或权限已变化，请重新打开填入。</string>
+    <string name="process_text_ask_hermes">问 Hermes</string>
     <string name="termux_companion_entry_title">Termux 伴生网关</string>
     <string name="termux_companion_entry_subtitle">本机回环原生网关（无需 RUN_COMMAND）</string>
     <string name="termux_companion_status_connected">已连接</string>
@@ -43,4 +44,28 @@
     <string name="termux_companion_error_sign_in_failed">Termux 网关登录未完成，请重试。</string>
     <string name="termux_companion_error_cancelled">连接已变化，本次登录已取消。</string>
     <string name="termux_companion_error_clear_failed">未能完成清除 Termux 登录信息或手机控制授权，请重试。</string>
+    <string name="termux_launch_section_title">Termux 启动管理（可选）</string>
+    <string name="termux_launch_opt_in_label">允许可选 RUN_COMMAND 操作</string>
+    <string name="termux_launch_opt_in_hint">默认关闭。仅回环连接无需开启。断开、禁用或关闭此选项都不会停止 Termux。</string>
+    <string name="termux_launch_termux_installed">Termux 应用：已安装</string>
+    <string name="termux_launch_termux_missing">Termux 应用：未安装</string>
+    <string name="termux_launch_perm_granted">RUN_COMMAND 权限：已授予</string>
+    <string name="termux_launch_perm_missing">RUN_COMMAND 权限：未授予</string>
+    <string name="termux_launch_request_perm">授权 RUN_COMMAND</string>
+    <string name="termux_launch_open_app_settings">打开应用设置</string>
+    <string name="termux_launch_props_note">Termux 侧手动配置：在 ~/.termux/termux.properties 中添加 allow-external-apps=true 并重启 Termux。Android 无法直达 Termux 内部文件设置。</string>
+    <string name="termux_launch_action_status">检查状态</string>
+    <string name="termux_launch_action_start">启动网关</string>
+    <string name="termux_launch_confirm_start_title">确认启动 Termux 网关</string>
+    <string name="termux_launch_confirm_details">目标：%1$s\n命令：%2$s\n范围：%3$s / %4$s / %5$s</string>
+    <string name="termux_launch_confirm_start_impact">将在 Termux 后台执行上述固定命令，启动此地址对应的本地网关。</string>
+    <string name="termux_launch_confirm_proceed">确认发送</string>
+    <string name="termux_launch_confirm_cancel">取消</string>
+    <string name="termux_launch_result_dispatched">仅已将 %1$s 派发至 Termux 后台执行（不回传退出状态），请另行验证连通性。</string>
+    <string name="termux_launch_result_termux_missing">当前设备未安装 Termux。</string>
+    <string name="termux_launch_result_perm_required">向 Termux 发送操作前需要先授予 RUN_COMMAND 权限。</string>
+    <string name="termux_launch_result_blocked">Termux 拒绝执行或后台启动受限。请检查 ~/.termux/termux.properties 中的 allow-external-apps=true 及后台限制。</string>
+    <string name="termux_launch_result_denied">启动策略拒绝了此操作（%1$s）。</string>
+    <string name="termux_launch_settings_unavailable">当前设备无法打开应用设置页。</string>
+    <string name="termux_launch_scope_mismatch_origin">打开确认后地址已变更，请重新确认新目标后再发送。</string>
 </resources>

@@ -1,6 +1,11 @@
 package app.hermes.android
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.content.res.Resources
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -33,6 +38,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
@@ -70,6 +77,28 @@ private fun localizedTermuxRejection(
             TermuxEndpointRejection.MISSING_EXPLICIT_AUTH -> R.string.termux_companion_error_auth
         },
     )
+
+private fun localizedTermuxLaunchResult(
+    result: TermuxRunCommandDispatchResult,
+    resources: Resources,
+): Pair<String, HermesBadgeTone> =
+    when (result) {
+        is TermuxRunCommandDispatchResult.Dispatched ->
+            resources.getString(
+                R.string.termux_launch_result_dispatched,
+                formatTermuxGatewayCommand(result.action),
+            ) to HermesBadgeTone.Success
+        is TermuxRunCommandDispatchResult.Denied ->
+            resources.getString(R.string.termux_launch_result_denied, result.reason.name) to HermesBadgeTone.Danger
+        is TermuxRunCommandDispatchResult.InvalidEndpoint ->
+            localizedTermuxRejection(result.reason, resources) to HermesBadgeTone.Danger
+        TermuxRunCommandDispatchResult.TermuxNotInstalled ->
+            resources.getString(R.string.termux_launch_result_termux_missing) to HermesBadgeTone.Warning
+        TermuxRunCommandDispatchResult.PermissionRequired ->
+            resources.getString(R.string.termux_launch_result_perm_required) to HermesBadgeTone.Warning
+        is TermuxRunCommandDispatchResult.ExternalAppsOrBackgroundBlocked ->
+            resources.getString(R.string.termux_launch_result_blocked) to HermesBadgeTone.Danger
+    }
 
 @Composable
 internal fun CompanionTermuxSettingsRow(
@@ -435,6 +464,12 @@ internal fun CompanionTermuxEntrySheet(
                     },
                 )
             }
+            CompanionTermuxLaunchSection(
+                dashboard = dashboard,
+                address = address,
+                enabled = !busy && !checking,
+                onStatusError = { statusError = it },
+            )
             if (isConnected || saved.enabled || savedCredentialPresent) {
                 HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.4f))
                 Text(
@@ -510,5 +545,292 @@ internal fun CompanionTermuxEntrySheet(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CompanionTermuxLaunchSection(
+    dashboard: DashboardSessions,
+    address: String,
+    enabled: Boolean,
+    onStatusError: (String?) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    val resources = LocalResources.current
+    val focus = LocalFocusManager.current
+    val optIn = dashboard.companionTermux.launchManagementOptIn
+    var capability by remember { mutableStateOf(inspectTermuxRunCommandCapability(context)) }
+    var pendingConfirmAction by
+        remember(address, optIn, dashboard.isCompanionTermuxConnected) {
+            mutableStateOf<TermuxGatewayAction?>(null)
+        }
+    var pendingConfirmOrigin by
+        remember(address, optIn, dashboard.isCompanionTermuxConnected) {
+            mutableStateOf<String?>(null)
+        }
+    val permissionLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+            capability = inspectTermuxRunCommandCapability(context)
+        }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (optIn) {
+            capability = inspectTermuxRunCommandCapability(context)
+        }
+    }
+
+    fun validatedLoopbackOrigin(): TermuxEndpointValidation.Accepted? {
+        val checked =
+            validateTermuxLoopbackEndpoint(
+                rawUrl = address,
+                hasExplicitEndpointAuth = true,
+                authConfiguredForOrigin = true,
+            )
+        return when (checked) {
+            is TermuxEndpointValidation.Accepted -> checked
+            is TermuxEndpointValidation.Rejected -> {
+                onStatusError(localizedTermuxRejection(checked.reason, resources))
+                null
+            }
+        }
+    }
+
+    HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.4f))
+    Text(
+        text = stringResource(R.string.termux_launch_section_title),
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = scheme.onSurface,
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = HandTarget),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = stringResource(R.string.termux_launch_opt_in_label),
+            style = MaterialTheme.typography.bodyMedium,
+            color = scheme.onSurface,
+            modifier = Modifier.weight(1f).padding(end = 12.dp),
+        )
+        Switch(
+            checked = optIn,
+            enabled = enabled,
+            onCheckedChange = { checked ->
+                if (checked) {
+                    capability = inspectTermuxRunCommandCapability(context)
+                }
+                pendingConfirmAction = null
+                pendingConfirmOrigin = null
+                dashboard.setCompanionTermuxLaunchOptIn(checked)
+            },
+            modifier = Modifier.testTag("termux-launch-opt-in-switch"),
+        )
+    }
+    Text(
+        text = stringResource(R.string.termux_launch_opt_in_hint),
+        style = MaterialTheme.typography.bodySmall,
+        color = scheme.onSurfaceVariant,
+    )
+    if (!optIn) return
+
+    SettingsNoticeCard(
+        text =
+            stringResource(
+                if (capability.termuxInstalled) {
+                    R.string.termux_launch_termux_installed
+                } else {
+                    R.string.termux_launch_termux_missing
+                },
+            ),
+        modifier = Modifier.testTag("termux-launch-install-status"),
+        tone = if (capability.termuxInstalled) HermesBadgeTone.Success else HermesBadgeTone.Warning,
+    )
+    SettingsNoticeCard(
+        text =
+            stringResource(
+                if (capability.hasRunCommandPermission) {
+                    R.string.termux_launch_perm_granted
+                } else {
+                    R.string.termux_launch_perm_missing
+                },
+            ),
+        modifier = Modifier.testTag("termux-launch-permission-status"),
+        tone = if (capability.hasRunCommandPermission) HermesBadgeTone.Success else HermesBadgeTone.Warning,
+    )
+    if (!capability.hasRunCommandPermission) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            HermesButton(
+                text = stringResource(R.string.termux_launch_request_perm),
+                enabled = enabled,
+                maxLines = 2,
+                centerWrappedLabel = true,
+                modifier = Modifier.weight(1f).testTag("termux-launch-request-permission-btn"),
+                onClick = {
+                    focus.clearFocus()
+                    permissionLauncher.launch(TERMUX_RUN_COMMAND_PERMISSION)
+                },
+            )
+            HermesButton(
+                text = stringResource(R.string.termux_launch_open_app_settings),
+                style = HermesButtonStyle.Tonal,
+                enabled = enabled,
+                maxLines = 2,
+                centerWrappedLabel = true,
+                modifier = Modifier.weight(1f).testTag("termux-launch-app-settings-btn"),
+                onClick = {
+                    try {
+                        context.startActivity(
+                            buildAppDetailsSettingsIntent(context).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    } catch (_: ActivityNotFoundException) {
+                        onStatusError(resources.getString(R.string.termux_launch_settings_unavailable))
+                    } catch (_: SecurityException) {
+                        onStatusError(resources.getString(R.string.termux_launch_settings_unavailable))
+                    }
+                },
+            )
+        }
+    }
+    Text(
+        text = stringResource(R.string.termux_launch_props_note),
+        style = MaterialTheme.typography.bodySmall,
+        color = scheme.onSurfaceVariant,
+    )
+    HermesButton(
+        text = stringResource(R.string.termux_launch_action_status),
+        style = HermesButtonStyle.Tonal,
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth().testTag("termux-launch-status-btn"),
+        onClick = {
+            focus.clearFocus()
+            val accepted = validatedLoopbackOrigin() ?: return@HermesButton
+            onStatusError(null)
+            pendingConfirmAction = null
+            pendingConfirmOrigin = null
+            capability = inspectTermuxRunCommandCapability(context)
+            dashboard.runCompanionTermuxGatewayAction(
+                action = TermuxGatewayAction.CHECK_STATUS,
+                rawUrl = accepted.origin.toString(),
+            )
+        },
+    )
+    HermesButton(
+        text = stringResource(R.string.termux_launch_action_start),
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth().testTag("termux-launch-start-btn"),
+        onClick = {
+            focus.clearFocus()
+            val accepted = validatedLoopbackOrigin() ?: return@HermesButton
+            onStatusError(null)
+            pendingConfirmAction = TermuxGatewayAction.START_GATEWAY
+            pendingConfirmOrigin = accepted.origin.toString()
+        },
+    )
+    val confirmAction = pendingConfirmAction
+    val confirmOriginRaw = pendingConfirmOrigin
+    if (confirmAction == TermuxGatewayAction.START_GATEWAY && confirmOriginRaw != null) {
+        val confirmAccepted =
+            validateTermuxLoopbackEndpoint(
+                rawUrl = confirmOriginRaw,
+                hasExplicitEndpointAuth = true,
+                authConfiguredForOrigin = true,
+            ) as? TermuxEndpointValidation.Accepted
+        if (confirmAccepted != null) {
+            val scope = dashboard.termuxLaunchScope(confirmAccepted.origin.toString())
+            val targetHostPort = "${confirmAccepted.origin.host}:${confirmAccepted.origin.port}"
+            val commandText = formatTermuxGatewayCommand(confirmAction)
+            val shape = RoundedCornerShape(14.dp)
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(shape)
+                        .background(scheme.surfaceContainerHigh, shape)
+                        .padding(12.dp)
+                        .testTag("termux-launch-confirm-card"),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.termux_launch_confirm_start_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = scheme.onSurface,
+                )
+                Text(
+                    text =
+                        stringResource(
+                            R.string.termux_launch_confirm_details,
+                            targetHostPort,
+                            commandText,
+                            scope.userId,
+                            scope.botScope,
+                            scope.deviceId,
+                        ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurface,
+                )
+                Text(
+                    text = stringResource(R.string.termux_launch_confirm_start_impact),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HermesButton(
+                        text = stringResource(R.string.termux_launch_confirm_cancel),
+                        style = HermesButtonStyle.Tonal,
+                        enabled = enabled,
+                        maxLines = 2,
+                        centerWrappedLabel = true,
+                        modifier = Modifier.weight(1f).testTag("termux-launch-confirm-cancel-btn"),
+                        onClick = {
+                            pendingConfirmAction = null
+                            pendingConfirmOrigin = null
+                        },
+                    )
+                    HermesButton(
+                        text = stringResource(R.string.termux_launch_confirm_proceed),
+                        style = HermesButtonStyle.Primary,
+                        enabled = enabled,
+                        maxLines = 2,
+                        centerWrappedLabel = true,
+                        modifier = Modifier.weight(1f).testTag("termux-launch-confirm-btn"),
+                        onClick = {
+                            val latest = validatedLoopbackOrigin()
+                            if (latest == null || latest.origin.toString() != confirmOriginRaw) {
+                                pendingConfirmAction = null
+                                pendingConfirmOrigin = null
+                                onStatusError(resources.getString(R.string.termux_launch_scope_mismatch_origin))
+                                return@HermesButton
+                            }
+                            pendingConfirmAction = null
+                            pendingConfirmOrigin = null
+                            capability = inspectTermuxRunCommandCapability(context)
+                            dashboard.runCompanionTermuxGatewayAction(
+                                action = confirmAction,
+                                rawUrl = latest.origin.toString(),
+                            )
+                        },
+                    )
+                }
+            }
+        }
+    }
+    dashboard.companionTermuxLaunchResult?.let { result ->
+        val (message, tone) = localizedTermuxLaunchResult(result, resources)
+        SettingsNoticeCard(
+            text = message,
+            modifier =
+                Modifier
+                    .semantics { liveRegion = LiveRegionMode.Polite }
+                    .testTag("termux-launch-result-notice"),
+            tone = tone,
+        )
     }
 }

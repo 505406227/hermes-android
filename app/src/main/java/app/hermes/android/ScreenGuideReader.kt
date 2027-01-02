@@ -542,20 +542,29 @@ internal class ScreenGuideReader(
         block: (Node, PhoneFrame, List<Node>) -> ReadAttemptResult<T>,
     ): T? =
         runBoundedReadAttempts<T> { _ ->
+            if (!client.followsWindows) {
+                onRejection?.invoke(
+                    classifyInactiveWindowRejection(
+                        followsWindows = false,
+                        permitted = service.grantPermits(client),
+                        paused = service.touchYield.isPaused,
+                    ),
+                )
+                return@runBoundedReadAttempts ReadAttemptResult.Done(null)
+            }
             onRejection?.invoke(ScreenReadRejection.Unavailable)
-            if (!client.followsWindows) return@runBoundedReadAttempts ReadAttemptResult.Done(null)
             service.clearCache()
-            service.withTargetRoot(client, onRejection = onRejection) { root ->
+            service.withTargetRoot(client, onRejection = onRejection) { root, reject ->
                 val pkg = root.packageName?.toString() ?: return@withTargetRoot ReadAttemptResult.Done(null)
                 val grant = client.grant
                 if (!grant.canRead(pkg)) {
-                    onRejection?.invoke(ScreenReadRejection.Restricted)
+                    reject(ScreenReadRejection.Restricted)
                     return@withTargetRoot ReadAttemptResult.Done(null)
                 }
                 val window = root.windowId
                 if (!root.refresh()) return@withTargetRoot ReadAttemptResult.Retry
                 if (root.sensitive()) {
-                    onRejection?.invoke(ScreenReadRejection.Restricted)
+                    reject(ScreenReadRejection.Restricted)
                     return@withTargetRoot ReadAttemptResult.Done(null)
                 }
                 if (!root.belongs(window, pkg)) return@withTargetRoot ReadAttemptResult.Retry
@@ -815,7 +824,7 @@ internal class ScreenGuideReader(
                         unsafeVisualText(pageLabels, hasVisibleEditable) ||
                         unsafeVisualText(items.map { it.label }, hasVisibleEditable)
                     ) {
-                        onRejection?.invoke(ScreenReadRejection.Restricted)
+                        reject(ScreenReadRejection.Restricted)
                         return@withTargetRoot ReadAttemptResult.Done(null)
                     }
                     val destructiveDialog = isDestructiveConfirmationDialog(pageLabels.asSequence())

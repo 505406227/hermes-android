@@ -3,6 +3,7 @@
     <string name="app_name" translatable="false">Hermes Android</string>
     <string name="reply_fill_other_app">Fill in another app</string>
     <string name="reply_fill_source_changed">This reply or its permission changed. Open it again to fill.</string>
+    <string name="process_text_ask_hermes">Ask Hermes</string>
     <string name="termux_companion_entry_title">Termux Companion Gateway</string>
     <string name="termux_companion_entry_subtitle">Loopback native Gateway (no RUN_COMMAND)</string>
     <string name="termux_companion_status_connected">Connected</string>
@@ -44,4 +45,28 @@
     <string name="termux_companion_error_sign_in_failed">Termux gateway sign-in did not finish. Try again.</string>
     <string name="termux_companion_error_cancelled">Sign-in was cancelled because the connection changed.</string>
     <string name="termux_companion_error_clear_failed">Unable to finish clearing saved Termux login and phone-control grants.</string>
+    <string name="termux_launch_section_title">Termux Launch Management (Optional)</string>
+    <string name="termux_launch_opt_in_label">Allow optional RUN_COMMAND actions</string>
+    <string name="termux_launch_opt_in_hint">Off by default. Loopback connection works without this. Disconnecting, disabling, or turning this off never stops Termux.</string>
+    <string name="termux_launch_termux_installed">Termux app: Installed</string>
+    <string name="termux_launch_termux_missing">Termux app: Not installed</string>
+    <string name="termux_launch_perm_granted">RUN_COMMAND permission: Granted</string>
+    <string name="termux_launch_perm_missing">RUN_COMMAND permission: Not granted</string>
+    <string name="termux_launch_request_perm">Grant RUN_COMMAND</string>
+    <string name="termux_launch_open_app_settings">Open app settings</string>
+    <string name="termux_launch_props_note">Termux setup: add allow-external-apps=true to ~/.termux/termux.properties and restart Termux. Android has no direct settings screen for this Termux file.</string>
+    <string name="termux_launch_action_status">Check Status</string>
+    <string name="termux_launch_action_start">Start Gateway</string>
+    <string name="termux_launch_confirm_start_title">Confirm starting Termux gateway</string>
+    <string name="termux_launch_confirm_details">Target: %1$s\nCommand: %2$s\nScope: %3$s / %4$s / %5$s</string>
+    <string name="termux_launch_confirm_start_impact">Runs this fixed command in Termux background mode to start the local gateway at this address.</string>
+    <string name="termux_launch_confirm_proceed">Confirm and send</string>
+    <string name="termux_launch_confirm_cancel">Cancel</string>
+    <string name="termux_launch_result_dispatched">Dispatched %1$s to Termux in the background only (no exit status). Verify connectivity separately.</string>
+    <string name="termux_launch_result_termux_missing">Termux is not installed on this device.</string>
+    <string name="termux_launch_result_perm_required">RUN_COMMAND permission is required before sending actions to Termux.</string>
+    <string name="termux_launch_result_blocked">Termux blocked the command or background launch failed. Check allow-external-apps=true in ~/.termux/termux.properties and battery limits.</string>
+    <string name="termux_launch_result_denied">Action denied by launch policy (%1$s).</string>
+    <string name="termux_launch_settings_unavailable">Could not open app settings on this device.</string>
+    <string name="termux_launch_scope_mismatch_origin">Address changed after opening confirmation. Review the new target before sending.</string>
 </resources>

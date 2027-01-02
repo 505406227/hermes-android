@@ -343,14 +343,7 @@ internal class AppLocaleManager(
     fun systemLocales(): List<Locale> = bridge.getSystemLocales()
 
     /** Standard BCP-47 `Accept-Language` value for gateway `i18n.catalog` & API calls. */
-    fun acceptLanguageHeader(): String {
-        val primary = _effectiveLocale.value.bcp47Tag.ifEmpty { HermesLocale.EN.bcp47Tag }
-        return if (primary.equals("en", ignoreCase = true)) {
-            "en"
-        } else {
-            "$primary,en;q=0.8"
-        }
-    }
+    fun acceptLanguageHeader(): String = formatAcceptLanguageHeader(_effectiveLocale.value)
 }
 
 internal val LocalHermesLocale = compositionLocalOf { HermesLocale.ZH_CN }
@@ -399,17 +392,33 @@ internal fun Context.forHermesLocale(locale: HermesLocale): Context {
     return createConfigurationContext(config)
 }
 
+/** Standard BCP-47 `Accept-Language` value derived from [locale] for gateway HTTP calls. */
+internal fun formatAcceptLanguageHeader(locale: HermesLocale): String {
+    val primary = locale.bcp47Tag.ifEmpty { HermesLocale.EN.bcp47Tag }
+    return if (primary.equals("en", ignoreCase = true)) {
+        "en"
+    } else {
+        "$primary,en;q=0.8"
+    }
+}
+
 internal fun Context.readEffectiveHermesLocale(): HermesLocale {
     val bridge = Android14SystemLocaleBridge(applicationContext)
-    val store = SharedPreferencesLocaleStore(applicationContext)
     val osTags = bridge.getApplicationLocaleTags()
     val selected =
         when {
-            osTags == null -> resolveHermesLocale(store.readSelectedTag())
+            osTags == null -> resolveHermesLocale(SharedPreferencesLocaleStore(applicationContext).readSelectedTag())
             osTags.isEmpty() -> HermesLocale.SYSTEM
             else -> resolveHermesLocale(osTags.first())
         }
     return resolveEffectiveLocale(selected, bridge.getSystemLocales())
+}
+
+internal fun Context.readAcceptLanguageHeader(): String = formatAcceptLanguageHeader(readEffectiveHermesLocale())
+
+internal fun defaultAcceptLanguageHeader(context: Context?): String? {
+    if (context == null) return null
+    return runCatching { context.readAcceptLanguageHeader() }.getOrDefault("en")
 }
 
 internal fun Context.currentHermesResources(): Resources = forHermesLocale(readEffectiveHermesLocale()).resources
