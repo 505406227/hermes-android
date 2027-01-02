@@ -92,6 +92,8 @@ internal class GuideNoticeTickets {
 
     private var current: Ticket? = null
     private var closed = false
+    val isClosed: Boolean
+        get() = closed
 
     fun change(
         paused: Boolean,
@@ -129,6 +131,10 @@ internal class GuideNoticeTickets {
         return ticket.primary
     }
 
+    fun clearCurrent() {
+        current = null
+    }
+
     fun close() {
         current = null
         closed = true
@@ -142,9 +148,17 @@ internal class GuideNotice(
     private val resume: () -> Unit,
     private val stop: () -> Unit,
     private val resolveLocale: () -> HermesLocale = { resolveTakeoverLocale(context) },
+    private val canNotify: () -> Boolean = { notificationAvailable(context.applicationContext, GUIDE_NOTICE_CHANNEL) },
+    private val publishNotification: ((GuideNoticeTickets.Ticket, HermesLocale) -> Unit)? = null,
+    private val cancelNotification: (() -> Unit)? = null,
 ) {
     private val app = context.applicationContext
-    private val manager = app.getSystemService(NotificationManager::class.java)
+    private val manager =
+        if (publishNotification == null) {
+            app.getSystemService(NotificationManager::class.java)
+        } else {
+            null
+        }
     private val action = app.packageName + ".GUIDE_CONTROL." + UUID.randomUUID()
     private val tickets = GuideNoticeTickets()
     private var primaryButton: PendingIntent? = null
@@ -194,91 +208,106 @@ internal class GuideNotice(
         }
 
     fun refreshLocale() {
-        if (owner !== this || (!controlRegistered && !localeRegistered)) return
+        if (owner !== this || (!controlRegistered && !localeRegistered && lastRenderedLocale == null)) return
         val snapshot = lastState ?: return
         update(snapshot.paused, snapshot.watching, snapshot.active, snapshot.pauseReason)
     }
 
-    @SuppressLint("MissingPermission")
     fun update(
         paused: Boolean,
         watching: Boolean,
         active: Boolean,
         pauseReason: GuidePauseReason? = null,
     ) {
+        if (tickets.isClosed) return
         lastState = NoticeState(paused, watching, active, pauseReason)
-        val locale = resolveLocale()
-        val localeChanged = lastRenderedLocale != null && lastRenderedLocale != locale
-        val ticket = tickets.change(paused, watching, active, pauseReason, forceRefresh = localeChanged) ?: return
         if (owner !== this) {
             owner?.close()
             owner = this
         }
-        val notifications = manager ?: return
-        clearPrimary()
+        val publisher = publishNotification
+        val notifications = manager
+        if (publisher == null && notifications == null) return hide()
         try {
-            if (!notificationAvailable(app, GUIDE_NOTICE_CHANNEL)) return hide()
-            val localized = app.forHermesLocale(locale).resources
-            val channelName = localized.getString(R.string.parity_guide_notice_channel_name)
-            if (!controlRegistered || lastChannelName != channelName) {
-                notifications.createNotificationChannel(
-                    NotificationChannel(GUIDE_NOTICE_CHANNEL, channelName, NotificationManager.IMPORTANCE_LOW).apply {
-                        lockscreenVisibility = Notification.VISIBILITY_SECRET
-                        setShowBadge(false)
-                        enableLights(false)
-                        enableVibration(false)
-                        setSound(null, null)
-                    },
-                )
-                lastChannelName = channelName
+            if (!canNotify()) return hide()
+            val locale = resolveLocale()
+            val localeChanged = lastRenderedLocale != null && lastRenderedLocale != locale
+            val ticket = tickets.change(paused, watching, active, pauseReason, forceRefresh = localeChanged) ?: return
+            clearPrimary()
+            if (publisher != null) {
+                publisher(ticket, locale)
+            } else {
+                postSystemNotification(requireNotNull(notifications), ticket, locale)
             }
-            if (!controlRegistered) {
-                app.registerReceiver(receiver, IntentFilter(action), Context.RECEIVER_NOT_EXPORTED)
-                controlRegistered = true
-            }
-            if (!localeRegistered) {
-                app.registerReceiver(localeReceiver, IntentFilter(Intent.ACTION_LOCALE_CHANGED), Context.RECEIVER_NOT_EXPORTED)
-                localeRegistered = true
-            }
-            val continuing = ticket.primary == GuideNoticeCommand.Resume
-            val primary = control(ticket.id, ticket.primary).also { primaryButton = it }
-            // Opening the shade can replace Watching with Ready while a finger is already on End.
-            val end = stopButton ?: control(tickets.stopId, GuideNoticeCommand.Stop).also { stopButton = it }
-            val pauseReasonText =
-                ticket.pauseReason
-                    ?.takeIf { ticket.status == GuideNoticeStatus.Paused }
-                    ?.let { localized.getString(it.labelResId) }
-            val notification =
-                NotificationCompat
-                    .Builder(app, GUIDE_NOTICE_CHANNEL)
-                    .setSmallIcon(R.drawable.ic_phone_assist_page)
-                    .setContentTitle(localized.getString(ticket.status.titleResId))
-                    .apply {
-                        if (pauseReasonText != null) {
-                            setContentText(pauseReasonText)
-                        }
-                    }.setSilent(true)
-                    .setOnlyAlertOnce(true)
-                    .setShowWhen(false)
-                    .setOngoing(true)
-                    .setLocalOnly(true)
-                    .setCategory(NotificationCompat.CATEGORY_SERVICE)
-                    .setVisibility(NotificationCompat.VISIBILITY_SECRET)
-                    .setAllowSystemGeneratedContextualActions(false)
-                    .addAction(
-                        if (continuing) R.drawable.ic_play else R.drawable.workspace_guide_pause,
-                        localized.getString(
-                            if (continuing) R.string.parity_phone_control_resume else R.string.parity_phone_control_pause,
-                        ),
-                        primary,
-                    ).addAction(R.drawable.ic_stop, localized.getString(R.string.parity_guide_notice_end), end)
-                    .build()
-            notifications.notify(GUIDE_NOTICE_CHANNEL, GUIDE_NOTICE_ID, notification)
             lastRenderedLocale = locale
         } catch (_: RuntimeException) {
             // System permission can change between checking and posting. The bubble remains in control.
             hide()
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun postSystemNotification(
+        notifications: NotificationManager,
+        ticket: GuideNoticeTickets.Ticket,
+        locale: HermesLocale,
+    ) {
+        val localized = app.forHermesLocale(locale).resources
+        val channelName = localized.getString(R.string.parity_guide_notice_channel_name)
+        if (!controlRegistered || lastChannelName != channelName) {
+            notifications.createNotificationChannel(
+                NotificationChannel(GUIDE_NOTICE_CHANNEL, channelName, NotificationManager.IMPORTANCE_LOW).apply {
+                    lockscreenVisibility = Notification.VISIBILITY_SECRET
+                    setShowBadge(false)
+                    enableLights(false)
+                    enableVibration(false)
+                    setSound(null, null)
+                },
+            )
+            lastChannelName = channelName
+        }
+        if (!controlRegistered) {
+            app.registerReceiver(receiver, IntentFilter(action), Context.RECEIVER_NOT_EXPORTED)
+            controlRegistered = true
+        }
+        if (!localeRegistered) {
+            app.registerReceiver(localeReceiver, IntentFilter(Intent.ACTION_LOCALE_CHANGED), Context.RECEIVER_NOT_EXPORTED)
+            localeRegistered = true
+        }
+        val continuing = ticket.primary == GuideNoticeCommand.Resume
+        val primary = control(ticket.id, ticket.primary).also { primaryButton = it }
+        // Opening the shade can replace Watching with Ready while a finger is already on End.
+        val end = stopButton ?: control(tickets.stopId, GuideNoticeCommand.Stop).also { stopButton = it }
+        val pauseReasonText =
+            ticket.pauseReason
+                ?.takeIf { ticket.status == GuideNoticeStatus.Paused }
+                ?.let { localized.getString(it.labelResId) }
+        val notification =
+            NotificationCompat
+                .Builder(app, GUIDE_NOTICE_CHANNEL)
+                .setSmallIcon(R.drawable.ic_phone_assist_page)
+                .setContentTitle(localized.getString(ticket.status.titleResId))
+                .apply {
+                    if (pauseReasonText != null) {
+                        setContentText(pauseReasonText)
+                    }
+                }.setSilent(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setOngoing(true)
+                .setLocalOnly(true)
+                .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                .setAllowSystemGeneratedContextualActions(false)
+                .addAction(
+                    if (continuing) R.drawable.ic_play else R.drawable.workspace_guide_pause,
+                    localized.getString(
+                        if (continuing) R.string.parity_phone_control_resume else R.string.parity_phone_control_pause,
+                    ),
+                    primary,
+                ).addAction(R.drawable.ic_stop, localized.getString(R.string.parity_guide_notice_end), end)
+                .build()
+        notifications.notify(GUIDE_NOTICE_CHANNEL, GUIDE_NOTICE_ID, notification)
     }
 
     private fun control(
@@ -302,7 +331,16 @@ internal class GuideNotice(
     private fun hide() {
         // A pending End can still be in flight when the user revokes notifications.
         clearPrimary()
-        if (owner === this) runCatching { manager?.cancel(GUIDE_NOTICE_CHANNEL, GUIDE_NOTICE_ID) }
+        tickets.clearCurrent()
+        lastRenderedLocale = null
+        if (owner === this) {
+            val cancel = cancelNotification
+            if (cancel != null) {
+                runCatching { cancel() }
+            } else {
+                runCatching { manager?.cancel(GUIDE_NOTICE_CHANNEL, GUIDE_NOTICE_ID) }
+            }
+        }
     }
 
     fun close() {

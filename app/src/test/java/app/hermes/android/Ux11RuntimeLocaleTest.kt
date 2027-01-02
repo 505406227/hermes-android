@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import kotlinx.coroutines.runBlocking
@@ -15,6 +16,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -140,6 +142,53 @@ class Ux11RuntimeLocaleTest {
 
         assertEquals("en", formatAcceptLanguageHeader(HermesLocale.SYSTEM))
         assertNull(defaultAcceptLanguageHeader(null))
+    }
+
+    @Test
+    fun syncFromSystemRefreshesActiveGuideNoticeLocale() {
+        val bridge = FakeLocaleBridge(appTags = emptyList(), system = listOf(Locale.US))
+        val manager = AppLocaleManager(bridge, MemoryLocaleStore())
+        val posted = mutableListOf<Triple<GuideNoticeTickets.Ticket, HermesLocale, HermesLocale>>()
+        val context =
+            object : ContextWrapper(null) {
+                override fun getApplicationContext(): Context = this
+
+                override fun getPackageName(): String = "app.hermes.android"
+
+                override fun getSystemServiceName(serviceClass: Class<*>): String? = null
+
+                override fun getSystemService(name: String): Any? = null
+            }
+        val notice =
+            GuideNotice(
+                context = context,
+                pause = {},
+                resume = {},
+                stop = {},
+                resolveLocale = { manager.effectiveLocale.value },
+                canNotify = { true },
+                publishNotification = { ticket, locale ->
+                    posted.add(Triple(ticket, locale, manager.effectiveLocale.value))
+                },
+                cancelNotification = {},
+            )
+        try {
+            notice.update(paused = true, watching = false, active = false, pauseReason = GuidePauseReason.UserTouch)
+            assertEquals(1, posted.size)
+            assertEquals(HermesLocale.EN, posted[0].second)
+
+            bridge.system = listOf(Locale.forLanguageTag("ar-EG"))
+            assertEquals(HermesLocale.AR, manager.syncFromSystem())
+
+            assertEquals(2, posted.size)
+            assertEquals(HermesLocale.AR, posted[1].second)
+            assertEquals(HermesLocale.AR, posted[1].third)
+            assertNotEquals(posted[0].first.id, posted[1].first.id)
+            assertEquals(GuideNoticeStatus.Paused, posted[1].first.status)
+            assertEquals(GuidePauseReason.UserTouch, posted[1].first.pauseReason)
+        } finally {
+            notice.close()
+        }
     }
 
     @Test

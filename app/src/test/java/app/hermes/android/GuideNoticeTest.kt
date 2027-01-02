@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import android.content.Context
+import android.content.ContextWrapper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -176,6 +178,117 @@ class GuideNoticeTest {
                 forceRefresh = true,
             ),
         )
+    }
+
+    @Test
+    fun clearCurrentAllowsSameStateTicketWithoutClosingSession() {
+        val state = GuideNoticeTickets()
+        val end = state.stopId
+        val first = requireNotNull(state.change(paused = false, watching = true, active = false))
+        assertNull(state.change(paused = false, watching = true, active = false))
+        state.clearCurrent()
+        assertFalse(state.isClosed)
+        assertNull(state.consume(first.id, GuideNoticeCommand.Pause.name))
+        val retried = requireNotNull(state.change(paused = false, watching = true, active = false))
+        assertNotEquals(first.id, retried.id)
+        assertEquals(GuideNoticeCommand.Pause, state.consume(retried.id, GuideNoticeCommand.Pause.name))
+        assertEquals(GuideNoticeCommand.Stop, state.consume(end, GuideNoticeCommand.Stop.name))
+        assertTrue(state.isClosed)
+    }
+
+    @Test
+    fun blockedPermissionDoesNotLatchTicketAndRecoversOnSameStateUpdate() {
+        var allowed = false
+        var cancels = 0
+        val posted = mutableListOf<Pair<GuideNoticeTickets.Ticket, HermesLocale>>()
+        val notice =
+            GuideNotice(
+                context = FakeGuideContext(),
+                pause = {},
+                resume = {},
+                stop = {},
+                resolveLocale = { HermesLocale.EN },
+                canNotify = { allowed },
+                publishNotification = { ticket, locale -> posted.add(ticket to locale) },
+                cancelNotification = { cancels++ },
+            )
+        try {
+            notice.update(paused = false, watching = true, active = false)
+            assertTrue(posted.isEmpty())
+            assertEquals(1, cancels)
+
+            allowed = true
+            notice.update(paused = false, watching = true, active = false)
+            assertEquals(1, posted.size)
+            assertEquals(GuideNoticeStatus.Watching, posted[0].first.status)
+            assertEquals(HermesLocale.EN, posted[0].second)
+
+            // Same state while notification remains allowed does not repost.
+            notice.update(paused = false, watching = true, active = false)
+            assertEquals(1, posted.size)
+
+            // Revoking permission hides the active notice and clears the latched ticket.
+            allowed = false
+            notice.update(paused = false, watching = true, active = false)
+            assertEquals(2, cancels)
+
+            allowed = true
+            notice.update(paused = false, watching = true, active = false)
+            assertEquals(2, posted.size)
+            assertNotEquals(posted[0].first.id, posted[1].first.id)
+        } finally {
+            notice.close()
+        }
+    }
+
+    @Test
+    fun notifyFailureDoesNotLatchTicketAndRecoversOnSameStateRetry() {
+        var shouldThrow = true
+        var cancels = 0
+        val posted = mutableListOf<Pair<GuideNoticeTickets.Ticket, HermesLocale>>()
+        val notice =
+            GuideNotice(
+                context = FakeGuideContext(),
+                pause = {},
+                resume = {},
+                stop = {},
+                resolveLocale = { HermesLocale.ZH_CN },
+                canNotify = { true },
+                publishNotification = { ticket, locale ->
+                    if (shouldThrow) throw SecurityException("permission revoked mid-post")
+                    posted.add(ticket to locale)
+                },
+                cancelNotification = { cancels++ },
+            )
+        try {
+            notice.update(paused = true, watching = false, active = false, pauseReason = GuidePauseReason.UserTouch)
+            assertTrue(posted.isEmpty())
+            assertEquals(1, cancels)
+
+            shouldThrow = false
+            notice.update(paused = true, watching = false, active = false, pauseReason = GuidePauseReason.UserTouch)
+            assertEquals(1, posted.size)
+            assertEquals(GuideNoticeStatus.Paused, posted[0].first.status)
+            assertEquals(GuidePauseReason.UserTouch, posted[0].first.pauseReason)
+            assertEquals(HermesLocale.ZH_CN, posted[0].second)
+
+            // Closed notice ignores subsequent updates without reposting.
+            notice.close()
+            notice.update(paused = true, watching = false, active = false, pauseReason = GuidePauseReason.UserTouch)
+            assertEquals(1, posted.size)
+        } finally {
+            notice.close()
+        }
+    }
+
+    private class FakeGuideContext : ContextWrapper(null) {
+        override fun getApplicationContext(): Context = this
+
+        override fun getPackageName(): String = "app.hermes.android"
+
+        override fun getSystemServiceName(serviceClass: Class<*>): String? = null
+
+        override fun getSystemService(name: String): Any? = null
     }
 
     @Test
