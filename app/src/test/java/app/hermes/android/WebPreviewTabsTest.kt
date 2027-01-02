@@ -616,4 +616,98 @@ class WebPreviewTabsTest {
             tempBase.deleteRecursively()
         }
     }
+
+    @Test
+    fun workspacePreviewProvenanceAcceptsMatchingDraftAndRejectsMismatchOrNull() {
+        val matchingDraft = prov("https://srv-a.example.com", "acct-1", "bot-alpha", "sess-1")
+        val routeKey = prov("https://srv-a.example.com/", "acct-1", "bot-alpha", "sess-1").sessionScopeKey
+        val dialogKey = matchingDraft.sessionScopeKey
+
+        assertTrue(
+            matchesWorkspacePreviewProvenance(
+                routePreviewScopeKey = routeKey,
+                activeDialogScopeKey = dialogKey,
+                sessionBotProfile = "bot-alpha",
+                ownerProfile = "bot-alpha",
+                localDraftProvenance = matchingDraft,
+            ),
+        )
+
+        // Rejects null or incomplete LocalWebDraft provenance (fail-closed)
+        assertFalse(
+            matchesWorkspacePreviewProvenance(
+                routePreviewScopeKey = routeKey,
+                activeDialogScopeKey = dialogKey,
+                sessionBotProfile = "bot-alpha",
+                ownerProfile = "bot-alpha",
+                localDraftProvenance = null,
+            ),
+        )
+        assertFalse(
+            matchesWorkspacePreviewProvenance(
+                routePreviewScopeKey = routeKey,
+                activeDialogScopeKey = dialogKey,
+                sessionBotProfile = "bot-alpha",
+                ownerProfile = "bot-alpha",
+                localDraftProvenance = matchingDraft.copy(sessionId = "   "),
+            ),
+        )
+
+        // Rejects mismatched server, account, bot, session, active dialog, and route key
+        val mismatches =
+            listOf(
+                prov("https://srv-b.example.com", "acct-1", "bot-alpha", "sess-1"),
+                prov("https://srv-a.example.com", "acct-2", "bot-alpha", "sess-1"),
+                prov("https://srv-a.example.com", "acct-1", "bot-beta", "sess-1"),
+                prov("https://srv-a.example.com", "acct-1", "bot-alpha", "sess-2"),
+            )
+        for (draft in mismatches) {
+            assertFalse(
+                "Mismatched draft $draft must be rejected",
+                matchesWorkspacePreviewProvenance(
+                    routePreviewScopeKey = routeKey,
+                    activeDialogScopeKey = dialogKey,
+                    sessionBotProfile = "bot-alpha",
+                    ownerProfile = "bot-alpha",
+                    localDraftProvenance = draft,
+                ),
+            )
+        }
+        assertFalse(
+            matchesWorkspacePreviewProvenance(
+                routePreviewScopeKey = null,
+                activeDialogScopeKey = dialogKey,
+                sessionBotProfile = "bot-alpha",
+                ownerProfile = "bot-alpha",
+                localDraftProvenance = matchingDraft,
+            ),
+        )
+        assertFalse(
+            matchesWorkspacePreviewProvenance(
+                routePreviewScopeKey = "",
+                activeDialogScopeKey = dialogKey,
+                sessionBotProfile = "bot-alpha",
+                ownerProfile = "bot-alpha",
+                localDraftProvenance = matchingDraft,
+            ),
+        )
+        assertFalse(
+            matchesWorkspacePreviewProvenance(
+                routePreviewScopeKey = routeKey,
+                activeDialogScopeKey = prov("https://srv-a.example.com", "acct-1", "bot-alpha", "sess-other").sessionScopeKey,
+                sessionBotProfile = "bot-alpha",
+                ownerProfile = "bot-alpha",
+                localDraftProvenance = matchingDraft,
+            ),
+        )
+        assertFalse(
+            matchesWorkspacePreviewProvenance(
+                routePreviewScopeKey = routeKey,
+                activeDialogScopeKey = dialogKey,
+                sessionBotProfile = "bot-beta",
+                ownerProfile = "bot-alpha",
+                localDraftProvenance = matchingDraft,
+            ),
+        )
+    }
 }

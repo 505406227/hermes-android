@@ -38,6 +38,20 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicReference
 
+internal fun matchesWorkspacePreviewProvenance(
+    routePreviewScopeKey: String?,
+    activeDialogScopeKey: String,
+    sessionBotProfile: String?,
+    ownerProfile: String,
+    localDraftProvenance: WebPreviewProvenance?,
+): Boolean =
+    !routePreviewScopeKey.isNullOrBlank() &&
+        sessionBotProfile == ownerProfile &&
+        routePreviewScopeKey == activeDialogScopeKey &&
+        localDraftProvenance != null &&
+        hasCompletePreviewScope(localDraftProvenance) &&
+        localDraftProvenance.sessionScopeKey == routePreviewScopeKey
+
 /** Bind this route once. A profile, grant or picker changing in-place cannot move a
  * pending write to a new directory, account, Bot or conversation. */
 @Composable
@@ -190,6 +204,7 @@ internal fun WorkspaceFilesRoute(
         .collectAsStateWithLifecycle(services.network)
     val webPreviewHost = LocalWebPreviewHost.current
     val localDraftProvenance = LocalWebDraft.current?.provenance
+    val latestLocalDraftProvenance by rememberUpdatedState(localDraftProvenance)
     val previewSessionId =
         remember {
             source?.sessionId
@@ -247,10 +262,13 @@ internal fun WorkspaceFilesRoute(
             sameSession.previewSession(owner.profile),
         ).sessionScopeKey
     val matchesActiveWorkspace =
-        routePreviewScopeKey != null &&
-            sameSession.botProfile == owner.profile &&
-            routePreviewScopeKey == activeDialogScopeKey &&
-            (localDraftProvenance == null || localDraftProvenance.sessionScopeKey == routePreviewScopeKey)
+        matchesWorkspacePreviewProvenance(
+            routePreviewScopeKey = routePreviewScopeKey,
+            activeDialogScopeKey = activeDialogScopeKey,
+            sessionBotProfile = sameSession.botProfile,
+            ownerProfile = owner.profile,
+            localDraftProvenance = localDraftProvenance,
+        )
     var openingWebPreview by remember { mutableStateOf(false) }
     val showWebPreviewBar =
         webPreviewHost != null &&
@@ -373,17 +391,18 @@ internal fun WorkspaceFilesRoute(
                                             (latestDoc != null || (!controller.artifacts && !controller.reviewing)) &&
                                             latestPath == currentCandidate &&
                                             controller.current(latestDoc?.file?.artifact) &&
-                                            sameSession.botProfile == owner.profile &&
-                                            routePreviewScopeKey ==
-                                            WebPreviewProvenance(
-                                                owner.server,
-                                                owner.account,
-                                                owner.profile,
-                                                sameSession.previewSession(owner.profile),
-                                            ).sessionScopeKey &&
-                                            (
-                                                localDraftProvenance == null ||
-                                                    localDraftProvenance.sessionScopeKey == routePreviewScopeKey
+                                            matchesWorkspacePreviewProvenance(
+                                                routePreviewScopeKey = routePreviewScopeKey,
+                                                activeDialogScopeKey =
+                                                    WebPreviewProvenance(
+                                                        owner.server,
+                                                        owner.account,
+                                                        owner.profile,
+                                                        sameSession.previewSession(owner.profile),
+                                                    ).sessionScopeKey,
+                                                sessionBotProfile = sameSession.botProfile,
+                                                ownerProfile = owner.profile,
+                                                localDraftProvenance = latestLocalDraftProvenance,
                                             )
                                     if (!stillValid) return@launch
                                     val label = latestDoc?.file?.entry?.name ?: freshEntry.label

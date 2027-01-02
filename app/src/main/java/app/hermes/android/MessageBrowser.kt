@@ -318,6 +318,71 @@ internal class WebPreviewHostController(
 
 internal val LocalWebPreviewHost = staticCompositionLocalOf<WebPreviewHostController?> { null }
 
+internal data class PreviewCommentScope(
+    val store: WebCommentSessionStore,
+    val provenance: WebPreviewProvenance,
+    val scope: WebCommentScopeKey,
+    val verified: Boolean,
+)
+
+internal fun hasCompletePreviewScope(provenance: WebPreviewProvenance): Boolean =
+    provenance.serverId.trimEnd('/').isNotBlank() &&
+        provenance.accountKey.isNotBlank() &&
+        provenance.botProfile.isNotBlank() &&
+        provenance.sessionId.isNotBlank()
+
+internal fun resolvePreviewCommentScope(
+    verifiedProvenance: WebPreviewProvenance?,
+    hostStore: WebCommentSessionStore?,
+    fallbackStore: WebCommentSessionStore,
+    instanceNonce: String,
+    tabPrefix: String,
+    targetDigest: String,
+    sourceLabel: String = "",
+    recipient: WebDraftDelivery? = null,
+    fallbackAccountKey: String = "unverified",
+    fallbackSessionId: String = "unverified",
+): PreviewCommentScope {
+    val usableVerified = verifiedProvenance?.takeIf(::hasCompletePreviewScope)
+    if (usableVerified != null) {
+        val scopedProvenance =
+            if (sourceLabel.isNotEmpty()) {
+                usableVerified.copy(sourceLabel = sourceLabel)
+            } else {
+                usableVerified
+            }
+        val tabId = "$tabPrefix:$targetDigest"
+        val tabScope =
+            if (recipient != null && recipient.provenance.sessionScopeKey == scopedProvenance.sessionScopeKey) {
+                recipient.scopeFor(scopedProvenance, tabId)
+            } else {
+                scopedProvenance.scopeForTab(tabId)
+            }
+        return PreviewCommentScope(
+            store = hostStore ?: fallbackStore,
+            provenance = scopedProvenance,
+            scope = tabScope,
+            verified = true,
+        )
+    }
+    val nonce = instanceNonce.ifBlank { UUID.randomUUID().toString() }
+    val isolatedProvenance =
+        WebPreviewProvenance(
+            serverId = "unverified:$nonce",
+            accountKey = "$fallbackAccountKey:$nonce",
+            botProfile = "unverified:$nonce",
+            sessionId = "$fallbackSessionId:$nonce",
+            sourceLabel = sourceLabel,
+        )
+    val isolatedTabId = "$tabPrefix:$nonce:$targetDigest"
+    return PreviewCommentScope(
+        store = fallbackStore,
+        provenance = isolatedProvenance,
+        scope = isolatedProvenance.scopeForTab(isolatedTabId),
+        verified = false,
+    )
+}
+
 private fun svgAspect(source: String): Float {
     val match = svgViewport.find(scalableSvg(source.take(2048))) ?: return 1.5f
     val width = match.groupValues[1].toFloatOrNull() ?: return 1.5f
@@ -463,28 +528,34 @@ private fun DocumentCard(
     val save = currentDeliverySaver()
     val host = LocalWebPreviewHost.current
     val fallbackStore = remember { WebCommentSessionStore() }
-    val commentStore = host?.commentStore ?: fallbackStore
+    val instanceNonce = remember { UUID.randomUUID().toString() }
     val recipient = LocalWebDraft.current
     val verifiedProvenance =
         remember(recipient, title) {
-            recipient?.provenance?.copy(sourceLabel = title)
+            recipient?.provenance?.copy(sourceLabel = title)?.takeIf(::hasCompletePreviewScope)
         }
-    val provenance =
-        remember(verifiedProvenance, book.owner, message?.id, title) {
-            verifiedProvenance
-                ?: WebPreviewProvenance(
-                    serverId = "local",
-                    accountKey = book.owner,
-                    botProfile = "default",
-                    sessionId = message?.id ?: "inline",
-                    sourceLabel = title,
-                )
+    val commentBinding =
+        remember(verifiedProvenance, host?.commentStore, fallbackStore, instanceNonce, id, title, recipient, book.owner, message?.id) {
+            resolvePreviewCommentScope(
+                verifiedProvenance = verifiedProvenance,
+                hostStore = host?.commentStore,
+                fallbackStore = fallbackStore,
+                instanceNonce = instanceNonce,
+                tabPrefix = "doc",
+                targetDigest = id,
+                sourceLabel = title,
+                recipient = recipient,
+                fallbackAccountKey = book.owner,
+                fallbackSessionId = message?.id ?: "inline",
+            )
         }
-    val commentScope =
-        remember(provenance, id, recipient) {
-            recipient?.scopeFor(provenance, "doc:$id") ?: provenance.scopeForTab("doc:$id")
-        }
-    val submit = rememberCommentSubmit(commentStore, commentScope, recipient, host?.composerPorts)
+    val commentStore = commentBinding.store
+    val provenance = commentBinding.provenance
+    val commentScope = commentBinding.scope
+    val submitRecipient =
+        recipient?.takeIf { commentBinding.verified && it.provenance.sessionScopeKey == provenance.sessionScopeKey }
+    val submitPorts = if (commentBinding.verified) host?.composerPorts else null
+    val submit = rememberCommentSubmit(commentStore, commentScope, submitRecipient, submitPorts)
     val commentState = commentStore.stateFor(commentScope)
     var showCommentReview by remember { mutableStateOf(false) }
     val actionsScope = rememberCoroutineScope()
@@ -535,7 +606,7 @@ private fun DocumentCard(
                     rememberBrowserTab(
                         document = id,
                         scripts = scripts,
-                        provenance = provenance,
+                        provenance = verifiedProvenance,
                         sitePermissions = host?.sitePermissions,
                     ) { link = it }
                 LaunchedEffect(session) { session.render(format, code, scripts) }
@@ -617,7 +688,7 @@ private fun DocumentCard(
                 badgeDot = commentState.pinCount > 0,
             )
         }
-        if (host != null && verifiedProvenance != null && format == WebFormat.HTML && !showSource) {
+        if (host != null && commentBinding.verified && format == WebFormat.HTML && !showSource) {
             HermesIconButton(
                 icon = AppIconName.Kanban,
                 contentDescription = "在多标签预览中打开",
@@ -633,7 +704,7 @@ private fun DocumentCard(
                     host.openInlineHtml(
                         documentId = id,
                         source = code,
-                        provenance = verifiedProvenance,
+                        provenance = provenance,
                         label = title,
                         scripts = wasPlaying,
                     )
@@ -749,7 +820,7 @@ internal fun WebsitePreview(
     onClose: () -> Unit,
 ) {
     val host = LocalWebPreviewHost.current
-    val verifiedProvenance = LocalWebDraft.current?.provenance
+    val verifiedProvenance = LocalWebDraft.current?.provenance?.takeIf(::hasCompletePreviewScope)
     var enlarged by remember(url) { mutableStateOf(false) }
     val tab =
         rememberBrowserTab(
@@ -763,7 +834,8 @@ internal fun WebsitePreview(
         expanded = enlarged,
         onExpand = { enlarged = true },
         onClose = { if (enlarged) enlarged = false else onClose() },
-        tabId = "web:${phoneTextDigest(url)}",
+        tabPrefix = "web",
+        targetDigest = phoneTextDigest(url),
         provenance = verifiedProvenance,
         host = host,
         onPromoteToWorkspace =
@@ -794,7 +866,7 @@ internal fun BrowserDialog(
     onClose: () -> Unit,
 ) {
     val host = LocalWebPreviewHost.current
-    val verifiedProvenance = provenance ?: LocalWebDraft.current?.provenance
+    val verifiedProvenance = (provenance ?: LocalWebDraft.current?.provenance)?.takeIf(::hasCompletePreviewScope)
     val tab =
         rememberBrowserTab(
             address = address,
@@ -808,7 +880,8 @@ internal fun BrowserDialog(
         onExpand = {},
         onClose = onClose,
         standalone = true,
-        tabId = "dialog:${phoneTextDigest(address)}",
+        tabPrefix = "dialog",
+        targetDigest = phoneTextDigest(address),
         provenance = verifiedProvenance,
         host = host,
         composerPorts = composerPorts,
@@ -984,30 +1057,37 @@ private fun BrowserFrame(
     onExpand: () -> Unit,
     onClose: () -> Unit,
     standalone: Boolean = false,
-    tabId: String = "standalone",
+    tabPrefix: String = "standalone",
+    targetDigest: String = "",
     provenance: WebPreviewProvenance? = null,
     host: WebPreviewHostController? = null,
     composerPorts: WebCommentComposerPorts? = null,
     onPromoteToWorkspace: (() -> Unit)? = null,
 ) {
     val fallbackStore = remember { WebCommentSessionStore() }
-    val commentStore = host?.commentStore ?: fallbackStore
-    val resolvedProvenance =
-        remember(provenance, tabId) {
-            provenance
-                ?: WebPreviewProvenance(
-                    serverId = "local",
-                    accountKey = "default",
-                    botProfile = "default",
-                    sessionId = "standalone",
-                )
-        }
+    val instanceNonce = remember { UUID.randomUUID().toString() }
     val recipient = LocalWebDraft.current
-    val commentScope =
-        remember(resolvedProvenance, tabId, recipient) {
-            recipient?.scopeFor(resolvedProvenance, tabId) ?: resolvedProvenance.scopeForTab(tabId)
+    val commentBinding =
+        remember(provenance, host?.commentStore, fallbackStore, instanceNonce, tabPrefix, targetDigest, recipient) {
+            resolvePreviewCommentScope(
+                verifiedProvenance = provenance,
+                hostStore = host?.commentStore,
+                fallbackStore = fallbackStore,
+                instanceNonce = instanceNonce,
+                tabPrefix = tabPrefix,
+                targetDigest = targetDigest,
+                recipient = recipient,
+                fallbackAccountKey = "unverified",
+                fallbackSessionId = tabPrefix,
+            )
         }
-    val submit = rememberCommentSubmit(commentStore, commentScope, recipient, composerPorts ?: host?.composerPorts)
+    val commentStore = commentBinding.store
+    val resolvedProvenance = commentBinding.provenance
+    val commentScope = commentBinding.scope
+    val submitRecipient =
+        recipient?.takeIf { commentBinding.verified && it.provenance.sessionScopeKey == resolvedProvenance.sessionScopeKey }
+    val submitPorts = composerPorts ?: host?.composerPorts?.takeIf { commentBinding.verified && submitRecipient != null }
+    val submit = rememberCommentSubmit(commentStore, commentScope, submitRecipient, submitPorts)
     val commentState = commentStore.stateFor(commentScope)
     var showReview by remember { mutableStateOf(false) }
 
