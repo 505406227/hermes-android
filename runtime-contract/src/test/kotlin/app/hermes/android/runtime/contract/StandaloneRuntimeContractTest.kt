@@ -581,7 +581,8 @@ class StandaloneRuntimeContractTest {
         val validEmojiProfile = profile.copy(label = "Loopback \uD83D\uDE00")
         assertEquals(
             validEmojiProfile,
-            RuntimeStartConfig.fromJsonString(config.copy(profiles = listOf(validEmojiProfile)).toJsonString())
+            RuntimeStartConfig
+                .fromJsonString(config.copy(profiles = listOf(validEmojiProfile)).toJsonString())
                 .profiles
                 .single(),
         )
