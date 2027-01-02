@@ -1441,4 +1441,84 @@ class PhoneFolderTest {
                 binding.close()
             }
         }
+
+    @Test
+    fun explicitAllowOnceLeaseRemainsValidWhenAllFilesOsPermissionIsOff() =
+        runTest {
+            val nowWall = ph09BaseWallMs
+            val store = MobileGrantStore(InMemoryMobileGrantStorage()) { nowWall }
+            val coordinator = MobileExecutionCoordinator(store) { nowWall }
+            val folderA = allocatePh09Folder("RootA", edit = false, revision = "rev-allow-once-all")
+            val binding =
+                PhonePermissions.bindSubjectPolicy(
+                    store = store,
+                    coordinator = coordinator,
+                    subjectForFolder = { target -> if (target === folderA) ph09Subject else null },
+                    sessionId = { "sess-ph09" },
+                    nowWallMs = { nowWall },
+                    allFilesOsPermissionGranted = { false },
+                )
+            try {
+                store.upsert(
+                    ph09Grant(
+                        grantId = "g-all-no-os",
+                        tier = FileAccessTier.ALL_FILES,
+                        ops = setOf(MobileOperationType.READ),
+                        mode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                        duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                    ),
+                )
+                val readReq = requireNotNull(PhoneFileRequest.parse("read_file", "Read a.txt", "a.txt", false))
+                var onceLease: PhoneFileExecutionLease? = null
+                val promptJob =
+                    launch {
+                        onceLease =
+                            PhonePermissions.beginAccess(
+                                folder = folderA,
+                                access = readReq,
+                                deadline = Long.MAX_VALUE,
+                                requestId = "all-allow-once",
+                                sessionId = "sess-ph09",
+                            )
+                    }
+                runCurrent()
+                assertEquals(1, pendingPrompts().size)
+                val allowOnce =
+                    Class
+                        .forName("app.hermes.android.PhonePermissions\$PhonePromptResult\$Decided")
+                        .getDeclaredConstructor(PhonePromptDecision::class.java)
+                        .apply { isAccessible = true }
+                        .newInstance(PhonePromptDecision.ALLOW_ONCE)
+                decisionDeferred(pendingPrompts().single()).complete(allowOnce)
+                promptJob.join()
+
+                val approved = requireNotNull(onceLease)
+                assertTrue(approved.allowed)
+                assertFalse(approved.autonomous)
+                assertFalse(approved.requiresPermittingGrant)
+                assertFalse(requireNotNull(approved.handle).consumedBySelf.get())
+                assertTrue(approved.isStillValid())
+
+                // By contrast, an autonomous ALL_FILES lease without OS permission stays invalid.
+                val autoLease =
+                    PhoneFileExecutionLease(
+                        allowed = true,
+                        autonomous = true,
+                        requestId = "all-auto-no-os",
+                        handle = approved.handle,
+                        coordinator = coordinator,
+                        nowWallMs = { nowWall },
+                        folder = folderA,
+                        subject = ph09Subject,
+                        requestedRoots = setOf(ph09RootA),
+                        operation = MobileOperationType.READ,
+                        requiresPermittingGrant = true,
+                        allFilesOsPermissionGranted = { false },
+                        revocationStore = store,
+                    )
+                assertFalse(autoLease.isStillValid())
+            } finally {
+                binding.close()
+            }
+        }
 }

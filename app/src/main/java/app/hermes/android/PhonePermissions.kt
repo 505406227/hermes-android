@@ -216,7 +216,10 @@ internal class PhoneFileExecutionLease(
             if (requiresPermittingGrant && boundGrant == null) {
                 return false
             }
-            if (boundGrant?.dataScope?.fileAccessTier == FileAccessTier.ALL_FILES && !allFilesOsPermissionGranted()) {
+            if ((requiresPermittingGrant || activeHandle.consumedBySelf.get()) &&
+                boundGrant?.dataScope?.fileAccessTier == FileAccessTier.ALL_FILES &&
+                !allFilesOsPermissionGranted()
+            ) {
                 return false
             }
         }
