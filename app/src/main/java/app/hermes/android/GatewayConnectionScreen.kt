@@ -28,7 +28,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -59,6 +61,14 @@ internal data class GatewayConnectionsUiState(
     val activeConnectionId: String? = null,
     val probes: Map<String, GatewayProbeResult> = emptyMap(),
     val probingIds: Set<String> = emptySet(),
+    val oauthStates: Map<String, GatewayOAuthState> = emptyMap(),
+    val refreshingOAuthIds: Set<String> = emptySet(),
+    val completingOAuthIds: Set<String> = emptySet(),
+    val revokingOAuthIds: Set<String> = emptySet(),
+    val pendingOAuthIds: Set<String> = emptySet(),
+    val sshTunnelStatuses: Map<String, GatewaySshTunnelStatus> = emptyMap(),
+    val refreshingSshIds: Set<String> = emptySet(),
+    val disconnectingSshIds: Set<String> = emptySet(),
     val cloudMachines: CloudMachinesSnapshot = CloudMachinesSnapshot(),
     val cloudAgents: CloudAgentsSnapshot = CloudAgentsSnapshot(),
     val cloudLoading: Boolean = false,
@@ -100,7 +110,21 @@ internal interface GatewayConnectionActions {
 
     suspend fun startOAuth(connectionId: String): Result<GatewayOAuthStartResult>
 
+    suspend fun refreshOAuthStatus(connectionId: String): Result<GatewayOAuthState> =
+        Result.failure(UnsupportedOperationException("当前页面未启用 OAuth 状态刷新"))
+
+    suspend fun completeOAuth(
+        connectionId: String,
+        redirectUrl: String,
+    ): Result<GatewayOAuthState> = Result.failure(UnsupportedOperationException("当前页面未启用 OAuth 回调提交"))
+
     suspend fun revokeOAuth(connectionId: String): Result<GatewayOAuthState>
+
+    suspend fun getSshTunnelStatus(connectionId: String): Result<GatewaySshTunnelStatus> =
+        Result.failure(UnsupportedOperationException("当前页面未启用 SSH 隧道状态查询"))
+
+    suspend fun disconnectSshTunnel(connectionId: String): Result<Boolean> =
+        Result.failure(UnsupportedOperationException("当前页面未启用 SSH 隧道断开"))
 
     suspend fun saveSshConfig(
         connectionId: String,
@@ -145,13 +169,33 @@ internal fun GatewayConnectionScreen(
     var actionError by remember { mutableStateOf<String?>(null) }
     var dialogSubmitting by remember { mutableStateOf(false) }
     var dialogError by remember { mutableStateOf<String?>(null) }
-    var awaitingOAuthResume by remember { mutableStateOf(false) }
+    var awaitingOAuthConnectionId by remember { mutableStateOf<String?>(null) }
+    var localPendingOAuthIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var dismissedOAuthInputIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        if (awaitingOAuthResume) {
-            awaitingOAuthResume = false
-            scope.launch {
-                actions.refreshAll().onFailure { actionError = it.message ?: "刷新失败" }
+        val resumeTarget = awaitingOAuthConnectionId
+        if (resumeTarget != null) {
+            awaitingOAuthConnectionId = null
+            if (state.registry.connections.any { it.id == resumeTarget }) {
+                scope.launch {
+                    actions
+                        .refreshOAuthStatus(resumeTarget)
+                        .onSuccess { status ->
+                            if (shouldClearPendingOAuth(status)) {
+                                localPendingOAuthIds = localPendingOAuthIds - resumeTarget
+                                dismissedOAuthInputIds = dismissedOAuthInputIds - resumeTarget
+                            }
+                        }.onFailure { err ->
+                            if (err is UnsupportedOperationException) {
+                                actions.refreshAll().onFailure { refreshErr ->
+                                    actionError = refreshErr.message ?: "刷新失败"
+                                }
+                            } else {
+                                actionError = err.message ?: "刷新 OAuth 状态失败"
+                            }
+                        }
+                }
             }
         }
     }
@@ -227,6 +271,15 @@ internal fun GatewayConnectionScreen(
                     activeConnectionId = state.activeConnectionId,
                     probes = state.probes,
                     probingIds = state.probingIds,
+                    oauthStates = state.oauthStates,
+                    refreshingOAuthIds = state.refreshingOAuthIds,
+                    completingOAuthIds = state.completingOAuthIds,
+                    revokingOAuthIds = state.revokingOAuthIds,
+                    pendingOAuthIds = state.pendingOAuthIds + localPendingOAuthIds,
+                    dismissedOAuthInputIds = dismissedOAuthInputIds,
+                    sshTunnelStatuses = state.sshTunnelStatuses,
+                    refreshingSshIds = state.refreshingSshIds,
+                    disconnectingSshIds = state.disconnectingSshIds,
                     isLocalPhone = isLocalPhone,
                     onTest = { conn ->
                         actionError = null
@@ -272,21 +325,74 @@ internal fun GatewayConnectionScreen(
                         dialogError = null
                         editingSshFor = conn
                     },
+                    onRefreshSshTunnel = { conn ->
+                        actionError = null
+                        scope.launch {
+                            actions.getSshTunnelStatus(conn.id).onFailure { actionError = it.message ?: "查询 SSH 隧道状态失败" }
+                        }
+                    },
+                    onDisconnectSshTunnel = { conn ->
+                        actionError = null
+                        scope.launch {
+                            actions.disconnectSshTunnel(conn.id).onFailure { actionError = it.message ?: "断开 SSH 隧道失败" }
+                        }
+                    },
                     onStartOAuth = { conn ->
                         actionError = null
                         scope.launch {
                             actions
                                 .startOAuth(conn.id)
                                 .onSuccess { started ->
-                                    awaitingOAuthResume = true
+                                    awaitingOAuthConnectionId = conn.id
+                                    localPendingOAuthIds = localPendingOAuthIds + conn.id
+                                    dismissedOAuthInputIds = dismissedOAuthInputIds - conn.id
                                     onOpenOAuthUrl?.invoke(started)
                                 }.onFailure { actionError = it.message ?: "无法发起 OAuth 授权" }
                         }
                     },
+                    onRefreshOAuth = { conn ->
+                        actionError = null
+                        scope.launch {
+                            actions
+                                .refreshOAuthStatus(conn.id)
+                                .onSuccess { status ->
+                                    if (shouldClearPendingOAuth(status)) {
+                                        localPendingOAuthIds = localPendingOAuthIds - conn.id
+                                        dismissedOAuthInputIds = dismissedOAuthInputIds - conn.id
+                                    }
+                                }.onFailure { actionError = it.message ?: "刷新 OAuth 状态失败" }
+                        }
+                    },
+                    onCompleteOAuth = { conn, redirectUrl, onSuccess, onError ->
+                        actionError = null
+                        scope.launch {
+                            actions
+                                .completeOAuth(conn.id, redirectUrl)
+                                .onSuccess { status ->
+                                    val cleared = shouldClearPendingOAuth(status)
+                                    if (cleared) {
+                                        localPendingOAuthIds = localPendingOAuthIds - conn.id
+                                        dismissedOAuthInputIds = dismissedOAuthInputIds - conn.id
+                                    }
+                                    onSuccess(cleared)
+                                }.onFailure { err ->
+                                    onError(err.message ?: "完成 OAuth 授权失败")
+                                }
+                        }
+                    },
+                    onDismissOAuthCallback = { conn ->
+                        localPendingOAuthIds = localPendingOAuthIds - conn.id
+                        dismissedOAuthInputIds = dismissedOAuthInputIds + conn.id
+                    },
                     onRevokeOAuth = { conn ->
                         actionError = null
                         scope.launch {
-                            actions.revokeOAuth(conn.id).onFailure { actionError = it.message ?: "解除 OAuth 失败" }
+                            actions
+                                .revokeOAuth(conn.id)
+                                .onSuccess {
+                                    localPendingOAuthIds = localPendingOAuthIds - conn.id
+                                    dismissedOAuthInputIds = dismissedOAuthInputIds - conn.id
+                                }.onFailure { actionError = it.message ?: "解除 OAuth 失败" }
                         }
                     },
                     onRequestDelete = { conn -> pendingDelete = conn },
@@ -436,9 +542,17 @@ internal fun GatewayConnectionScreen(
                 val target = conn
                 pendingDelete = null
                 scope.launch {
-                    actions.deleteConnection(target.id).onFailure {
-                        actionError = it.message ?: "移除连接失败"
-                    }
+                    actions
+                        .deleteConnection(target.id)
+                        .onSuccess {
+                            localPendingOAuthIds = localPendingOAuthIds - target.id
+                            dismissedOAuthInputIds = dismissedOAuthInputIds - target.id
+                            if (awaitingOAuthConnectionId == target.id) {
+                                awaitingOAuthConnectionId = null
+                            }
+                        }.onFailure {
+                            actionError = it.message ?: "移除连接失败"
+                        }
                 }
             },
             onDismiss = { pendingDelete = null },
@@ -517,13 +631,27 @@ private fun SavedGatewaysSection(
     activeConnectionId: String?,
     probes: Map<String, GatewayProbeResult>,
     probingIds: Set<String>,
+    oauthStates: Map<String, GatewayOAuthState>,
+    refreshingOAuthIds: Set<String>,
+    completingOAuthIds: Set<String>,
+    revokingOAuthIds: Set<String>,
+    pendingOAuthIds: Set<String>,
+    dismissedOAuthInputIds: Set<String>,
+    sshTunnelStatuses: Map<String, GatewaySshTunnelStatus>,
+    refreshingSshIds: Set<String>,
+    disconnectingSshIds: Set<String>,
     isLocalPhone: Boolean? = null,
     onTest: (SavedGatewayConnection) -> Unit,
     onSetPrimary: (SavedGatewayConnection) -> Unit,
     onSwitch: (SavedGatewayConnection) -> Unit,
     onEdit: (SavedGatewayConnection) -> Unit,
     onEditSsh: (SavedGatewayConnection) -> Unit,
+    onRefreshSshTunnel: (SavedGatewayConnection) -> Unit,
+    onDisconnectSshTunnel: (SavedGatewayConnection) -> Unit,
     onStartOAuth: (SavedGatewayConnection) -> Unit,
+    onRefreshOAuth: (SavedGatewayConnection) -> Unit,
+    onCompleteOAuth: (SavedGatewayConnection, String, (clearDraft: Boolean) -> Unit, (String) -> Unit) -> Unit,
+    onDismissOAuthCallback: (SavedGatewayConnection) -> Unit,
     onRevokeOAuth: (SavedGatewayConnection) -> Unit,
     onRequestDelete: (SavedGatewayConnection) -> Unit,
 ) {
@@ -553,194 +681,396 @@ private fun SavedGatewaysSection(
             return
         }
         registry.connections.forEach { conn ->
-            val probe = probes[conn.id]
-            val probing = conn.id in probingIds
-            val isActive = conn.id == activeConnectionId
-            Column(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(scheme.surfaceContainer)
-                        .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = conn.label,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = scheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+            key(conn.id) {
+                val probe = probes[conn.id]
+                val probing = conn.id in probingIds
+                val oauth = effectiveOAuthState(conn, oauthStates)
+                val refreshingOAuth = conn.id in refreshingOAuthIds
+                val completingOAuth = conn.id in completingOAuthIds
+                val revokingOAuth = conn.id in revokingOAuthIds
+                val oauthBusy = refreshingOAuth || completingOAuth || revokingOAuth
+                val showOAuthCallback =
+                    conn.kind != GatewayConnectionKind.LOCAL &&
+                        oauth?.surfaceUnsupported != true &&
+                        shouldShowOAuthCallbackInput(conn.id, oauth, pendingOAuthIds, dismissedOAuthInputIds)
+                val sshTunnel = sshTunnelStatuses[conn.id]
+                val refreshingSsh = conn.id in refreshingSshIds
+                val disconnectingSsh = conn.id in disconnectingSshIds
+                val isActive = conn.id == activeConnectionId
+                var oauthCallbackUrl by remember { mutableStateOf("") }
+                var oauthCallbackError by remember { mutableStateOf<String?>(null) }
+
+                ProtectSetupSecrets(active = showOAuthCallback || oauthCallbackUrl.isNotEmpty())
+                LaunchedEffect(oauth?.connected, oauth?.pending, showOAuthCallback, pendingOAuthIds) {
+                    if (!showOAuthCallback ||
+                        (
+                            oauth != null &&
+                                (
+                                    shouldClearPendingOAuth(oauth) ||
+                                        (!oauth.connected && !oauth.pending && conn.id !in pendingOAuthIds)
+                                )
                         )
-                        val localScopeLabel =
-                            when (isLocalPhone) {
-                                true -> "手机本机运行时"
-                                false -> "远端主机本机网关"
-                                null -> "当前主机本机网关"
-                            }
-                        val subtitle =
-                            when {
-                                conn.kind == GatewayConnectionKind.LOCAL ->
-                                    if (!conn.url.isNullOrBlank()) "$localScopeLabel · ${conn.url}" else localScopeLabel
-                                conn.kind == GatewayConnectionKind.SSH && conn.ssh != null -> {
-                                    val sshScope =
-                                        when (isLocalPhone) {
-                                            true -> "经手机建立 SSH 隧道"
-                                            false -> "通过当前主机建立 SSH 隧道"
-                                            null -> "SSH 隧道"
-                                        }
-                                    "$sshScope · ssh://${conn.ssh.displayTarget}"
-                                }
-                                !conn.url.isNullOrBlank() -> conn.url
-                                else -> conn.kind.label
-                            }
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = scheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (isActive) {
-                        HermesTonalBadge(text = "当前", tone = HermesBadgeTone.Primary, tabular = false)
+                    ) {
+                        oauthCallbackUrl = ""
+                        oauthCallbackError = null
                     }
                 }
 
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                Column(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(scheme.surfaceContainer)
+                            .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    HermesTonalBadge(
-                        text =
-                            if (conn.kind == GatewayConnectionKind.LOCAL) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = conn.label,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = scheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val localScopeLabel =
                                 when (isLocalPhone) {
                                     true -> "手机本机运行时"
                                     false -> "远端主机本机网关"
-                                    null -> conn.kind.label
+                                    null -> "当前主机本机网关"
                                 }
-                            } else {
-                                conn.kind.label
-                            },
-                        tone = HermesBadgeTone.Secondary,
-                        tabular = false,
-                    )
-                    if (conn.isPrimary) {
-                        HermesTonalBadge(text = "主服务器", tone = HermesBadgeTone.Primary, tabular = false)
-                    }
-                    if (conn.isCloudManaged) {
-                        HermesTonalBadge(text = "托管镜像更新", tone = HermesBadgeTone.Tertiary, tabular = false)
-                    }
-                    if (conn.hasToken) {
-                        HermesTonalBadge(
-                            text = conn.tokenPreview?.let { "令牌 $it" } ?: "已配置令牌",
-                            tone = HermesBadgeTone.Neutral,
-                            tabular = false,
-                        )
-                    }
-                    conn.oauth?.let { oauth ->
-                        HermesTonalBadge(
-                            text = if (oauth.connected) "OAuth 已连接" else "OAuth 未授权",
-                            tone = if (oauth.connected) HermesBadgeTone.Success else HermesBadgeTone.Warning,
-                            tabular = false,
-                        )
-                    }
-                    if (probing) {
-                        HermesTonalBadge(text = "检测中…", tone = HermesBadgeTone.Waiting, tabular = false)
-                    } else if (probe != null) {
-                        val tone = if (probe.ok && probe.reachable) HermesBadgeTone.Success else HermesBadgeTone.Danger
-                        val text =
-                            if (probe.ok && probe.reachable) {
-                                buildString {
-                                    append("在线 · ${probe.latencyMs}ms")
-                                    probe.version?.let { append(" · v$it") }
+                            val subtitle =
+                                when {
+                                    conn.kind == GatewayConnectionKind.LOCAL ->
+                                        if (!conn.url.isNullOrBlank()) "$localScopeLabel · ${conn.url}" else localScopeLabel
+                                    conn.kind == GatewayConnectionKind.SSH && conn.ssh != null -> {
+                                        val sshScope =
+                                            when (isLocalPhone) {
+                                                true -> "经手机建立 SSH 隧道"
+                                                false -> "通过当前主机建立 SSH 隧道"
+                                                null -> "SSH 隧道"
+                                            }
+                                        "$sshScope · ssh://${conn.ssh.displayTarget}"
+                                    }
+                                    !conn.url.isNullOrBlank() -> conn.url
+                                    else -> conn.kind.label
                                 }
-                            } else {
-                                probe.error ?: "不可达"
-                            }
-                        HermesTonalBadge(text = text, tone = tone)
-                    }
-                }
-
-                if (probe != null && probe.capabilities.isNotEmpty()) {
-                    val readableCaps =
-                        probe.capabilities
-                            .map(::humanizeGatewayCapability)
-                            .distinct()
-                            .sorted()
-                    Text(
-                        text = "支持能力：${readableCaps.joinToString("、")}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = scheme.onSurfaceVariant,
-                    )
-                }
-
-                HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (!isActive) {
-                        HermesButton(
-                            text = "切换使用",
-                            onClick = { onSwitch(conn) },
-                            style = HermesButtonStyle.Primary,
-                        )
-                    }
-                    HermesButton(
-                        text = "测试连接",
-                        onClick = { onTest(conn) },
-                        style = HermesButtonStyle.Tonal,
-                        enabled = !probing,
-                    )
-                    if (!conn.isPrimary) {
-                        HermesButton(
-                            text = "设为主服务器",
-                            onClick = { onSetPrimary(conn) },
-                            style = HermesButtonStyle.Tonal,
-                        )
-                    }
-                    HermesButton(
-                        text = "编辑",
-                        onClick = { onEdit(conn) },
-                        style = HermesButtonStyle.Text,
-                    )
-                    if (conn.kind == GatewayConnectionKind.SSH) {
-                        HermesButton(
-                            text = "SSH 隧道",
-                            onClick = { onEditSsh(conn) },
-                            style = HermesButtonStyle.Text,
-                        )
-                    }
-                    if (conn.kind != GatewayConnectionKind.LOCAL) {
-                        if (conn.oauth?.connected == true) {
-                            HermesButton(
-                                text = "解除 OAuth",
-                                onClick = { onRevokeOAuth(conn) },
-                                style = HermesButtonStyle.Text,
-                                destructive = true,
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                        } else {
+                        }
+                        if (isActive) {
+                            HermesTonalBadge(text = "当前", tone = HermesBadgeTone.Primary, tabular = false)
+                        }
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        HermesTonalBadge(
+                            text =
+                                if (conn.kind == GatewayConnectionKind.LOCAL) {
+                                    when (isLocalPhone) {
+                                        true -> "手机本机运行时"
+                                        false -> "远端主机本机网关"
+                                        null -> conn.kind.label
+                                    }
+                                } else {
+                                    conn.kind.label
+                                },
+                            tone = HermesBadgeTone.Secondary,
+                            tabular = false,
+                        )
+                        if (conn.isPrimary) {
+                            HermesTonalBadge(text = "主服务器", tone = HermesBadgeTone.Primary, tabular = false)
+                        }
+                        if (conn.isCloudManaged) {
+                            HermesTonalBadge(text = "托管镜像更新", tone = HermesBadgeTone.Tertiary, tabular = false)
+                        }
+                        if (conn.hasToken) {
+                            HermesTonalBadge(
+                                text = conn.tokenPreview?.let { "令牌 $it" } ?: "已配置令牌",
+                                tone = HermesBadgeTone.Neutral,
+                                tabular = false,
+                            )
+                        }
+                        if (refreshingOAuth) {
+                            HermesTonalBadge(text = "OAuth 检测中…", tone = HermesBadgeTone.Waiting, tabular = false)
+                        } else if (oauth != null) {
+                            val (oauthText, oauthTone) =
+                                when {
+                                    oauth.surfaceUnsupported -> "OAuth 接口未启用" to HermesBadgeTone.Neutral
+                                    oauth.connected && oauth.pending -> "OAuth 已连接（待确认）" to HermesBadgeTone.Warning
+                                    oauth.connected -> "OAuth 已连接" to HermesBadgeTone.Success
+                                    oauth.pending -> "OAuth 等待回调" to HermesBadgeTone.Warning
+                                    else -> "OAuth 未授权" to HermesBadgeTone.Warning
+                                }
+                            HermesTonalBadge(text = oauthText, tone = oauthTone, tabular = false)
+                        }
+                        if (conn.kind == GatewayConnectionKind.SSH) {
+                            when {
+                                disconnectingSsh ->
+                                    HermesTonalBadge(text = "正在断开隧道…", tone = HermesBadgeTone.Waiting, tabular = false)
+                                refreshingSsh ->
+                                    HermesTonalBadge(text = "隧道检测中…", tone = HermesBadgeTone.Waiting, tabular = false)
+                                sshTunnel?.surfaceUnsupported == true ->
+                                    HermesTonalBadge(text = "SSH 隧道接口未启用", tone = HermesBadgeTone.Neutral, tabular = false)
+                                sshTunnel?.connected == true -> {
+                                    val tunnelText =
+                                        buildString {
+                                            append("隧道已连接")
+                                            if (sshTunnel.localPort != null && sshTunnel.remotePort != null) {
+                                                append(" · ${sshTunnel.localPort} → ${sshTunnel.remotePort}")
+                                            } else if (sshTunnel.localPort != null) {
+                                                append(" · 端口 ${sshTunnel.localPort}")
+                                            }
+                                        }
+                                    HermesTonalBadge(text = tunnelText, tone = HermesBadgeTone.Success)
+                                }
+                                sshTunnel != null ->
+                                    HermesTonalBadge(text = "隧道未连接", tone = HermesBadgeTone.Neutral, tabular = false)
+                            }
+                        }
+                        if (probing) {
+                            HermesTonalBadge(text = "检测中…", tone = HermesBadgeTone.Waiting, tabular = false)
+                        } else if (probe != null) {
+                            val tone = if (probe.ok && probe.reachable) HermesBadgeTone.Success else HermesBadgeTone.Danger
+                            val text =
+                                if (probe.ok && probe.reachable) {
+                                    buildString {
+                                        append("在线 · ${probe.latencyMs}ms")
+                                        probe.version?.let { append(" · v$it") }
+                                    }
+                                } else {
+                                    probe.error ?: "不可达"
+                                }
+                            HermesTonalBadge(text = text, tone = tone)
+                        }
+                    }
+
+                    if (oauth != null && !oauth.surfaceUnsupported) {
+                        val oauthDetails =
+                            buildList {
+                                oauth.provider?.takeIf { it.isNotBlank() }?.let { add("提供方：$it") }
+                                oauth.accountLabel?.takeIf { it.isNotBlank() }?.let { add("账号：$it") }
+                                formatOAuthExpiryDisplay(oauth)?.let { add("到期：$it") }
+                            }
+                        if (oauthDetails.isNotEmpty()) {
+                            Text(
+                                text = oauthDetails.joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    if (conn.kind == GatewayConnectionKind.SSH && sshTunnel != null && sshTunnel.connected) {
+                        val sshDetails =
+                            buildList {
+                                add("运行于当前 Gateway 主机")
+                                sshTunnel.localPort?.let { add("宿主机本地端口 $it") }
+                                sshTunnel.remotePort?.let { add("远端端口 $it") }
+                                sshTunnel.hermesVersion?.let { add("v$it") }
+                                if (sshTunnel.reused) add("复用已有隧道")
+                            }
+                        Text(
+                            text = sshDetails.joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+
+                    if (probe != null && probe.capabilities.isNotEmpty()) {
+                        val readableCaps =
+                            probe.capabilities
+                                .map(::humanizeGatewayCapability)
+                                .distinct()
+                                .sorted()
+                        Text(
+                            text = "支持能力：${readableCaps.joinToString("、")}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+
+                    if (showOAuthCallback) {
+                        Column(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(scheme.surfaceContainerLow)
+                                    .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "完成浏览器授权后，如未自动回调，请粘贴完整回调地址（URL）以完成 OAuth 授权。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                            OutlinedTextField(
+                                value = oauthCallbackUrl,
+                                onValueChange = {
+                                    oauthCallbackUrl = sanitizeSingleLineSecretInput(it)
+                                    oauthCallbackError = null
+                                },
+                                enabled = !completingOAuth,
+                                label = { Text("OAuth 回调地址") },
+                                placeholder = { Text("http://127.0.0.1:8642/webapp/gateway-connections/oauth/callback?code=...") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .semantics { password() }
+                                        .blockSecretCopyCut(),
+                            )
+                            oauthCallbackError?.let { err ->
+                                Text(
+                                    text = err,
+                                    color = scheme.error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                HermesButton(
+                                    text = if (completingOAuth) "提交中…" else "完成授权",
+                                    enabled = !completingOAuth,
+                                    style = HermesButtonStyle.Primary,
+                                    onClick = {
+                                        val trimmed = oauthCallbackUrl.trim()
+                                        if (trimmed.isEmpty()) {
+                                            oauthCallbackError = "请先粘贴完整的 OAuth 回调地址"
+                                            return@HermesButton
+                                        }
+                                        oauthCallbackError = null
+                                        onCompleteOAuth(
+                                            conn,
+                                            trimmed,
+                                            { clearDraft ->
+                                                if (clearDraft) oauthCallbackUrl = ""
+                                                oauthCallbackError = null
+                                            },
+                                            { msg -> oauthCallbackError = msg },
+                                        )
+                                    },
+                                )
+                                HermesButton(
+                                    text = "收起",
+                                    enabled = !completingOAuth,
+                                    style = HermesButtonStyle.Text,
+                                    onClick = {
+                                        oauthCallbackUrl = ""
+                                        oauthCallbackError = null
+                                        onDismissOAuthCallback(conn)
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (!isActive) {
                             HermesButton(
-                                text = "OAuth 授权",
-                                onClick = { onStartOAuth(conn) },
-                                style = HermesButtonStyle.Text,
+                                text = "切换使用",
+                                onClick = { onSwitch(conn) },
+                                style = HermesButtonStyle.Primary,
                             )
                         }
                         HermesButton(
-                            text = "移除",
-                            onClick = { onRequestDelete(conn) },
-                            style = HermesButtonStyle.Text,
-                            destructive = true,
+                            text = "测试连接",
+                            onClick = { onTest(conn) },
+                            style = HermesButtonStyle.Tonal,
+                            enabled = !probing,
                         )
+                        if (!conn.isPrimary) {
+                            HermesButton(
+                                text = "设为主服务器",
+                                onClick = { onSetPrimary(conn) },
+                                style = HermesButtonStyle.Tonal,
+                            )
+                        }
+                        HermesButton(
+                            text = "编辑",
+                            onClick = { onEdit(conn) },
+                            style = HermesButtonStyle.Text,
+                        )
+                        if (conn.kind == GatewayConnectionKind.SSH) {
+                            HermesButton(
+                                text = "SSH 隧道",
+                                onClick = { onEditSsh(conn) },
+                                style = HermesButtonStyle.Text,
+                            )
+                            if (sshTunnel?.surfaceUnsupported != true) {
+                                HermesButton(
+                                    text = "刷新隧道",
+                                    onClick = { onRefreshSshTunnel(conn) },
+                                    style = HermesButtonStyle.Text,
+                                    enabled = !refreshingSsh && !disconnectingSsh,
+                                )
+                            }
+                            if (sshTunnel?.connected == true) {
+                                HermesButton(
+                                    text = "断开隧道",
+                                    onClick = { onDisconnectSshTunnel(conn) },
+                                    style = HermesButtonStyle.Text,
+                                    destructive = true,
+                                    enabled = !disconnectingSsh && !refreshingSsh,
+                                )
+                            }
+                        }
+                        if (conn.kind != GatewayConnectionKind.LOCAL) {
+                            if (oauth?.surfaceUnsupported != true) {
+                                HermesButton(
+                                    text = "刷新 OAuth",
+                                    onClick = { onRefreshOAuth(conn) },
+                                    style = HermesButtonStyle.Text,
+                                    enabled = !oauthBusy,
+                                )
+                            }
+                            if (oauth?.connected == true) {
+                                HermesButton(
+                                    text = "解除 OAuth",
+                                    onClick = { onRevokeOAuth(conn) },
+                                    style = HermesButtonStyle.Text,
+                                    destructive = true,
+                                    enabled = !oauthBusy,
+                                )
+                            } else if (oauth?.surfaceUnsupported != true) {
+                                HermesButton(
+                                    text = "OAuth 授权",
+                                    onClick = { onStartOAuth(conn) },
+                                    style = HermesButtonStyle.Text,
+                                    enabled = !oauthBusy,
+                                )
+                            }
+                            HermesButton(
+                                text = "移除",
+                                onClick = { onRequestDelete(conn) },
+                                style = HermesButtonStyle.Text,
+                                destructive = true,
+                            )
+                        }
                     }
                 }
             }

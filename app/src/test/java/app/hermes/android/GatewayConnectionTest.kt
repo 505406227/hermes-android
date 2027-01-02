@@ -785,4 +785,137 @@ class GatewayConnectionTest {
             assertFalse(getErr.maybeAccepted)
             assertTrue(getErr.retryable)
         }
+
+    @Test
+    fun oauthStatusCompletionAndSshTunnelLifecycleHandleEdgeCasesAndErrors() =
+        runBlocking {
+            val gw = GatewayConnectionClient(origin, client)
+
+            // Nested oauth envelope on GET .../oauth.
+            replies.add(
+                200 to
+                    """
+                    {
+                      "ok": true,
+                      "oauth": {
+                        "signedIn": true,
+                        "provider": "nous",
+                        "pending": true,
+                        "userId": "usr_nested"
+                      }
+                    }
+                    """.trimIndent(),
+            )
+            val nestedOAuth = gw.getOAuthStatus("gw-1")
+            assertTrue(nestedOAuth.connected)
+            assertTrue(nestedOAuth.pending)
+            assertEquals("nous", nestedOAuth.provider)
+            assertEquals("usr_nested", nestedOAuth.userId)
+
+            // ok=false envelope on GET .../oauth surfaces ApiException(502).
+            replies.add(200 to """{"ok":false,"error":"oauth_unavailable"}""")
+            val oauthEnvelopeErr = runCatching { gw.getOAuthStatus("gw-1") }.exceptionOrNull() as ApiException
+            assertEquals(502, oauthEnvelopeErr.httpCode)
+
+            // 500 on GET .../oauth is retryable and not maybeAccepted.
+            replies.add(500 to """{"detail":"internal"}""")
+            val oauth500 = runCatching { gw.getOAuthStatus("gw-1") }.exceptionOrNull() as ApiException
+            assertEquals(500, oauth500.httpCode)
+            assertTrue(oauth500.retryable)
+            assertFalse(oauth500.maybeAccepted)
+
+            // completeOAuth accepts https:// callbacks and respects explicit signedIn=false.
+            val httpsCallback = "https://gw.example.com/webapp/gateway-connections/oauth/callback?code=c1&state=s1"
+            replies.add(200 to """{"ok":true,"signedIn":false,"pending":true,"provider":"nous"}""")
+            val stillPending = gw.completeOAuth("gw-1", redirectUrl = httpsCallback)
+            assertFalse(stillPending.connected)
+            assertTrue(stillPending.pending)
+            assertEquals(httpsCallback, JSONObject(requireNotNull(requests.last().body)).getString("url"))
+
+            // completeOAuth rejects credential-bearing, blank, and control-character URLs before sending.
+            val requestCountBeforeInvalid = requests.size
+            assertTrue(
+                runCatching {
+                    gw.completeOAuth("gw-1", redirectUrl = "https://user:pass@gw.example.com/cb?code=1")
+                }.isFailure,
+            )
+            assertTrue(runCatching { gw.completeOAuth("gw-1", redirectUrl = "   ") }.isFailure)
+            assertTrue(
+                runCatching {
+                    gw.completeOAuth("gw-1", redirectUrl = "https://gw.example.com/cb?code=1\n")
+                }.isFailure,
+            )
+            assertEquals(requestCountBeforeInvalid, requests.size)
+
+            // completeOAuth propagates HTTP 400 and ok=false and marks 503 as maybeAccepted.
+            replies.add(400 to """{"detail":"invalid state"}""")
+            val complete400 = runCatching { gw.completeOAuth("gw-1", httpsCallback) }.exceptionOrNull() as ApiException
+            assertEquals(400, complete400.httpCode)
+            assertFalse(complete400.maybeAccepted)
+            assertFalse(complete400.retryable)
+
+            replies.add(200 to """{"ok":false,"error":"mismatch"}""")
+            val completeEnvelopeErr = runCatching { gw.completeOAuth("gw-1", httpsCallback) }.exceptionOrNull() as ApiException
+            assertEquals(502, completeEnvelopeErr.httpCode)
+
+            replies.add(503 to """{}""")
+            val complete503 = runCatching { gw.completeOAuth("gw-1", httpsCallback) }.exceptionOrNull() as ApiException
+            assertEquals(503, complete503.httpCode)
+            assertTrue(complete503.maybeAccepted)
+            assertFalse(complete503.retryable)
+
+            // Nested ssh envelope on GET .../ssh and 501 surfaceUnsupported fallback.
+            replies.add(
+                200 to
+                    """
+                    {
+                      "ok": true,
+                      "ssh": {
+                        "connected": true,
+                        "host": "dev.internal",
+                        "localPort": 45678,
+                        "remotePort": 8642,
+                        "pid": 4321,
+                        "reused": true,
+                        "hermesVersion": "1.0.8"
+                      }
+                    }
+                    """.trimIndent(),
+            )
+            val nestedTunnel = gw.getSshTunnelStatus("gw-ssh")
+            assertTrue(nestedTunnel.connected)
+            assertFalse(nestedTunnel.surfaceUnsupported)
+            assertEquals("dev.internal", nestedTunnel.host)
+            assertEquals(45678, nestedTunnel.localPort)
+            assertEquals(8642, nestedTunnel.remotePort)
+            assertEquals(4321L, nestedTunnel.pid)
+            assertTrue(nestedTunnel.reused)
+            assertEquals("1.0.8", nestedTunnel.hermesVersion)
+
+            replies.add(501 to """{"detail":"Not Implemented"}""")
+            val tunnel501 = gw.getSshTunnelStatus("gw-ssh")
+            assertTrue(tunnel501.surfaceUnsupported)
+            assertFalse(tunnel501.connected)
+
+            // disconnectSshTunnel defaults omitted disconnected flag to true, rejects ok=false, handles 404/500 & bad ID.
+            replies.add(200 to """{"ok":true}""")
+            assertTrue(gw.disconnectSshTunnel("gw-ssh"))
+
+            replies.add(200 to """{"ok":false,"error":"still running"}""")
+            val disconnectEnvelopeErr = runCatching { gw.disconnectSshTunnel("gw-ssh") }.exceptionOrNull() as ApiException
+            assertEquals(502, disconnectEnvelopeErr.httpCode)
+
+            replies.add(404 to """{"detail":"Not Found"}""")
+            assertTrue(runCatching { gw.disconnectSshTunnel("gw-ssh") }.exceptionOrNull() is GatewaySurfaceUnsupportedException)
+
+            replies.add(500 to """{"detail":"boom"}""")
+            val disconnect500 = runCatching { gw.disconnectSshTunnel("gw-ssh") }.exceptionOrNull() as ApiException
+            assertEquals(500, disconnect500.httpCode)
+            assertTrue(disconnect500.maybeAccepted)
+            assertFalse(disconnect500.retryable)
+
+            val requestCountBeforeBadId = requests.size
+            assertTrue(runCatching { gw.disconnectSshTunnel("../bad") }.isFailure)
+            assertEquals(requestCountBeforeBadId, requests.size)
+        }
 }

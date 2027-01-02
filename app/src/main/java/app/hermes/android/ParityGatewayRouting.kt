@@ -7,9 +7,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import okhttp3.HttpUrl
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 internal sealed interface GatewaySwitchPlan {
     data class SwitchLocalPhone(
@@ -86,6 +92,197 @@ internal fun resolveGatewaySwitchUnauthNotice(
 
 internal fun resolveGatewayFallbackNotice(reason: String): String = "${reason.trim().ifEmpty { "连接需要重新核对" }}，已保留当前连接。请在服务器管理中核对后再切换。"
 
+/**
+ * Tracks monotonic versions per connection so stale status refreshes never overwrite newer state.
+ */
+internal class ConnectionStateGuard {
+    private var seq: Long = 0L
+    private var registryEpoch: Long = 0L
+    private val oauthVersions = mutableMapOf<String, Long>()
+    private val sshVersions = mutableMapOf<String, Long>()
+
+    @Synchronized
+    fun nextRegistryEpoch(): Long = (++seq).also { registryEpoch = it }
+
+    @Synchronized
+    fun isRegistryCurrent(epoch: Long): Boolean = epoch == registryEpoch
+
+    @Synchronized
+    fun nextOAuthVersion(connectionId: String): Long = (++seq).also { oauthVersions[connectionId] = it }
+
+    @Synchronized
+    fun isOAuthCurrent(
+        connectionId: String,
+        version: Long,
+    ): Boolean = version == oauthVersions[connectionId]
+
+    @Synchronized
+    fun nextSshVersion(connectionId: String): Long = (++seq).also { sshVersions[connectionId] = it }
+
+    @Synchronized
+    fun isSshCurrent(
+        connectionId: String,
+        version: Long,
+    ): Boolean = version == sshVersions[connectionId]
+
+    @Synchronized
+    fun isAliveAndOAuthCurrent(
+        connectionId: String,
+        version: Long,
+        validIds: Set<String>,
+    ): Boolean = connectionId in validIds && isOAuthCurrent(connectionId, version)
+
+    @Synchronized
+    fun isAliveAndSshCurrent(
+        connectionId: String,
+        version: Long,
+        validIds: Set<String>,
+    ): Boolean = connectionId in validIds && isSshCurrent(connectionId, version)
+
+    @Synchronized
+    fun retainOnly(validIds: Set<String>) {
+        oauthVersions.keys.retainAll(validIds)
+        sshVersions.keys.retainAll(validIds)
+    }
+}
+
+private class InFlightCounts {
+    private val counts = mutableMapOf<String, Int>()
+
+    @Synchronized
+    fun enter(id: String): Set<String> {
+        counts[id] = (counts[id] ?: 0) + 1
+        return counts.keys.toSet()
+    }
+
+    @Synchronized
+    fun exit(id: String): Set<String> {
+        val next = (counts[id] ?: 0) - 1
+        if (next <= 0) counts.remove(id) else counts[id] = next
+        return counts.keys.toSet()
+    }
+
+    @Synchronized
+    fun retainOnly(validIds: Set<String>): Set<String> {
+        counts.keys.retainAll(validIds)
+        return counts.keys.toSet()
+    }
+}
+
+internal data class SshTunnelSwitchOutcome(
+    val tunnel: GatewaySshTunnelStatus,
+    val notice: String,
+)
+
+internal fun resolveSshTunnelSwitchNotice(
+    label: String,
+    tunnel: GatewaySshTunnelStatus,
+): String {
+    val hostNote = tunnel.host?.takeIf { it.isNotBlank() }?.let { " → $it" }.orEmpty()
+    val portNote = tunnel.localPort?.let { "（宿主机本地端口 $it）" }.orEmpty()
+    return "SSH 隧道「$label」$hostNote 已在当前 Gateway 主机上就绪$portNote。" +
+        "由于后端未向本应用提供可直接切换的远端地址，当前对话仍连接原服务器。"
+}
+
+internal fun resolveSshTunnelSwitchOutcome(
+    label: String,
+    tunnel: GatewaySshTunnelStatus,
+): Result<SshTunnelSwitchOutcome> {
+    if (tunnel.surfaceUnsupported) {
+        return Result.failure(GatewaySurfaceUnsupportedException())
+    }
+    if (!tunnel.connected) {
+        return Result.failure(IllegalStateException("SSH 隧道「$label」未能建立连接，已保留当前服务器"))
+    }
+    return Result.success(
+        SshTunnelSwitchOutcome(
+            tunnel = tunnel,
+            notice = resolveSshTunnelSwitchNotice(label, tunnel),
+        ),
+    )
+}
+
+internal fun resolveSshTunnelConnectAttempt(
+    connectionId: String,
+    label: String,
+    result: Result<GatewaySshTunnelStatus>,
+): Pair<GatewaySshTunnelStatus?, Result<SshTunnelSwitchOutcome>> {
+    val tunnel =
+        result.getOrElse { err ->
+            val fallbackStatus =
+                if (err is GatewaySurfaceUnsupportedException) {
+                    GatewaySshTunnelStatus(connectionId = connectionId, connected = false, surfaceUnsupported = true)
+                } else {
+                    null
+                }
+            return fallbackStatus to Result.failure(err)
+        }
+    return tunnel to resolveSshTunnelSwitchOutcome(label, tunnel)
+}
+
+internal fun resolveSshTunnelDisconnectUpdate(
+    connectionId: String,
+    disconnected: Boolean,
+    previous: GatewaySshTunnelStatus?,
+): Pair<GatewaySshTunnelStatus?, String> =
+    if (disconnected) {
+        GatewaySshTunnelStatus(
+            connectionId = connectionId,
+            connected = false,
+            host = previous?.host,
+            remotePort = previous?.remotePort,
+        ) to "已断开 Gateway 主机上的 SSH 隧道"
+    } else {
+        previous to "后端未报告 SSH 隧道已断开，请刷新状态确认"
+    }
+
+internal fun shouldAutoRefreshOAuthStatus(
+    connection: SavedGatewayConnection,
+    pendingOAuthIds: Set<String>,
+    oauthStates: Map<String, GatewayOAuthState>,
+): Boolean {
+    if (connection.kind == GatewayConnectionKind.LOCAL) return false
+    if (oauthStates[connection.id]?.surfaceUnsupported == true) return false
+    return connection.authMode.equals("oauth", ignoreCase = true) ||
+        connection.oauth != null ||
+        connection.id in pendingOAuthIds ||
+        connection.id in oauthStates ||
+        (connection.authMode == null && !connection.hasToken && connection.kind != GatewayConnectionKind.SSH)
+}
+
+internal fun effectiveOAuthState(
+    connection: SavedGatewayConnection,
+    liveStates: Map<String, GatewayOAuthState>,
+): GatewayOAuthState? = liveStates[connection.id] ?: connection.oauth
+
+internal fun shouldShowOAuthCallbackInput(
+    connectionId: String,
+    oauthState: GatewayOAuthState?,
+    pendingOAuthIds: Set<String>,
+    dismissedOAuthInputIds: Set<String> = emptySet(),
+): Boolean =
+    connectionId !in dismissedOAuthInputIds &&
+        (connectionId in pendingOAuthIds || oauthState?.pending == true)
+
+internal fun shouldClearPendingOAuth(state: GatewayOAuthState): Boolean = state.connected && !state.pending
+
+internal fun resolveOAuthCompletionNotice(state: GatewayOAuthState): String =
+    when {
+        state.connected && state.pending -> "已提交 OAuth 回调，授权仍在等待确认"
+        state.connected -> "OAuth 授权已完成"
+        else -> "已提交 OAuth 回调，当前仍未完成授权，请检查回调地址或重试"
+    }
+
+private val oauthExpiryFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+
+internal fun formatOAuthExpiryDisplay(
+    state: GatewayOAuthState,
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): String? =
+    state.expiresAtEpochSeconds?.let { epoch ->
+        Instant.ofEpochSecond(epoch).atZone(zoneId).format(oauthExpiryFormatter)
+    } ?: state.expiresAt?.takeIf { it.isNotBlank() }
+
 @Composable
 internal fun ParityGatewayConnectionsRoute(
     api: Api,
@@ -115,16 +312,71 @@ internal fun ParityGatewayConnectionsRoute(
             wave2.cloudPage(uiAuth, onUnauthorized)
         }
     DisposableEffect(cloud) { onDispose { cloud.close() } }
+    val routeScope = rememberCoroutineScope()
     var uiState by remember(client, cloud) { mutableStateOf(GatewayConnectionsUiState(loading = true)) }
+    val statusGuard = remember(client, cloud) { ConnectionStateGuard() }
+    val refreshingOAuthCounts = remember(client, cloud) { InFlightCounts() }
+    val completingOAuthCounts = remember(client, cloud) { InFlightCounts() }
+    val revokingOAuthCounts = remember(client, cloud) { InFlightCounts() }
+    val refreshingSshCounts = remember(client, cloud) { InFlightCounts() }
+    val disconnectingSshCounts = remember(client, cloud) { InFlightCounts() }
+
+    fun currentValidIds(): Set<String> = uiState.registry.connections.mapTo(mutableSetOf()) { it.id }
+
+    fun applyOAuthStatus(
+        connectionId: String,
+        version: Long,
+        status: GatewayOAuthState,
+    ) {
+        if (!statusGuard.isAliveAndOAuthCurrent(connectionId, version, currentValidIds())) return
+        val nextPending =
+            when {
+                shouldClearPendingOAuth(status) -> uiState.pendingOAuthIds - connectionId
+                status.pending -> uiState.pendingOAuthIds + connectionId
+                else -> uiState.pendingOAuthIds
+            }
+        uiState =
+            uiState.copy(
+                oauthStates = uiState.oauthStates + (connectionId to status),
+                pendingOAuthIds = nextPending,
+            )
+    }
+
+    fun applySshStatus(
+        connectionId: String,
+        version: Long,
+        status: GatewaySshTunnelStatus,
+    ) {
+        if (!statusGuard.isAliveAndSshCurrent(connectionId, version, currentValidIds())) return
+        uiState = uiState.copy(sshTunnelStatuses = uiState.sshTunnelStatuses + (connectionId to status))
+    }
+
+    fun pruneRemovedConnections(validIds: Set<String>) {
+        statusGuard.retainOnly(validIds)
+        uiState =
+            uiState.copy(
+                oauthStates = uiState.oauthStates.filterKeys { it in validIds },
+                pendingOAuthIds = uiState.pendingOAuthIds.filter { it in validIds }.toSet(),
+                refreshingOAuthIds = refreshingOAuthCounts.retainOnly(validIds),
+                completingOAuthIds = completingOAuthCounts.retainOnly(validIds),
+                revokingOAuthIds = revokingOAuthCounts.retainOnly(validIds),
+                sshTunnelStatuses = uiState.sshTunnelStatuses.filterKeys { it in validIds },
+                refreshingSshIds = refreshingSshCounts.retainOnly(validIds),
+                disconnectingSshIds = disconnectingSshCounts.retainOnly(validIds),
+            )
+    }
 
     suspend fun loadAll(
         preserveError: Boolean = false,
         afterCloudAction: Boolean = false,
     ): Result<Unit> {
         cloud.refresh(includeMachines = false, afterAction = afterCloudAction)
+        val epoch = statusGuard.nextRegistryEpoch()
         uiState = uiState.copy(loading = true, error = if (preserveError) uiState.error else null)
         return cancellableRunCatching {
             val registry = client.listConnections()
+            if (!statusGuard.isRegistryCurrent(epoch)) return@cancellableRunCatching
+            val validIds = registry.connections.mapTo(mutableSetOf()) { it.id }
             val activeId = resolveActiveGatewayConnectionId(registry.connections, api.origin, api.phone != null)
             val surfaceNotice =
                 if (registry.surfaceUnsupported && !afterCloudAction) {
@@ -132,43 +384,82 @@ internal fun ParityGatewayConnectionsRoute(
                 } else {
                     uiState.notice
                 }
+            statusGuard.retainOnly(validIds)
             uiState =
                 uiState.copy(
                     registry = registry,
                     activeConnectionId = activeId,
+                    oauthStates = uiState.oauthStates.filterKeys { it in validIds },
+                    pendingOAuthIds = uiState.pendingOAuthIds.filter { it in validIds }.toSet(),
+                    refreshingOAuthIds = refreshingOAuthCounts.retainOnly(validIds),
+                    completingOAuthIds = completingOAuthCounts.retainOnly(validIds),
+                    revokingOAuthIds = revokingOAuthCounts.retainOnly(validIds),
+                    sshTunnelStatuses = uiState.sshTunnelStatuses.filterKeys { it in validIds },
+                    refreshingSshIds = refreshingSshCounts.retainOnly(validIds),
+                    disconnectingSshIds = disconnectingSshCounts.retainOnly(validIds),
                     loading = false,
                     notice = surfaceNotice,
                 )
+            if (!registry.surfaceUnsupported) {
+                val oauthTargets =
+                    registry.connections.filter {
+                        shouldAutoRefreshOAuthStatus(it, uiState.pendingOAuthIds, uiState.oauthStates)
+                    }
+                val sshTargets = registry.connections.filter { it.kind == GatewayConnectionKind.SSH }
+                coroutineScope {
+                    oauthTargets.forEach { conn ->
+                        val version = statusGuard.nextOAuthVersion(conn.id)
+                        launch {
+                            cancellableRunCatching { client.getOAuthStatus(conn.id) }
+                                .onSuccess { status -> applyOAuthStatus(conn.id, version, status) }
+                        }
+                    }
+                    sshTargets.forEach { conn ->
+                        val version = statusGuard.nextSshVersion(conn.id)
+                        launch {
+                            cancellableRunCatching { client.getSshTunnelStatus(conn.id) }
+                                .onSuccess { status -> applySshStatus(conn.id, version, status) }
+                        }
+                    }
+                }
+            }
         }.onFailure { err ->
-            uiState = uiState.copy(loading = false, error = if (preserveError) uiState.error else (err.message ?: "无法读取连接列表"))
+            if (statusGuard.isRegistryCurrent(epoch)) {
+                uiState = uiState.copy(loading = false, error = if (preserveError) uiState.error else (err.message ?: "无法读取连接列表"))
+            }
         }.also {
             if (afterCloudAction) cloud.awaitRefresh()
         }
     }
     LaunchedEffect(client, cloud) { loadAll() }
     val actions =
-        remember(client, cloud, context, api) {
+        remember(client, cloud, context, api, statusGuard) {
             object : GatewayConnectionActions {
                 override suspend fun refreshAll() = loadAll()
 
                 override suspend fun saveConnection(draft: GatewayConnectionDraft) =
                     cancellableRunCatching { client.saveConnection(draft) }.onSuccess {
-                        uiState = uiState.copy(registry = it.registry)
+                        statusGuard.nextRegistryEpoch()
+                        uiState = uiState.copy(registry = it.registry, loading = false)
                     }
 
                 override suspend fun deleteConnection(connectionId: String) =
                     cancellableRunCatching { client.deleteConnection(connectionId) }.onSuccess {
-                        uiState = uiState.copy(registry = it)
+                        statusGuard.nextRegistryEpoch()
+                        uiState = uiState.copy(registry = it, loading = false)
+                        pruneRemovedConnections(it.connections.mapTo(mutableSetOf()) { conn -> conn.id })
                     }
 
                 override suspend fun setPrimary(connectionId: String) =
                     cancellableRunCatching { client.setPrimary(connectionId) }.onSuccess {
-                        uiState = uiState.copy(registry = it)
+                        statusGuard.nextRegistryEpoch()
+                        uiState = uiState.copy(registry = it, loading = false)
                     }
 
                 override suspend fun setLaunchMode(mode: GatewayLaunchMode) =
                     cancellableRunCatching { client.setLaunchMode(mode) }.onSuccess {
-                        uiState = uiState.copy(registry = it)
+                        statusGuard.nextRegistryEpoch()
+                        uiState = uiState.copy(registry = it, loading = false)
                     }
 
                 override suspend fun testConnection(connectionId: String): Result<GatewayProbeResult> {
@@ -212,7 +503,10 @@ internal fun ParityGatewayConnectionsRoute(
                                 if (api.phone != null) {
                                     uiState = uiState.copy(activeConnectionId = connection.id, notice = "当前已连接到本机运行时")
                                     cancellableRunCatching { client.recordLastUsed(connection.id) }.onSuccess { updated ->
-                                        if (dashboard.isSwitchCurrent(ticket)) uiState = uiState.copy(registry = updated)
+                                        if (dashboard.isSwitchCurrent(ticket)) {
+                                            statusGuard.nextRegistryEpoch()
+                                            uiState = uiState.copy(registry = updated, loading = false)
+                                        }
                                     }
                                 } else {
                                     dashboard.showPhone()
@@ -224,7 +518,10 @@ internal fun ParityGatewayConnectionsRoute(
                                 if (plan.server.origin == api.origin) {
                                     uiState = uiState.copy(activeConnectionId = connection.id, notice = "当前已连接到「${plan.label}」")
                                     cancellableRunCatching { client.recordLastUsed(connection.id) }.onSuccess { updated ->
-                                        if (dashboard.isSwitchCurrent(ticket)) uiState = uiState.copy(registry = updated)
+                                        if (dashboard.isSwitchCurrent(ticket)) {
+                                            statusGuard.nextRegistryEpoch()
+                                            uiState = uiState.copy(registry = updated, loading = false)
+                                        }
                                     }
                                     return@cancellableRunCatching
                                 }
@@ -251,16 +548,16 @@ internal fun ParityGatewayConnectionsRoute(
                                 }
                             }
                             is GatewaySwitchPlan.SwitchViaSshTunnel -> {
-                                val tunnel = client.connectSshTunnel(plan.connectionId)
-                                if (!dashboard.isSwitchCurrent(ticket)) return@cancellableRunCatching
-                                if (!tunnel.connected) {
-                                    throw IllegalStateException("SSH 隧道未能建立连接")
+                                val sshVersion = statusGuard.nextSshVersion(plan.connectionId)
+                                val rawResult = cancellableRunCatching { client.connectSshTunnel(plan.connectionId) }
+                                val (statusToApply, outcomeResult) =
+                                    resolveSshTunnelConnectAttempt(plan.connectionId, plan.label, rawResult)
+                                if (statusToApply != null) {
+                                    applySshStatus(plan.connectionId, sshVersion, statusToApply)
                                 }
-                                val portNote = tunnel.localPort?.let { "（本地端口 $it）" }.orEmpty()
-                                uiState =
-                                    uiState.copy(
-                                        notice = "SSH 隧道「${plan.label}」已就绪$portNote，当前对话仍连接原服务器",
-                                    )
+                                val outcome = outcomeResult.getOrThrow()
+                                if (!dashboard.isSwitchCurrent(ticket)) return@cancellableRunCatching
+                                uiState = uiState.copy(notice = outcome.notice)
                             }
                             is GatewaySwitchPlan.FallbackToPicker -> {
                                 if (dashboard.isSwitchCurrent(ticket)) {
@@ -270,21 +567,127 @@ internal fun ParityGatewayConnectionsRoute(
                         }
                     }
 
-                override suspend fun startOAuth(connectionId: String) = cancellableRunCatching { client.startOAuth(connectionId) }
+                override suspend fun startOAuth(connectionId: String): Result<GatewayOAuthStartResult> {
+                    val version = statusGuard.nextOAuthVersion(connectionId)
+                    return cancellableRunCatching { client.startOAuth(connectionId) }
+                        .onSuccess { started ->
+                            if (statusGuard.isAliveAndOAuthCurrent(connectionId, version, currentValidIds())) {
+                                val previous = uiState.oauthStates[connectionId]
+                                val pendingState =
+                                    previous?.copy(pending = true, provider = previous.provider ?: started.provider)
+                                        ?: GatewayOAuthState(connected = false, provider = started.provider, pending = true)
+                                uiState =
+                                    uiState.copy(
+                                        oauthStates = uiState.oauthStates + (connectionId to pendingState),
+                                        pendingOAuthIds = uiState.pendingOAuthIds + connectionId,
+                                    )
+                            }
+                        }
+                }
 
-                @Suppress("unused")
-                suspend fun completeOAuthCallback(
+                override suspend fun refreshOAuthStatus(connectionId: String): Result<GatewayOAuthState> {
+                    val version = statusGuard.nextOAuthVersion(connectionId)
+                    uiState = uiState.copy(refreshingOAuthIds = refreshingOAuthCounts.enter(connectionId))
+                    return try {
+                        cancellableRunCatching { client.getOAuthStatus(connectionId) }
+                            .onSuccess { status -> applyOAuthStatus(connectionId, version, status) }
+                    } finally {
+                        uiState = uiState.copy(refreshingOAuthIds = refreshingOAuthCounts.exit(connectionId))
+                    }
+                }
+
+                override suspend fun completeOAuth(
                     connectionId: String,
                     redirectUrl: String,
-                ): Result<GatewayOAuthState> =
-                    cancellableRunCatching { client.completeOAuth(connectionId, redirectUrl) }.also {
-                        if (it.isSuccess) loadAll()
+                ): Result<GatewayOAuthState> {
+                    val version = statusGuard.nextOAuthVersion(connectionId)
+                    uiState = uiState.copy(completingOAuthIds = completingOAuthCounts.enter(connectionId))
+                    val result =
+                        try {
+                            cancellableRunCatching { client.completeOAuth(connectionId, redirectUrl) }
+                                .onSuccess { status ->
+                                    if (statusGuard.isAliveAndOAuthCurrent(connectionId, version, currentValidIds())) {
+                                        val nextPending =
+                                            if (shouldClearPendingOAuth(status)) {
+                                                uiState.pendingOAuthIds - connectionId
+                                            } else {
+                                                uiState.pendingOAuthIds + connectionId
+                                            }
+                                        uiState =
+                                            uiState.copy(
+                                                oauthStates = uiState.oauthStates + (connectionId to status),
+                                                pendingOAuthIds = nextPending,
+                                                notice = resolveOAuthCompletionNotice(status),
+                                            )
+                                    }
+                                }
+                        } finally {
+                            uiState = uiState.copy(completingOAuthIds = completingOAuthCounts.exit(connectionId))
+                        }
+                    if (result.isSuccess) {
+                        routeScope.launch { loadAll() }
                     }
+                    return result
+                }
 
-                override suspend fun revokeOAuth(connectionId: String) =
-                    cancellableRunCatching { client.revokeOAuth(connectionId) }.also {
-                        if (it.isSuccess) loadAll()
+                override suspend fun revokeOAuth(connectionId: String): Result<GatewayOAuthState> {
+                    val version = statusGuard.nextOAuthVersion(connectionId)
+                    uiState = uiState.copy(revokingOAuthIds = revokingOAuthCounts.enter(connectionId))
+                    val result =
+                        try {
+                            cancellableRunCatching { client.revokeOAuth(connectionId) }
+                                .onSuccess { status ->
+                                    if (statusGuard.isAliveAndOAuthCurrent(connectionId, version, currentValidIds())) {
+                                        uiState =
+                                            uiState.copy(
+                                                oauthStates = uiState.oauthStates + (connectionId to status),
+                                                pendingOAuthIds = uiState.pendingOAuthIds - connectionId,
+                                            )
+                                    }
+                                }
+                        } finally {
+                            uiState = uiState.copy(revokingOAuthIds = revokingOAuthCounts.exit(connectionId))
+                        }
+                    if (result.isSuccess) loadAll()
+                    return result
+                }
+
+                override suspend fun getSshTunnelStatus(connectionId: String): Result<GatewaySshTunnelStatus> {
+                    val version = statusGuard.nextSshVersion(connectionId)
+                    uiState = uiState.copy(refreshingSshIds = refreshingSshCounts.enter(connectionId))
+                    return try {
+                        cancellableRunCatching { client.getSshTunnelStatus(connectionId) }
+                            .onSuccess { status -> applySshStatus(connectionId, version, status) }
+                    } finally {
+                        uiState = uiState.copy(refreshingSshIds = refreshingSshCounts.exit(connectionId))
                     }
+                }
+
+                override suspend fun disconnectSshTunnel(connectionId: String): Result<Boolean> {
+                    val version = statusGuard.nextSshVersion(connectionId)
+                    val previous = uiState.sshTunnelStatuses[connectionId]
+                    uiState = uiState.copy(disconnectingSshIds = disconnectingSshCounts.enter(connectionId))
+                    return try {
+                        cancellableRunCatching { client.disconnectSshTunnel(connectionId) }
+                            .onSuccess { disconnected ->
+                                if (statusGuard.isAliveAndSshCurrent(connectionId, version, currentValidIds())) {
+                                    val (updated, notice) = resolveSshTunnelDisconnectUpdate(connectionId, disconnected, previous)
+                                    uiState =
+                                        uiState.copy(
+                                            sshTunnelStatuses =
+                                                if (updated != null) {
+                                                    uiState.sshTunnelStatuses + (connectionId to updated)
+                                                } else {
+                                                    uiState.sshTunnelStatuses
+                                                },
+                                            notice = notice,
+                                        )
+                                }
+                            }
+                    } finally {
+                        uiState = uiState.copy(disconnectingSshIds = disconnectingSshCounts.exit(connectionId))
+                    }
+                }
 
                 override suspend fun saveSshConfig(
                     connectionId: String,
@@ -293,10 +696,29 @@ internal fun ParityGatewayConnectionsRoute(
                     if (it.isSuccess) loadAll()
                 }
 
-                override suspend fun deleteSshConfig(connectionId: String) =
-                    cancellableRunCatching { client.deleteSshConfig(connectionId) }.also {
-                        if (it.isSuccess) loadAll()
-                    }
+                override suspend fun deleteSshConfig(connectionId: String): Result<Boolean> {
+                    val version = statusGuard.nextSshVersion(connectionId)
+                    val previous = uiState.sshTunnelStatuses[connectionId]
+                    val result =
+                        cancellableRunCatching { client.deleteSshConfig(connectionId) }
+                            .onSuccess { disconnected ->
+                                if (statusGuard.isAliveAndSshCurrent(connectionId, version, currentValidIds())) {
+                                    val (updated, notice) = resolveSshTunnelDisconnectUpdate(connectionId, disconnected, previous)
+                                    uiState =
+                                        uiState.copy(
+                                            sshTunnelStatuses =
+                                                if (updated != null) {
+                                                    uiState.sshTunnelStatuses + (connectionId to updated)
+                                                } else {
+                                                    uiState.sshTunnelStatuses
+                                                },
+                                            notice = notice,
+                                        )
+                                }
+                            }
+                    if (result.isSuccess) loadAll()
+                    return result
+                }
 
                 override suspend fun refreshCloud(force: Boolean): Result<Unit> =
                     cancellableRunCatching { cloud.refresh(includeMachines = force) }
