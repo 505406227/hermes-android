@@ -1063,9 +1063,8 @@ class SystemIntegrationExtrasTest {
         }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private fun withQuickTileReviewFixture(
-        block: (DashboardAccount, ChatState, SprintWorkspaceController, TaskAccess) -> Unit,
-    ) = runBlocking {
+    private fun withQuickTileReviewFixture(block: (DashboardAccount, ChatState, SprintWorkspaceController, TaskAccess) -> Unit) =
+        runBlocking {
         Dispatchers.setMain(Dispatchers.Unconfined)
         try {
             withDashboardTestApi { _, api ->

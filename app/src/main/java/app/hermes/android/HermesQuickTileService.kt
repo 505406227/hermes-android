@@ -28,8 +28,7 @@ internal enum class QuickTileActionMode(
     ;
 
     companion object {
-        fun fromWire(raw: String?): QuickTileActionMode =
-            entries.firstOrNull { it.wireValue == raw?.trim()?.lowercase() } ?: NEW_CHAT
+        fun fromWire(raw: String?): QuickTileActionMode = entries.firstOrNull { it.wireValue == raw?.trim()?.lowercase() } ?: NEW_CHAT
     }
 }
 
@@ -82,8 +81,7 @@ internal fun requestQuickTileListeningState(context: Context) {
 }
 
 internal object HermesQuickTilePrefs {
-    fun readMode(prefs: SharedPreferences): QuickTileActionMode =
-        QuickTileActionMode.fromWire(prefs.getString(KEY_TILE_MODE, null))
+    fun readMode(prefs: SharedPreferences): QuickTileActionMode = QuickTileActionMode.fromWire(prefs.getString(KEY_TILE_MODE, null))
 
     fun setMode(
         context: Context,
