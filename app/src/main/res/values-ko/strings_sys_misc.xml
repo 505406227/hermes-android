@@ -1,0 +1,151 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Share content messages -->
+    <string name="sys_misc_share_title">공유된 콘텐츠</string>
+    <string name="sys_misc_share_unsupported">텍스트, 링크, 이미지 또는 PDF를 공유할 수 있습니다.</string>
+    <string name="sys_misc_share_no_text">공유된 텍스트나 링크가 없습니다.</string>
+    <string name="sys_misc_share_one_pdf">PDF는 한 번에 하나씩 공유하세요.</string>
+    <string name="sys_misc_share_no_file">공유된 첨부 파일이 없습니다.</string>
+    <string name="sys_misc_share_too_many">한 번에 최대 %1$d장의 이미지를 공유할 수 있습니다.</string>
+    <string name="sys_misc_share_file_count">첨부 파일 수가 변경되었습니다. 다시 공유하세요.</string>
+    <string name="sys_misc_share_invalid_source">첨부 파일 원본이 유효하지 않습니다.</string>
+    <string name="sys_misc_share_invalid">이 콘텐츠를 열 수 없습니다. 다시 공유하세요.</string>
+    <string name="sys_misc_share_read">대기 중인 공유 기록을 읽을 수 없습니다.</string>
+    <string name="sys_misc_share_save">공유 저장 여부를 확인하지 못했습니다. 다시 시도하세요.</string>
+    <string name="sys_misc_share_import_save">저장을 확인하지 못했습니다. 기기 저장 공간을 확인하고 원래 앱에서 다시 공유하세요.</string>
+    <string name="sys_misc_share_bind">공유가 대기 중입니다. 저장 공간을 확인하고 앱을 다시 열어 계정을 확인하세요.</string>
+    <string name="sys_misc_share_cleanup">공유를 받았지만 대기 목록 삭제를 확인하지 못했습니다. 저장 공간을 확인하세요.</string>
+    <string name="sys_misc_share_sign_in">로그인한 뒤 편집 가능한 대화를 선택하세요.</string>
+    <string name="sys_misc_share_changed">콘텐츠가 변경되었습니다. 다시 선택하세요.</string>
+    <string name="sys_misc_share_photos">이 초안에는 최대 %1$d장의 이미지를 첨부할 수 있습니다. 일부를 삭제하거나 다른 대화를 선택하세요.</string>
+    <string name="sys_misc_share_group">그룹 메시지는 최대 %1$d개의 첨부 파일, 총 25 MB까지 가능합니다.</string>
+    <string name="sys_misc_share_invalid_file">첨부 파일을 확인하고 다시 선택하세요.</string>
+    <string name="sys_misc_share_destination">이 대화에 저장할 수 없습니다. 다시 선택하세요.</string>
+    <string name="sys_misc_share_file_size">더 작은 파일을 선택하세요.</string>
+    <string name="sys_misc_share_image_read">이미지를 끝까지 읽지 못했습니다. 원본을 선택하거나 PNG로 저장해 다시 시도하세요.</string>
+    <string name="sys_misc_share_animation">애니메이션을 유지하려면 더 작은 움직이는 이미지를 선택하세요.</string>
+    <string name="sys_misc_share_file_permission">첨부 파일을 읽을 권한이 없습니다. 원래 앱에서 다시 공유하세요.</string>
+    <string name="sys_misc_share_space">기기 저장 공간을 확보한 뒤 다시 시도하세요.</string>
+    <string name="sys_misc_share_file_read">첨부 파일을 읽지 못했습니다. 원래 앱에서 다시 공유하세요.</string>
+    <string name="sys_misc_share_missing">일부 첨부 파일이 추가되지 않았습니다. 원래 앱에서 다시 공유하세요.</string>
+    <string name="sys_misc_share_versions">두 버전이 모두 유지됩니다. 초안에서 미리 보거나 삭제할 수 있습니다.</string>
+    <string name="sys_misc_share_duplicate">초안에 이미 있는 동일한 첨부 파일은 다시 추가되지 않습니다.</string>
+    <string name="sys_misc_share_local">이 기기</string>
+    <string name="sys_misc_share_account">계정</string>
+    <string name="sys_misc_share_bot">Bot</string>
+    <string name="sys_misc_share_unverified">확인되지 않은 계정</string>
+    <string name="sys_misc_share_write">질문 작성</string>
+    <string name="sys_misc_share_question">무엇을 물어볼까요?</string>
+    <string name="sys_misc_share_choose_later">연결 후 대화를 선택하세요. 자동으로 전송되지 않습니다.</string>
+    <string name="sys_misc_share_save_here">이 기기에 저장</string>
+    <string name="sys_misc_share_saved">질문을 이 기기에 저장했습니다</string>
+    <string name="sys_misc_share_update">질문을 업데이트하지 못했습니다. 다시 시도하세요.</string>
+    <string name="sys_misc_share_change">변경</string>
+    <string name="sys_misc_share_choose">대화 선택</string>
+    <string name="sys_misc_share_add">초안에 추가</string>
+    <string name="sys_misc_share_current">현재</string>
+    <string name="sys_misc_share_private">새 개인 대화</string>
+    <string name="sys_misc_share_page">페이지 발췌를 개인 대화에 추가</string>
+    <string name="sys_misc_share_ask_where">이 질문을 어느 대화에 추가할까요?</string>
+    <string name="sys_misc_share_text">텍스트를 초안에 추가</string>
+    <string name="sys_misc_share_images">이미지를 초안에 추가</string>
+    <string name="sys_misc_share_pdf">PDF를 초안에 추가</string>
+    <string name="sys_misc_share_attachment">첨부 파일을 초안에 추가</string>
+    <string name="sys_misc_share_stale">대상이 변경되었습니다. 다시 선택하세요.</string>
+    <string name="sys_misc_share_search">대화 또는 Bot 검색</string>
+    <string name="sys_misc_share_unavailable">사용 가능한 대화가 없습니다. 연결과 Bot 권한을 확인하세요.</string>
+    <string name="sys_misc_share_no_match">일치하는 대화가 없습니다</string>
+    <string name="sys_misc_share_later">나중에</string>
+    <string name="sys_misc_share_reading">원본 읽는 중</string>
+    <string name="sys_misc_share_copy">처리된 사본</string>
+    <string name="sys_misc_share_original_kept">처리된 사본이 전송됩니다. 원본은 변경되지 않습니다.</string>
+    <string name="sys_misc_share_original_removed">압축된 사본이 전송됩니다. 원본은 보관되지 않았습니다.</string>
+    <string name="sys_misc_share_some_removed">처리된 사본이 전송됩니다. 일부 원본은 보관되지 않았습니다.</string>
+    <string name="sys_misc_share_unknown_original">처리된 사본이 전송됩니다.</string>
+    <string name="sys_misc_share_account_name_email">%1$s（%2$s）</string>
+    <plurals name="sys_misc_share_skipped_prefix">
+        <item quantity="other">첨부 파일 %1$d개가 추가되지 않았습니다.</item>
+    </plurals>
+    <plurals name="sys_misc_share_processed_count">
+        <item quantity="other">이미지 %1$d장.</item>
+    </plurals>
+
+    <!-- Login browser tabs -->
+    <string name="sys_misc_login_tab_invalid_url">인증 URL이 유효하지 않습니다. 다시 시도하세요.</string>
+    <string name="sys_misc_login_tab_already_open">인증 페이지가 이미 열려 있습니다. 먼저 완료하거나 취소하세요.</string>
+    <string name="sys_misc_login_tab_interrupted">로그인이 중단되었습니다. 다시 시도하세요.</string>
+    <string name="sys_misc_login_tab_choose_browser">브라우저 선택</string>
+    <string name="sys_misc_login_tab_no_custom_tabs_toast">이 브라우저는 앱 내 탭을 지원하지 않습니다. 인증 후 Hermes로 돌아오세요.</string>
+    <string name="sys_misc_login_tab_no_browser_found">시스템 브라우저를 찾지 못했습니다. 브라우저를 설치하거나 활성화한 후 다시 시도하세요.</string>
+    <string name="sys_misc_login_tab_browser_blocked">시스템에서 브라우저 열기를 차단했습니다. 브라우저 설정을 확인한 후 다시 시도하세요.</string>
+
+    <!-- Service provider templates and choice -->
+    <string name="sys_misc_service_bailian_global">Alibaba Cloud Bailian (글로벌)</string>
+    <string name="sys_misc_service_bailian_china">Alibaba Cloud Bailian (중국)</string>
+    <string name="sys_misc_service_zhipu_global">Zhipu Z.AI (글로벌)</string>
+    <string name="sys_misc_service_zhipu_china">Zhipu GLM (중국)</string>
+    <string name="sys_misc_service_kimi_global">Kimi / Moonshot (글로벌)</string>
+    <string name="sys_misc_service_kimi_china">Kimi / Moonshot (중국)</string>
+    <string name="sys_misc_service_minimax_global">MiniMax (글로벌)</string>
+    <string name="sys_misc_service_minimax_china">MiniMax (중국)</string>
+    <string name="sys_misc_service_siliconflow_global">SiliconFlow (글로벌)</string>
+    <string name="sys_misc_service_siliconflow_china">SiliconFlow (중국)</string>
+    <string name="sys_misc_service_volcengine_china">Volcengine Ark (중국)</string>
+    <string name="sys_misc_service_baidu_qianfan">Baidu Qianfan</string>
+    <string name="sys_misc_service_custom_endpoint">사용자 지정 주소</string>
+    <string name="sys_misc_service_customize_label">이름 및 주소</string>
+
+    <!-- Tool locations and device badges -->
+    <string name="sys_misc_tool_device_phone">이 휴대전화</string>
+    <string name="sys_misc_tool_device_phone_mixed">이 휴대전화 포함</string>
+    <string name="sys_misc_tool_device_user">내 기기</string>
+    <string name="sys_misc_tool_device_user_mixed">내 기기 포함</string>
+    <string name="sys_misc_tool_header_with_device">%1$s, %2$s, %3$s</string>
+    <string name="sys_misc_tool_header_without_device">%1$s, %2$s</string>
+
+    <!-- Local weekly reminders -->
+    <string name="sys_misc_weekly_refusal_invalid">시간, 요일 또는 공휴일 규칙을 확인할 수 없습니다.</string>
+    <string name="sys_misc_weekly_refusal_grant">Bot에 반복 알림을 생성할 권한이 필요합니다.</string>
+    <string name="sys_misc_weekly_refusal_revoked">휴대전화 접근 권한 또는 등록이 변경되었습니다.</string>
+    <string name="sys_misc_weekly_refusal_permission">앱의 알림 및 정확한 알람 권한을 확인하세요.</string>
+    <string name="sys_misc_weekly_refusal_capacity">Bot의 알림 목록이 가득 찼습니다. 알림을 기다리거나 필요 없는 알림을 취소하세요.</string>
+    <string name="sys_misc_weekly_refusal_stale">첫 알림 시간이 지났거나 시간대가 변경되었습니다. 알림이 생성되지 않았습니다.</string>
+    <string name="sys_misc_weekly_refusal_check">로컬 알림을 확인하지 못했습니다. 알림이 생성되지 않았습니다.</string>
+    <string name="sys_misc_weekly_refusal_foreground">잠금을 해제하고 원래 대화로 돌아오세요.</string>
+    <string name="sys_misc_weekly_refusal_timeout">확인 시간이 초과되었습니다. 알림이 생성되지 않았습니다.</string>
+    <string name="sys_misc_weekly_refusal_declined">사용자가 알림 생성을 취소했습니다.</string>
+    <string name="sys_misc_weekly_refusal_stopped">작업이 중지되었습니다.</string>
+    <string name="sys_misc_weekly_refusal_failed">알림을 준비하지 못했습니다.</string>
+    <string name="sys_misc_weekly_refusal_unknown">생성을 확인하지 못했습니다. 휴대전화의 알림 목록을 확인하세요.</string>
+    <string name="sys_misc_weekly_review_title">매주 알림을 설정할까요?</string>
+    <string name="sys_misc_weekly_review_schedule">매주 · %1$s · %2$s</string>
+    <string name="sys_misc_weekly_review_first">첫 알림 · %1$s</string>
+    <string name="sys_misc_weekly_review_skip_holidays">공휴일 건너뛰기 · %1$s</string>
+    <string name="sys_misc_weekly_review_holiday_pause">달력이 업데이트될 때까지 %1$d년 이후 일시 중지됩니다.</string>
+    <string name="sys_misc_weekly_review_delivery">앱 알림. 시스템 알람은 변경되지 않습니다.</string>
+    <string name="sys_misc_weekly_confirm_setting">설정에 따라 이 알림은 확인이 필요합니다.</string>
+    <string name="sys_misc_weekly_confirm_dst_repeat">현지 시간이 두 번 반복됩니다. 첫 알림 시간을 확인하세요. 해당 날짜에는 한 번만 울립니다.</string>
+    <string name="sys_misc_weekly_confirm_dst_skip">요청한 시간이 건너뛰어집니다. 첫 알림 시간을 확인하세요.</string>
+    <string name="sys_misc_weekly_session_confirm">이 대화는 작업마다 확인이 필요합니다.</string>
+    <string name="sys_misc_weekly_scope_summary">매주 앱 알림 생성</string>
+    <string name="sys_misc_weekly_created">매주 앱 알림을 생성했습니다.</string>
+    <string name="sys_misc_weekly_created_stopped">매주 알림을 생성했습니다. 휴대전화의 알림 목록에서 취소할 수 있습니다.</string>
+
+    <!-- Mobile reminders -->
+    <string name="sys_misc_reminder_cancel_warning">취소가 저장되지 않아 이전 알림이 울릴 수 있습니다. 재시작 후 목록에 남은 알림은 번호로 취소할 수 있습니다.</string>
+
+    <!-- Subscription account login -->
+    <string name="sys_misc_phone_account_menu_title">구독 계정 로그인</string>
+    <string name="sys_misc_phone_account_choose">계정 선택</string>
+    <string name="sys_misc_phone_account_signed_in_badge">로그인됨</string>
+    <string name="sys_misc_phone_account_reauthorize">다시 인증</string>
+    <string name="sys_misc_phone_account_authorized_badge">인증됨</string>
+    <string name="sys_misc_phone_account_authorize">인증</string>
+    <string name="sys_misc_phone_account_browser_open_error">인증 페이지를 열 수 없습니다. 다시 시도하세요.</string>
+    <string name="sys_misc_phone_account_requesting_code">인증 코드 요청 중…</string>
+    <string name="sys_misc_phone_account_verify_code_hint">인증 페이지에서 계정과 코드를 확인하세요.</string>
+    <string name="sys_misc_phone_account_copy_code">인증 코드 복사</string>
+    <string name="sys_misc_phone_account_code_label">인증 코드</string>
+    <string name="sys_misc_phone_account_open_auth_page">인증 페이지 열기</string>
+    <string name="sys_misc_phone_account_cancel">취소</string>
+</resources>

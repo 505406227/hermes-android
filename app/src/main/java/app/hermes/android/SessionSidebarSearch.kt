@@ -46,6 +46,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -626,7 +628,11 @@ internal fun SidebarSearchField(
     cloudSearchEnabled: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val labels = LocalHermesLocale.current.sidebarLabels
+    val locale = LocalHermesLocale.current
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val resources = remember(context, locale, configuration) { context.forHermesLocale(locale).resources }
+    val labels = remember(locale, resources) { locale.sidebarLabels(resources) }
     val searchLabel = if (cloudSearchEnabled) labels.searchBoth else labels.searchDevice
     val field =
         Modifier
@@ -709,9 +715,14 @@ private fun SidebarSearchRow(
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { content() }
         if (query.isNotEmpty()) {
             IconButton(onClick = onClear, modifier = Modifier.size(48.dp)) {
+                val locale = LocalHermesLocale.current
+                val context = LocalContext.current
+                val configuration = LocalConfiguration.current
+                val resources = remember(context, locale, configuration) { context.forHermesLocale(locale).resources }
+                val labels = remember(locale, resources) { locale.sidebarLabels(resources) }
                 Icon(
                     painterResource(R.drawable.ic_session_search_clear),
-                    LocalHermesLocale.current.sidebarLabels.clear,
+                    labels.clear,
                     Modifier.size(18.dp),
                     tint = iconTint,
                 )
@@ -772,7 +783,10 @@ internal fun SidebarSearchResults(
     val participants = remoteSearch?.participants.orEmpty().filter { selectedBotProfile == null || it == selectedBotProfile }
     val serverReady = participants.isNotEmpty() && queryAllowed && !isOffline
     val locale = LocalHermesLocale.current
-    val labels = locale.sidebarLabels
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val resources = remember(context, locale, configuration) { context.forHermesLocale(locale).resources }
+    val labels = remember(locale, resources) { locale.sidebarLabels(resources) }
     var remoteRetryTick by remember(remoteSearch, query, selectedBotProfile, includeExternalChannels, serverReady) {
         mutableIntStateOf(0)
     }

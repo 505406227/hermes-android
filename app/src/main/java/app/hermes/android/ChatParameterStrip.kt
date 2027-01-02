@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.Context
 import android.content.res.Resources
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
@@ -166,6 +167,23 @@ internal fun SessionModelConfirmation(
 }
 
 private fun HermesLocale.contextNumber(value: String): String = if (isRtl) "\u2066$value\u2069" else value
+
+internal fun SessionContextSummary.contextTokenCounts(
+    resources: Resources,
+    locale: HermesLocale,
+): String {
+    fun number(value: Long?) = value?.let { String.format(Locale.US, "%,d", it) } ?: "—"
+
+    val used = knownUsedTokens
+    val ratio = locale.contextNumber("${number(used)} / ${number(maxTokens.takeIf { it > 0 })}")
+    if (used == null || !estimated) return ratio
+    return resources.getString(R.string.chat_misc_context_tokens_about, ratio)
+}
+
+internal fun SessionContextSummary.contextTokenCounts(
+    context: Context,
+    locale: HermesLocale,
+): String = contextTokenCounts(context.forHermesLocale(locale).resources, locale)
 
 internal fun SessionContextSummary.contextTokenCounts(locale: HermesLocale): String {
     fun number(value: Long?) = value?.let { String.format(Locale.US, "%,d", it) } ?: "—"

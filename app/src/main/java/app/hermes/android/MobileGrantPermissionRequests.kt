@@ -9,12 +9,15 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Resources
 import android.location.LocationManager
 import android.os.Environment
 import android.provider.Settings
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.PluralsRes
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -435,13 +438,14 @@ internal fun evaluateCapabilityPermissionItems(
     selectedFolderWritable: Boolean = true,
     nonWritableFolderLabels: List<String> = emptyList(),
     locale: HermesLocale = HermesLocale.ZH_CN,
+    context: Context? = null,
 ): List<GrantPermissionItem> =
     when (capability) {
-        MobileCapability.CALENDAR -> evaluateCalendarPermissions(selectedOperations, snapshot, locale)
+        MobileCapability.CALENDAR -> evaluateCalendarPermissions(selectedOperations, snapshot, locale, context)
         MobileCapability.CONTACTS -> evaluateContactsPermissions(selectedOperations, snapshot)
         MobileCapability.LOCATION -> evaluateLocationPermissions(dataScope, snapshot)
         MobileCapability.REMINDERS -> evaluateRemindersPermissions(snapshot)
-        MobileCapability.HEALTH -> evaluateHealthPermissions(selectedOperations, dataScope, allowBackground, snapshot, locale)
+        MobileCapability.HEALTH -> evaluateHealthPermissions(selectedOperations, dataScope, allowBackground, snapshot, locale, context)
         MobileCapability.FILES ->
             evaluateFilesPermissions(
                 selectedOperations = selectedOperations,
@@ -487,9 +491,10 @@ private fun evaluateCalendarPermissions(
     selectedOperations: Set<MobileOperationType>,
     snapshot: MobileGrantOsPermissionSnapshot,
     locale: HermesLocale = HermesLocale.ZH_CN,
+    context: Context? = null,
 ): List<GrantPermissionItem> =
     buildList {
-        val labels = locale.mobileGrantLabels
+        val labels = if (context != null) locale.mobileGrantLabels(context) else locale.mobileGrantLabels
         val readState =
             classifyRuntimePermissionState(
                 granted = snapshot.calendarReadGranted,
@@ -501,7 +506,7 @@ private fun evaluateCalendarPermissions(
                 id = "calendar.read",
                 title = labels.calendarReadTitle,
                 state = readState,
-                statusLabel = runtimeStatusLabel(readState, locale),
+                statusLabel = runtimeStatusLabel(readState, locale, context),
                 detail = labels.calendarReadDetail(readState),
                 actionLabel = labels.calendarReadAction(readState),
                 action =
@@ -542,7 +547,7 @@ private fun evaluateCalendarPermissions(
                     id = "calendar.write",
                     title = labels.calendarWriteTitle,
                     state = writeState,
-                    statusLabel = runtimeStatusLabel(writeState, locale),
+                    statusLabel = runtimeStatusLabel(writeState, locale, context),
                     detail = labels.calendarWriteDetail(writeState),
                     actionLabel = labels.calendarWriteAction(writeState),
                     action =
@@ -856,15 +861,46 @@ private fun evaluateRemindersPermissions(snapshot: MobileGrantOsPermissionSnapsh
         )
     }
 
-private fun MobileGrantOsPermissionSnapshot.healthCheckError(locale: HermesLocale): String? {
+private fun Resources?.grantStr(
+    @StringRes resId: Int,
+    fallback: () -> String,
+): String = this?.getString(resId) ?: fallback()
+
+private fun Resources?.grantFmt(
+    @StringRes resId: Int,
+    vararg args: Any,
+    fallback: () -> String,
+): String = this?.getString(resId, *args) ?: fallback()
+
+private fun Resources?.grantPlural(
+    @PluralsRes resId: Int,
+    count: Int,
+    fallback: () -> String,
+): String = this?.getQuantityString(resId, count, count) ?: fallback()
+
+private fun MobileGrantOsPermissionSnapshot.healthCheckError(
+    locale: HermesLocale,
+    res: Resources? = null,
+): String? {
     val failure = healthConnectLoadError ?: return null
     val sdk = healthConnectAvailability != HealthConnectAvailability.Available
-    return when (locale) {
-        HermesLocale.ZH_CN -> failure
-        HermesLocale.AR ->
-            if (sdk) "تعذّر التحقق من توفّر Health Connect. أعِد المحاولة." else "تعذّرت قراءة أذونات Health Connect. أعِد المحاولة."
-        else ->
-            if (sdk) "Could not check Health Connect availability. Try again." else "Could not read Health Connect permissions. Try again."
+    if (locale == HermesLocale.ZH_CN) return failure
+    val resId = if (sdk) R.string.grants_health_check_sdk_error else R.string.grants_health_check_perms_error
+    return res.grantStr(resId) {
+        when (locale) {
+            HermesLocale.AR ->
+                if (sdk) {
+                    "تعذّر التحقق من توفّر Health Connect. أعِد المحاولة."
+                } else {
+                    "تعذّرت قراءة أذونات Health Connect. أعِد المحاولة."
+                }
+            else ->
+                if (sdk) {
+                    "Could not check Health Connect availability. Try again."
+                } else {
+                    "Could not read Health Connect permissions. Try again."
+                }
+        }
     }
 }
 
@@ -894,7 +930,9 @@ internal fun healthBackgroundOption(
     operations: Set<MobileOperationType>,
     snapshot: MobileGrantOsPermissionSnapshot,
     locale: HermesLocale,
+    context: Context? = null,
 ): HealthBackgroundOption {
+    val res = context?.forHermesLocale(locale)?.resources
     val text = locale::healthText
     val read = MobileOperationType.READ in operations
     val write = MobileOperationType.CREATE in operations
@@ -902,42 +940,75 @@ internal fun healthBackgroundOption(
     val support = snapshot.healthSupport
     return when {
         !read && !write ->
-            HealthBackgroundOption(text("请先选择操作。", "Choose an action first.", "اختر إجراءً أولًا."), canEnable = false)
+            HealthBackgroundOption(
+                res.grantStr(R.string.grants_health_bg_choose_action) {
+                    text("请先选择操作。", "Choose an action first.", "اختر إجراءً أولًا.")
+                },
+                canEnable = false,
+            )
         snapshot.healthConnectLoadError != null ->
-            HealthBackgroundOption(text("暂时无法核对健康权限。", "Could not check health access.", "تعذّر التحقق من أذونات الصحة."))
+            HealthBackgroundOption(
+                res.grantStr(R.string.grants_health_bg_check_error) {
+                    text("暂时无法核对健康权限。", "Could not check health access.", "تعذّر التحقق من أذونات الصحة.")
+                },
+            )
         !snapshot.healthConnectPermissionsLoaded &&
             (snapshot.healthSourceRefresh != null || snapshot.healthConnectAvailability == HealthConnectAvailability.Available) ->
-            HealthBackgroundOption(text("正在核对健康权限。", "Checking health access.", "جارٍ التحقق من أذونات الصحة."))
+            HealthBackgroundOption(
+                res.grantStr(R.string.grants_health_bg_checking) {
+                    text("正在核对健康权限。", "Checking health access.", "جارٍ التحقق من أذونات الصحة.")
+                },
+            )
         snapshot.healthConnectAvailability != HealthConnectAvailability.Available ->
             HealthBackgroundOption(
-                text("Health Connect 暂不可用。", "Health Connect is unavailable.", "خدمة Health Connect غير متاحة حاليًا."),
+                res.grantStr(R.string.grants_health_bg_unavailable) {
+                    text("Health Connect 暂不可用。", "Health Connect is unavailable.", "خدمة Health Connect غير متاحة حاليًا.")
+                },
                 canEnable = false,
             )
         !read ->
-            HealthBackgroundOption(text("仅限写入已授权的指标。", "Applies only to metrics you can write.", "للبيانات المسموح بكتابتها فقط."))
+            HealthBackgroundOption(
+                res.grantStr(R.string.grants_health_bg_write_only) {
+                    text("仅限写入已授权的指标。", "Applies only to metrics you can write.", "للبيانات المسموح بكتابتها فقط.")
+                },
+            )
         permission in support.unavailable ->
             if (write) {
                 HealthBackgroundOption(
-                    text(
-                        "可在后台记录。读取仅限前台。",
-                        "You can record data in the background. Reading requires the app to be open.",
-                        "يمكن تسجيل البيانات في الخلفية. تتطلب القراءة فتح التطبيق.",
-                    ),
+                    res.grantStr(R.string.grants_health_bg_write_and_fg_read) {
+                        text(
+                            "可在后台记录。读取仅限前台。",
+                            "You can record data in the background. Reading requires the app to be open.",
+                            "يمكن تسجيل البيانات في الخلفية. تتطلب القراءة فتح التطبيق.",
+                        )
+                    },
                 )
             } else {
                 HealthBackgroundOption(
-                    text("本机只支持前台读取。", "Keep the app open to read on this device.", "أبقِ التطبيق مفتوحًا للقراءة على هذا الجهاز."),
+                    res.grantStr(R.string.grants_health_bg_fg_read_only) {
+                        text("本机只支持前台读取。", "Keep the app open to read on this device.", "أبقِ التطبيق مفتوحًا للقراءة على هذا الجهاز.")
+                    },
                     canEnable = false,
                 )
             }
         permission in support.unverified ->
-            HealthBackgroundOption(text("尚未核实后台读取支持。", "Could not check background reading.", "تعذّر التحقق من دعم القراءة في الخلفية."))
+            HealthBackgroundOption(
+                res.grantStr(R.string.grants_health_bg_unverified) {
+                    text("尚未核实后台读取支持。", "Could not check background reading.", "تعذّر التحقق من دعم القراءة في الخلفية.")
+                },
+            )
         permission !in snapshot.healthConnectGrantedPermissions ->
             HealthBackgroundOption(
-                text("后台读取还需单独授权。", "Background reading needs separate access.", "تتطلب القراءة في الخلفية إذنًا منفصلًا."),
+                res.grantStr(R.string.grants_health_bg_needs_permission) {
+                    text("后台读取还需单独授权。", "Background reading needs separate access.", "تتطلب القراءة في الخلفية إذنًا منفصلًا.")
+                },
             )
         else ->
-            HealthBackgroundOption(text("仅限已授权的健康指标。", "Only permitted health metrics.", "للمقاييس الصحية المصرّح بها فقط."))
+            HealthBackgroundOption(
+                res.grantStr(R.string.grants_health_bg_permitted_only) {
+                    text("仅限已授权的健康指标。", "Only permitted health metrics.", "للمقاييس الصحية المصرّح بها فقط.")
+                },
+            )
     }
 }
 
@@ -945,82 +1016,137 @@ private fun healthSourceItem(
     selected: Set<String>,
     snapshot: MobileGrantOsPermissionSnapshot,
     locale: HermesLocale,
+    res: Resources? = null,
 ): GrantPermissionItem {
     val text = locale::healthText
 
     val readable = snapshot.readableMetrics(selected)
     val sources = snapshot.localHealthSources?.takeIf { it.metrics == readable }
-    val checking = text("正在检查", "Checking", "جارٍ التحقق")
-    val failed = text("读取失败", "Check failed", "تعذّر التحقق")
+    val checking = res.grantStr(R.string.grants_health_status_checking) { text("正在检查", "Checking", "جارٍ التحقق") }
+    val failed = res.grantStr(R.string.grants_health_status_check_failed) { text("读取失败", "Check failed", "تعذّر التحقق") }
     val retry =
-        text(
-            "请在 Health Connect 中核对权限，返回后会重新检查。",
-            "Check access in Health Connect and return to refresh.",
-            "راجع الأذونات في Health Connect ثم عُد للتحديث.",
-        )
+        res.grantStr(R.string.grants_health_source_retry) {
+            text(
+                "请在 Health Connect 中核对权限，返回后会重新检查。",
+                "Check access in Health Connect and return to refresh.",
+                "راجع الأذونات في Health Connect ثم عُد للتحديث.",
+            )
+        }
     val partial = readable.size < selected.size
     val (status, detail) =
         when {
             snapshot.healthConnectLoadError != null ->
-                failed to (snapshot.healthCheckError(locale) ?: retry)
+                failed to (snapshot.healthCheckError(locale, res) ?: retry)
             selected.isEmpty() ->
-                text("未选择读取指标", "No metrics selected", "لم تُحدّد مقاييس") to
-                    text(
-                        "选择要读取的指标后，可查看近期记录来源。",
-                        "Select metrics to see recent record sources.",
-                        "حدّد المقاييس لعرض مصادر السجلات الأخيرة.",
-                    )
+                res.grantStr(R.string.grants_health_source_no_metrics) {
+                    text("未选择读取指标", "No metrics selected", "لم تُحدّد مقاييس")
+                } to
+                    res.grantStr(R.string.grants_health_source_no_metrics_detail) {
+                        text(
+                            "选择要读取的指标后，可查看近期记录来源。",
+                            "Select metrics to see recent record sources.",
+                            "حدّد المقاييس لعرض مصادر السجلات الأخيرة.",
+                        )
+                    }
             !snapshot.healthConnectPermissionsLoaded ->
                 checking to
-                    text("正在核对所选指标的读取权限。", "Checking read access for the selected metrics.", "جارٍ التحقق من إذن قراءة المقاييس المحدّدة.")
+                    res.grantStr(R.string.grants_health_source_checking_read) {
+                        text(
+                            "正在核对所选指标的读取权限。",
+                            "Checking read access for the selected metrics.",
+                            "جارٍ التحقق من إذن قراءة المقاييس المحدّدة.",
+                        )
+                    }
             selected.none(snapshot.healthSupport::readable) ->
-                text("暂不可读取", "Cannot read yet", "القراءة غير متاحة حاليًا") to
-                    text("请查看所选指标的设备支持状态。", "Check device support for the selected metrics.", "تحقّق من دعم الجهاز للمقاييس المحدّدة.")
+                res.grantStr(R.string.grants_health_source_cannot_read) {
+                    text("暂不可读取", "Cannot read yet", "القراءة غير متاحة حاليًا")
+                } to
+                    res.grantStr(R.string.grants_health_source_check_support) {
+                        text(
+                            "请查看所选指标的设备支持状态。",
+                            "Check device support for the selected metrics.",
+                            "تحقّق من دعم الجهاز للمقاييس المحدّدة.",
+                        )
+                    }
             readable.isEmpty() ->
-                text("未授权读取", "No read access", "لا يوجد إذن قراءة") to
-                    text("请先授予所选指标的读取权限。", "Allow read access to the selected metrics first.", "امنح إذن قراءة المقاييس المحدّدة أولًا.")
+                res.grantStr(R.string.grants_health_source_no_read) {
+                    text("未授权读取", "No read access", "لا يوجد إذن قراءة")
+                } to
+                    res.grantStr(R.string.grants_health_source_allow_read_first) {
+                        text(
+                            "请先授予所选指标的读取权限。",
+                            "Allow read access to the selected metrics first.",
+                            "امنح إذن قراءة المقاييس المحدّدة أولًا.",
+                        )
+                    }
             sources == null ->
                 checking to
-                    text(
-                        "正在检查所选指标近 30 天的记录。",
-                        "Checking the last 30 days of selected records.",
-                        "جارٍ التحقق من السجلات المحدّدة لآخر 30 يومًا.",
-                    )
+                    res.grantStr(R.string.grants_health_source_checking_records) {
+                        text(
+                            "正在检查所选指标近 30 天的记录。",
+                            "Checking the last 30 days of selected records.",
+                            "جارٍ التحقق من السجلات المحدّدة لآخر 30 يومًا.",
+                        )
+                    }
             sources.failed -> failed to retry
             else -> {
                 val count = sources.labels.size
                 val visible = "${readable.size}/${selected.size}"
                 val status =
                     when {
-                        partial -> text("部分可见", "Partial access", "وصول جزئي")
-                        count == 0 -> text("暂无记录", "No records", "لا توجد سجلات")
-                        else -> text("$count 个来源", if (count == 1) "1 source" else "$count sources", "عدد المصادر $count")
+                        partial ->
+                            res.grantStr(R.string.grants_health_source_partial) {
+                                text("部分可见", "Partial access", "وصول جزئي")
+                            }
+                        count == 0 ->
+                            res.grantStr(R.string.grants_health_source_no_records) {
+                                text("暂无记录", "No records", "لا توجد سجلات")
+                            }
+                        else ->
+                            res.grantPlural(R.plurals.grants_health_sources_count, count) {
+                                text("$count 个来源", if (count == 1) "1 source" else "$count sources", "عدد المصادر $count")
+                            }
                     }
                 val scope =
                     if (partial) {
-                        text("仅 $visible 项指标可读。", "Read access for $visible metrics. ", "يمكن قراءة \u2066$visible\u2069 من المقاييس. ")
+                        res.grantFmt(R.string.grants_health_source_partial_scope, visible) {
+                            text("仅 $visible 项指标可读。", "Read access for $visible metrics.", "يمكن قراءة \u2066$visible\u2069 من المقاييس.")
+                        }
                     } else {
                         ""
                     }
                 val records =
                     if (count == 0) {
-                        text(
-                            "近 30 天未查到所选可读指标的记录。",
-                            "No records found for these metrics in the last 30 days.",
-                            "لم نجد سجلات لهذه المقاييس في آخر 30 يومًا.",
-                        )
+                        res.grantStr(R.string.grants_health_source_no_records_detail) {
+                            text(
+                                "近 30 天未查到所选可读指标的记录。",
+                                "No records found for these metrics in the last 30 days.",
+                                "لم نجد سجلات لهذه المقاييس في آخر 30 يومًا.",
+                            )
+                        }
                     } else {
+                        val sep = res.grantFmt(R.string.grants_list_pair, "", "") { text("、", ", ", "، ") }
                         val names =
-                            sources.labels.joinToString(text("、", ", ", "، ")) { label ->
+                            sources.labels.joinToString(sep) { label ->
                                 if (locale == HermesLocale.AR) "\u2068$label\u2069" else label
                             }
-                        text(
-                            "近 30 天 · $names。来源仅在本机显示，不会发给 Bot。",
-                            "Last 30 days · $names. Source names stay on this phone.",
-                            "آخر 30 يومًا · $names. تبقى أسماء المصادر على هذا الهاتف.",
-                        )
+                        res.grantFmt(R.string.grants_health_source_records_detail, names) {
+                            text(
+                                "近 30 天 · $names。来源仅在本机显示，不会发给 Bot。",
+                                "Last 30 days · $names. Source names stay on this phone.",
+                                "آخر 30 يومًا · $names. تبقى أسماء المصادر على هذا الهاتف.",
+                            )
+                        }
                     }
-                status to (scope + records)
+                val combined =
+                    if (scope.isEmpty()) {
+                        records
+                    } else {
+                        res.grantFmt(R.string.grants_health_source_scope_join, scope, records) {
+                            if (locale == HermesLocale.ZH_CN) "$scope$records" else "$scope $records"
+                        }
+                    }
+                status to combined
             }
         }
     val hasSources =
@@ -1033,11 +1159,11 @@ private fun healthSourceItem(
             sources.labels.isNotEmpty()
     return GrantPermissionItem(
         id = "health.connected_apps",
-        title = text("健康记录来源", "Health record sources", "مصادر السجلات الصحية"),
+        title = res.grantStr(R.string.grants_health_source_title) { text("健康记录来源", "Health record sources", "مصادر السجلات الصحية") },
         state = if (hasSources) RuntimePermissionState.GRANTED else RuntimePermissionState.NOT_REQUESTED,
         statusLabel = status,
         detail = detail,
-        actionLabel = text("连接健康应用", "Connect health apps", "ربط تطبيقات الصحة"),
+        actionLabel = res.grantStr(R.string.grants_health_source_action) { text("连接健康应用", "Connect health apps", "ربط تطبيقات الصحة") },
         action =
             GrantPermissionActionKind.OpenSystemSettings(
                 SystemPermissionRequest(SystemPermissionDestination.HEALTH_CONNECT_CONNECTED_APPS),
@@ -1051,10 +1177,11 @@ private fun healthSupportItems(
     optional: Set<String>,
     support: HealthPermissionSupport,
     locale: HermesLocale,
+    res: Resources? = null,
 ): List<GrantPermissionItem> =
     buildList {
-        val zh = locale == HermesLocale.ZH_CN
-        val ar = locale == HermesLocale.AR
+        val text = locale::healthText
+        val sep = res.grantFmt(R.string.grants_list_pair, "", "") { text("、", ", ", "، ") }
         val all = requested + optional
         for (pending in listOf(false, true)) {
             val affected = all.intersect(if (pending) support.unverified else support.unavailable)
@@ -1062,7 +1189,7 @@ private fun healthSupportItems(
             val labels =
                 FirstLaunchPermissionsCatalog.healthConnectEntries
                     .filter { it.permissionName in affected }
-                    .joinToString(locale.healthText("、", ", ", "، ")) { locale.isolateTitle(it.labelFor(locale)) }
+                    .joinToString(sep) { locale.isolateTitle(it.labelFor(locale)) }
             val partial = requested.any(support::allows)
             add(
                 GrantPermissionItem(
@@ -1071,28 +1198,44 @@ private fun healthSupportItems(
                     state = if (pending) RuntimePermissionState.NOT_REQUESTED else RuntimePermissionState.UNAVAILABLE,
                     statusLabel =
                         when {
-                            ar && pending -> "لم يُتحقق بعد"
-                            ar && partial -> "غير متاح جزئيًا"
-                            ar -> "غير متاح"
-                            pending -> if (zh) "待核实" else "Not checked"
-                            partial -> if (zh) "部分不可用" else "Partly unavailable"
-                            else -> if (zh) "设备未提供" else "Unavailable"
+                            pending ->
+                                res.grantStr(R.string.grants_health_support_unverified_status) {
+                                    text("待核实", "Not checked", "لم يُتحقق بعد")
+                                }
+                            partial ->
+                                res.grantStr(R.string.grants_health_support_partial_status) {
+                                    text("部分不可用", "Partly unavailable", "غير متاح جزئيًا")
+                                }
+                            else ->
+                                res.grantStr(R.string.grants_health_support_unavailable_status) {
+                                    text("设备未提供", "Unavailable", "غير متاح")
+                                }
                         },
                     detail =
-                        when {
-                            ar && pending -> "تعذّر التحقق من دعم هذا الجهاز لهذه العناصر."
-                            ar -> "هذه العناصر غير متاحة في Health Connect على هذا الجهاز. لم تتغيّر اختياراتك."
-                            pending && zh -> "暂时无法核实这台设备是否支持这些项目。"
-                            pending -> "Could not check whether this device supports these items."
-                            zh -> "当前设备上的 Health Connect 不提供这些项目。已保留选择，无需重复授权。"
-                            else -> "Health Connect does not offer these items on this device. Your selection is unchanged."
+                        if (pending) {
+                            res.grantStr(R.string.grants_health_support_unverified_detail) {
+                                text(
+                                    "暂时无法核实这台设备是否支持这些项目。",
+                                    "Could not check whether this device supports these items.",
+                                    "تعذّر التحقق من دعم هذا الجهاز لهذه العناصر.",
+                                )
+                            }
+                        } else {
+                            res.grantStr(R.string.grants_health_support_unavailable_detail) {
+                                text(
+                                    "当前设备上的 Health Connect 不提供这些项目。已保留选择，无需重复授权。",
+                                    "Health Connect does not offer these items on this device. Your selection is unchanged.",
+                                    "هذه العناصر غير متاحة في Health Connect على هذا الجهاز. لم تتغيّر اختياراتك.",
+                                )
+                            }
                         },
                     actionLabel =
-                        when {
-                            !pending -> null
-                            zh -> "重新检查"
-                            ar -> "إعادة التحقق"
-                            else -> "Check again"
+                        if (!pending) {
+                            null
+                        } else {
+                            res.grantStr(R.string.grants_health_action_check_again) {
+                                text("重新检查", "Check again", "إعادة التحقق")
+                            }
                         },
                     action = if (pending) GrantPermissionActionKind.RefreshHealth else GrantPermissionActionKind.None,
                     requiredForSelectedConfig = affected.any { it in requested },
@@ -1107,9 +1250,11 @@ private fun evaluateHealthPermissions(
     allowBackground: Boolean,
     snapshot: MobileGrantOsPermissionSnapshot,
     locale: HermesLocale,
+    context: Context? = null,
 ): List<GrantPermissionItem> {
+    val res = context?.forHermesLocale(locale)?.resources
     val text = locale::healthText
-    val failed = text("读取失败", "Check failed", "تعذّر التحقق")
+    val failed = res.grantStr(R.string.grants_health_status_check_failed) { text("读取失败", "Check failed", "تعذّر التحقق") }
     // A live probe starts with no provider status. Never turn that initial state into an unsupported-device warning.
     val awaitingProbe = snapshot.healthSourceRefresh != null && !snapshot.healthConnectPermissionsLoaded
     when {
@@ -1117,51 +1262,78 @@ private fun evaluateHealthPermissions(
             return listOf(
                 GrantPermissionItem(
                     id = "health.sdk",
-                    title = text("Health Connect 服务", "Health Connect", "Health Connect"),
+                    title =
+                        res.grantStr(R.string.grants_health_sdk_title) {
+                            text("Health Connect 服务", "Health Connect", "Health Connect")
+                        },
                     state = RuntimePermissionState.UNAVAILABLE,
-                    statusLabel = if (snapshot.healthConnectLoadError != null) failed else text("系统不可用", "Unavailable", "غير متاح"),
+                    statusLabel =
+                        if (snapshot.healthConnectLoadError != null) {
+                            failed
+                        } else {
+                            res.grantStr(R.string.grants_health_sdk_unavailable_status) {
+                                text("系统不可用", "Unavailable", "غير متاح")
+                            }
+                        },
                     detail =
-                        snapshot.healthCheckError(locale)
-                            ?: text(
-                                "当前设备不支持 Health Connect，无法读写系统健康数据。",
-                                "Health Connect isn’t available on this device.",
-                                "خدمة Health Connect غير متاحة على هذا الجهاز.",
-                            ),
+                        snapshot.healthCheckError(locale, res)
+                            ?: res.grantStr(R.string.grants_health_sdk_unavailable_detail) {
+                                text(
+                                    "当前设备不支持 Health Connect，无法读写系统健康数据。",
+                                    "Health Connect isn’t available on this device.",
+                                    "خدمة Health Connect غير متاحة على هذا الجهاز.",
+                                )
+                            },
                     actionLabel = null,
                     action = GrantPermissionActionKind.None,
                     fallbackGuidance =
-                        text(
-                            "也可在对话中手动提供健康记录。",
-                            "You can also enter records in the chat.",
-                            "يمكنك أيضًا إدخال سجلاتك في المحادثة.",
-                        ),
+                        res.grantStr(R.string.grants_health_sdk_unavailable_fallback) {
+                            text(
+                                "也可在对话中手动提供健康记录。",
+                                "You can also enter records in the chat.",
+                                "يمكنك أيضًا إدخال سجلاتك في المحادثة.",
+                            )
+                        },
                 ),
             )
         !awaitingProbe && snapshot.healthConnectAvailability == HealthConnectAvailability.ProviderUpdateRequired ->
             return listOf(
                 GrantPermissionItem(
                     id = "health.sdk",
-                    title = text("Health Connect 服务", "Health Connect", "Health Connect"),
+                    title =
+                        res.grantStr(R.string.grants_health_sdk_title) {
+                            text("Health Connect 服务", "Health Connect", "Health Connect")
+                        },
                     state = RuntimePermissionState.UNAVAILABLE,
-                    statusLabel = text("需要更新", "Update needed", "يلزم التحديث"),
+                    statusLabel =
+                        res.grantStr(R.string.grants_health_sdk_update_status) {
+                            text("需要更新", "Update needed", "يلزم التحديث")
+                        },
                     detail =
-                        snapshot.healthCheckError(locale)
-                            ?: text(
-                                "请先更新 Health Connect，再申请健康权限。",
-                                "Update Health Connect before requesting access.",
-                                "حدّث Health Connect قبل طلب الأذونات.",
-                            ),
-                    actionLabel = text("打开 Health Connect", "Open Health Connect", "فتح Health Connect"),
+                        snapshot.healthCheckError(locale, res)
+                            ?: res.grantStr(R.string.grants_health_sdk_update_detail) {
+                                text(
+                                    "请先更新 Health Connect，再申请健康权限。",
+                                    "Update Health Connect before requesting access.",
+                                    "حدّث Health Connect قبل طلب الأذونات.",
+                                )
+                            },
+                    actionLabel =
+                        res.grantStr(R.string.grants_health_sdk_update_action) {
+                            text("打开 Health Connect", "Open Health Connect", "فتح Health Connect")
+                        },
                     action =
                         GrantPermissionActionKind.OpenSystemSettings(
                             SystemPermissionRequest(SystemPermissionDestination.HEALTH_CONNECT_PERMISSIONS),
                         ),
                     fallbackGuidance =
-                        text(
-                            "更新前也可在对话中手动提供健康记录。",
-                            "Until then, you can enter records in the chat.",
-                            "يمكنك إدخال سجلاتك في المحادثة إلى حين التحديث.",
-                        ),
+                        res.grantStr(R.string.grants_health_sdk_update_fallback) {
+                            text(
+                                "更新前也可在对话中手动提供健康记录。",
+                                "Until then, you can enter records in the chat.",
+                                "يمكنك إدخال سجلاتك في المحادثة إلى حين التحديث.",
+                            )
+                        },
                 ),
             )
     }
@@ -1172,25 +1344,39 @@ private fun evaluateHealthPermissions(
         val read = dataScope.healthReadMetrics.intersect(ANDROID_HEALTH_CONNECT_METRICS)
         val write = dataScope.healthWriteMetrics.intersect(UPSTREAM_HEALTH_WRITE_METRICS)
         if (!snapshot.healthConnectPermissionsLoaded) {
-            val error = snapshot.healthCheckError(locale)
+            val error = snapshot.healthCheckError(locale, res)
             add(
                 GrantPermissionItem(
                     id = if (wantRead) "health.read" else "health.write",
                     title = "Health Connect",
                     state = RuntimePermissionState.NOT_REQUESTED,
-                    statusLabel = if (error == null) text("正在检查", "Checking", "جارٍ التحقق") else failed,
+                    statusLabel =
+                        if (error == null) {
+                            res.grantStr(R.string.grants_health_status_checking) { text("正在检查", "Checking", "جارٍ التحقق") }
+                        } else {
+                            failed
+                        },
                     detail =
                         error
-                            ?: text(
-                                "正在核对设备支持的健康指标和已授权项目。",
-                                "Checking supported metrics and permissions.",
-                                "جارٍ التحقق من المقاييس المدعومة والأذونات الممنوحة.",
-                            ),
-                    actionLabel = if (error == null) null else text("重新检查", "Check again", "إعادة التحقق"),
+                            ?: res.grantStr(R.string.grants_health_checking_detail) {
+                                text(
+                                    "正在核对设备支持的健康指标和已授权项目。",
+                                    "Checking supported metrics and permissions.",
+                                    "جارٍ التحقق من المقاييس المدعومة والأذونات الممنوحة.",
+                                )
+                            },
+                    actionLabel =
+                        if (error == null) {
+                            null
+                        } else {
+                            res.grantStr(R.string.grants_health_action_check_again) {
+                                text("重新检查", "Check again", "إعادة التحقق")
+                            }
+                        },
                     action = if (error == null) GrantPermissionActionKind.None else GrantPermissionActionKind.RefreshHealth,
                 ),
             )
-            add(healthSourceItem(if (wantRead) read else emptySet(), snapshot, locale))
+            add(healthSourceItem(if (wantRead) read else emptySet(), snapshot, locale, res))
             return@buildList
         }
         val support = snapshot.healthSupport
@@ -1330,29 +1516,51 @@ private fun evaluateHealthPermissions(
             add(
                 GrantPermissionItem(
                     id = "health.background",
-                    title = text("Health Connect 后台读取权限", "Health Connect background reads", "القراءة في الخلفية من Health Connect"),
+                    title =
+                        res.grantStr(R.string.grants_health_bg_title) {
+                            text("Health Connect 后台读取权限", "Health Connect background reads", "القراءة في الخلفية من Health Connect")
+                        },
                     state = bgState,
                     statusLabel =
                         when {
-                            bgGranted -> text("已授予", "Allowed", "مسموح")
-                            bgAsked -> text("需在系统页开启", "Allow in settings", "اسمح من الإعدادات")
-                            else -> text("未授予", "Not allowed", "غير مسموح")
+                            bgGranted ->
+                                res.grantStr(R.string.grants_health_bg_status_allowed) {
+                                    text("已授予", "Allowed", "مسموح")
+                                }
+                            bgAsked ->
+                                res.grantStr(R.string.grants_health_bg_status_settings) {
+                                    text("需在系统页开启", "Allow in settings", "اسمح من الإعدادات")
+                                }
+                            else ->
+                                res.grantStr(R.string.grants_health_bg_status_denied) {
+                                    text("未授予", "Not allowed", "غير مسموح")
+                                }
                         },
                     detail =
                         if (bgGranted) {
-                            text("仅可读取已授权的指标。", "Only permitted metrics can be read.", "يمكن قراءة المقاييس المصرّح بها فقط.")
+                            res.grantStr(R.string.grants_health_bg_detail_allowed) {
+                                text("仅可读取已授权的指标。", "Only permitted metrics can be read.", "يمكن قراءة المقاييس المصرّح بها فقط.")
+                            }
                         } else {
-                            text(
-                                "授权后才能在后台读取健康汇总。",
-                                "Allow access to read health summaries in the background.",
-                                "امنح الإذن لقراءة الملخصات الصحية في الخلفية.",
-                            )
+                            res.grantStr(R.string.grants_health_bg_detail_denied) {
+                                text(
+                                    "授权后才能在后台读取健康汇总。",
+                                    "Allow access to read health summaries in the background.",
+                                    "امنح الإذن لقراءة الملخصات الصحية في الخلفية.",
+                                )
+                            }
                         },
                     actionLabel =
                         when {
                             bgGranted -> null
-                            bgAsked -> text("前往 Health Connect 开启", "Open Health Connect", "فتح Health Connect")
-                            else -> text("申请后台健康读取权限", "Allow background reads", "السماح بالقراءة في الخلفية")
+                            bgAsked ->
+                                res.grantStr(R.string.grants_health_bg_action_settings) {
+                                    text("前往 Health Connect 开启", "Open Health Connect", "فتح Health Connect")
+                                }
+                            else ->
+                                res.grantStr(R.string.grants_health_bg_action_request) {
+                                    text("申请后台健康读取权限", "Allow background reads", "السماح بالقراءة في الخلفية")
+                                }
                         },
                     action =
                         when {
@@ -1367,11 +1575,13 @@ private fun evaluateHealthPermissions(
                         if (bgGranted) {
                             null
                         } else {
-                            text(
-                                "也可在应用前台读取已授权的指标。",
-                                "You can still read permitted metrics with the app open.",
-                                "يمكنك قراءة المقاييس المصرّح بها عند فتح التطبيق.",
-                            )
+                            res.grantStr(R.string.grants_health_bg_fallback) {
+                                text(
+                                    "也可在应用前台读取已授权的指标。",
+                                    "You can still read permitted metrics with the app open.",
+                                    "يمكنك قراءة المقاييس المصرّح بها عند فتح التطبيق.",
+                                )
+                            }
                         },
                 ),
             )
@@ -1423,8 +1633,8 @@ private fun evaluateHealthPermissions(
             )
         }
 
-        addAll(healthSupportItems(requested, optional, support, locale))
-        add(healthSourceItem(if (wantRead) read else emptySet(), snapshot, locale))
+        addAll(healthSupportItems(requested, optional, support, locale, res))
+        add(healthSourceItem(if (wantRead) read else emptySet(), snapshot, locale, res))
     }
 }
 
@@ -1549,7 +1759,11 @@ internal fun summarizeCapabilityOsReadiness(
 private fun runtimeStatusLabel(
     state: RuntimePermissionState,
     locale: HermesLocale = HermesLocale.ZH_CN,
-): String = locale.mobileGrantLabels.runtimeStatus(state)
+    context: Context? = null,
+): String {
+    val labels = if (context != null) locale.mobileGrantLabels(context) else locale.mobileGrantLabels
+    return labels.runtimeStatus(state)
+}
 
 internal tailrec fun Context.findGrantHostActivityOrNull(): Activity? =
     when (this) {
@@ -1756,6 +1970,8 @@ internal fun rememberMobileGrantPermissionController(
     onFolderPicked: ((String) -> Unit)? = null,
 ): MobileGrantPermissionController {
     val context = LocalContext.current
+    val locale = LocalHermesLocale.current
+    val localizedRes = remember(context, locale) { context.forHermesLocale(locale).resources }
     val activity = LocalActivity.current ?: context.findGrantHostActivityOrNull()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var refreshTick by remember { mutableIntStateOf(0) }
@@ -1780,7 +1996,7 @@ internal fun rememberMobileGrantPermissionController(
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             if (uri == null) return@rememberLauncherForActivityResult
             if (!isSafeSharedFolderTreeUri(context, uri)) {
-                lastNotice = GrantPermissionNotice.Folder("不允许选择应用私有目录，请选择外部共享文件夹。")
+                lastNotice = GrantPermissionNotice.Folder(localizedRes.getString(R.string.grants_folder_private_rejected))
                 return@rememberLauncherForActivityResult
             }
             val account = DashboardSessions.get(context).account
@@ -1807,10 +2023,16 @@ internal fun rememberMobileGrantPermissionController(
                         }.getOrNull()
                     }
                 if (writable == null) {
-                    lastNotice = GrantPermissionNotice.Folder("无法持久化该文件夹权限，请重新选择。")
+                    lastNotice = GrantPermissionNotice.Folder(localizedRes.getString(R.string.grants_folder_persist_failed))
                 } else {
-                    val modeText = if (writable) "可读写" else "只读"
-                    lastNotice = GrantPermissionNotice.Folder("已暂存文件夹「$label」（$modeText），保存授权后生效。")
+                    val modeText =
+                        localizedRes.getString(
+                            if (writable) R.string.grants_folder_mode_read_write else R.string.grants_folder_mode_read_only,
+                        )
+                    lastNotice =
+                        GrantPermissionNotice.Folder(
+                            localizedRes.getString(R.string.grants_folder_staged, label, modeText),
+                        )
                     onFolderPicked?.invoke(uri.toString())
                     refreshTick++
                 }
@@ -1850,15 +2072,21 @@ internal fun rememberMobileGrantPermissionController(
                 synced
                     .onSuccess { granted ->
                         runCatching { account?.api?.nativeGateway?.forgetPhoneAccess(profile) }
-                        val modeText = if (granted.writable) "可读写" else "只读"
-                        lastNotice = GrantPermissionNotice.Folder("已授权文件夹「${granted.label}」（$modeText）。")
+                        val modeText =
+                            localizedRes.getString(
+                                if (granted.writable) R.string.grants_folder_mode_read_write else R.string.grants_folder_mode_read_only,
+                            )
+                        lastNotice =
+                            GrantPermissionNotice.Folder(
+                                localizedRes.getString(R.string.grants_folder_granted, granted.label, modeText),
+                            )
                         onFolderPicked?.invoke(granted.treeUri)
                         refreshTick++
                     }.onFailure {
-                        lastNotice = GrantPermissionNotice.Folder("无法持久化该文件夹权限，请重新选择。")
+                        lastNotice = GrantPermissionNotice.Folder(localizedRes.getString(R.string.grants_folder_persist_failed))
                     }
             } else {
-                lastNotice = GrantPermissionNotice.Folder("已选择文件夹「$label」。")
+                lastNotice = GrantPermissionNotice.Folder(localizedRes.getString(R.string.grants_folder_selected, label))
                 onFolderPicked?.invoke(uri.toString())
                 refreshTick++
             }
@@ -1917,7 +2145,11 @@ internal fun rememberMobileGrantPermissionController(
                 continue
             }
         }
-        lastNotice = GrantPermissionNotice.LaunchFailure(item, "设备未提供系统定位设置入口，请在手机系统设置中手动开启位置信息。")
+        lastNotice =
+            GrantPermissionNotice.LaunchFailure(
+                item,
+                localizedRes.getString(R.string.grants_location_settings_unavailable),
+            )
     }
 
     val dispatch: (GrantPermissionItem) -> Unit = { item ->
@@ -1981,7 +2213,7 @@ internal fun rememberMobileGrantPermissionController(
                     try {
                         folderPickerLauncher.launch(null)
                     } catch (_: RuntimeException) {
-                        lastNotice = GrantPermissionNotice.Folder("无法打开系统文件夹选择器。")
+                        lastNotice = GrantPermissionNotice.Folder(localizedRes.getString(R.string.grants_folder_picker_unavailable))
                     }
                 }
             }
@@ -2005,10 +2237,12 @@ internal fun CapabilitySystemPermissionsSection(
     if (items.isEmpty() && notice.isNullOrBlank()) return
     val scheme = MaterialTheme.colorScheme
     val cardShape = RoundedCornerShape(14.dp)
+    val activeLocale = LocalHermesLocale.current
+    val localizedRes = LocalContext.current.forHermesLocale(activeLocale).resources
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (items.isNotEmpty()) {
             Text(
-                LocalHermesLocale.current.mobileGrantLabels.systemPermissionsHeading,
+                localizedRes.getString(R.string.grants_system_permissions_heading),
                 style = MaterialTheme.typography.labelLarge,
             )
         }
@@ -2082,13 +2316,6 @@ internal fun CapabilitySystemPermissionsSection(
                         }
                     }
                     val label = item.actionLabel
-                    val activeLocale = LocalHermesLocale.current
-                    val descSep =
-                        if (activeLocale == HermesLocale.ZH_CN || activeLocale == HermesLocale.SYSTEM) {
-                            "："
-                        } else {
-                            ": "
-                        }
                     if (label != null && item.action != GrantPermissionActionKind.None) {
                         HermesButton(
                             text = label,
@@ -2097,7 +2324,9 @@ internal fun CapabilitySystemPermissionsSection(
                             modifier =
                                 Modifier
                                     .fillMaxWidth()
-                                    .semantics { contentDescription = "${item.title}$descSep$label" },
+                                    .semantics {
+                                        contentDescription = localizedRes.getString(R.string.grants_action_cd, item.title, label)
+                                    },
                         )
                     }
                 }

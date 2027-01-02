@@ -111,7 +111,7 @@ internal object TestXmlResources {
     private fun formatLocaleFor(locale: HermesLocale): Locale =
         if (locale == HermesLocale.SYSTEM) Locale.SIMPLIFIED_CHINESE else locale.pinnedResourceLocale()
 
-    private fun pluralCategory(
+    internal fun pluralCategory(
         locale: HermesLocale,
         quantity: Int,
     ): String =
@@ -126,6 +126,22 @@ internal object TestXmlResources {
                     n == 2 -> "two"
                     mod100 in 3..10 -> "few"
                     mod100 in 11..99 -> "many"
+                    else -> "other"
+                }
+            }
+            HermesLocale.FR, HermesLocale.PT_BR -> {
+                val n = kotlin.math.abs(quantity)
+                when {
+                    n == 0 || n == 1 -> "one"
+                    n != 0 && n % 1_000_000 == 0 -> "many"
+                    else -> "other"
+                }
+            }
+            HermesLocale.ES -> {
+                val n = kotlin.math.abs(quantity)
+                when {
+                    n == 1 -> "one"
+                    n != 0 && n % 1_000_000 == 0 -> "many"
                     else -> "other"
                 }
             }

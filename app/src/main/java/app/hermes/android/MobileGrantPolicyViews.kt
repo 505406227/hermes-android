@@ -46,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -89,7 +90,11 @@ internal fun operationLabelFor(
     capability: MobileCapability,
     op: MobileOperationType,
     locale: HermesLocale = HermesLocale.ZH_CN,
-): String = locale.mobileGrantLabels.operationLabelFor(capability, op)
+    context: Context? = null,
+): String {
+    val labels = if (context != null) locale.mobileGrantLabels(context) else locale.mobileGrantLabels
+    return labels.operationLabelFor(capability, op)
+}
 
 internal fun defaultInitialCalendarSelection(calendars: List<MobileCalendarInfo>): Set<String> {
     if (calendars.isEmpty()) return emptySet()
@@ -114,10 +119,13 @@ private fun formatCompactOperations(
     capability: MobileCapability,
     operations: Set<MobileOperationType>,
     locale: HermesLocale = HermesLocale.ZH_CN,
-): String =
-    MobileOperationType.entries
+    context: Context? = null,
+): String {
+    val labels = if (context != null) locale.mobileGrantLabels(context) else locale.mobileGrantLabels
+    return MobileOperationType.entries
         .filter { it in operations }
-        .joinToString(locale.mobileGrantLabels.listSeparator) { operationLabelFor(capability, it, locale) }
+        .joinToString(labels.listSeparator) { labels.operationLabelFor(capability, it) }
+}
 
 internal fun formatCompactGrantedSummary(
     capability: MobileCapability,
@@ -125,8 +133,9 @@ internal fun formatCompactGrantedSummary(
     nowWallMs: Long,
     localCalendarHandlerEnabled: Boolean = false,
     locale: HermesLocale = HermesLocale.ZH_CN,
+    context: Context? = null,
 ): String {
-    val labels = locale.mobileGrantLabels
+    val labels = if (context != null) locale.mobileGrantLabels(context) else locale.mobileGrantLabels
     if (grant.duration == MobileGrantDuration.DENY) return labels.badgeBlocked
     if (capability.channel() == MobileCapabilityChannel.UNAVAILABLE_IN_CURRENT_BUILD ||
         grant.hasLegacyUnsupportedOperationsOnly(localCalendarHandlerEnabled)
@@ -144,6 +153,7 @@ internal fun formatCompactGrantedSummary(
             capability,
             grant.effectiveSupportedOperations(localCalendarHandlerEnabled),
             locale,
+            context,
         )
     val durationTag = labels.compactDurationTag(grant, nowWallMs)
     return listOfNotNull(mode, ops.takeIf(String::isNotEmpty), durationTag).joinToString(" · ")
@@ -213,7 +223,11 @@ private fun shortCapabilityHint(
     capability: MobileCapability,
     localCalendarHandlerEnabled: Boolean = false,
     locale: HermesLocale = HermesLocale.ZH_CN,
-): String = locale.mobileGrantLabels.capabilityHint(capability, localCalendarHandlerEnabled)
+    context: Context? = null,
+): String {
+    val labels = if (context != null) locale.mobileGrantLabels(context) else locale.mobileGrantLabels
+    return labels.capabilityHint(capability, localCalendarHandlerEnabled)
+}
 
 private val visibleCapabilitiesOrder =
     listOf(
@@ -233,8 +247,9 @@ private fun defaultOperationsFor(
 private fun revokeFailureMessage(
     error: Throwable,
     locale: HermesLocale = HermesLocale.ZH_CN,
+    context: Context? = null,
 ): String {
-    val labels = locale.mobileGrantLabels
+    val labels = if (context != null) locale.mobileGrantLabels(context) else locale.mobileGrantLabels
     return when (error) {
         is UnreadableMobileGrantStoreException -> labels.revokeCorrupted
         else ->
@@ -278,7 +293,11 @@ internal fun MobileGrantPolicyOverview(
 
     val context = LocalContext.current
     val locale = LocalHermesLocale.current
-    val labels = locale.mobileGrantLabels
+    val configuration = LocalConfiguration.current
+    val labels =
+        remember(context, locale, configuration) {
+            locale.mobileGrantLabels(context)
+        }
     val scheme = MaterialTheme.colorScheme
     var revision by remember(subject) { mutableIntStateOf(0) }
     var editingTarget by remember(subject) { mutableStateOf<Pair<MobileCapability, MobileCapabilityGrant?>?>(null) }
@@ -561,7 +580,8 @@ internal fun MobileGrantPolicyOverview(
                                     dataScope = primary.dataScope,
                                     allowBackground = primary.allowBackground,
                                     snapshot = permissionController.snapshot,
-                                    locale = LocalHermesLocale.current,
+                                    locale = locale,
+                                    context = context,
                                     availableFolderRootsCount = effectiveFolderRoots.size,
                                     selectedFolderWritable = selectedWritable,
                                     nonWritableFolderLabels = nonWritableFolderLabels,
@@ -605,6 +625,7 @@ internal fun MobileGrantPolicyOverview(
                                     currentNow,
                                     localCalendarHandlerEnabled,
                                     locale,
+                                    context,
                                 ),
                             iconRes = capabilityIcon(capability),
                             index = idx,
@@ -662,7 +683,7 @@ internal fun MobileGrantPolicyOverview(
                     availableCapabilities.forEachIndexed { idx, capability ->
                         ProfileSettingsRow(
                             title = stringResource(mobileCapabilityLabelRes(capability)),
-                            value = shortCapabilityHint(capability, localCalendarHandlerEnabled, locale),
+                            value = shortCapabilityHint(capability, localCalendarHandlerEnabled, locale, context),
                             iconRes = capabilityIcon(capability),
                             index = idx,
                             count = availableCapabilities.size,
@@ -692,7 +713,7 @@ internal fun MobileGrantPolicyOverview(
                             }
                         }.exceptionOrNull()
                     if (revokeError != null) {
-                        changeIssue = revokeFailureMessage(revokeError, locale)
+                        changeIssue = revokeFailureMessage(revokeError, locale, context)
                         revision++
                         return@MobileExecutionLedgerSection
                     }
@@ -735,7 +756,7 @@ internal fun MobileGrantPolicyOverview(
                                     }
                                 }.exceptionOrNull()
                             if (revokeError != null) {
-                                changeIssue = revokeFailureMessage(revokeError, locale)
+                                changeIssue = revokeFailureMessage(revokeError, locale, context)
                                 revision++
                                 return@HermesButton
                             }
@@ -868,7 +889,7 @@ internal fun MobileGrantPolicyOverview(
                         }
                     }.exceptionOrNull()
                 if (revokeError != null) {
-                    val message = revokeFailureMessage(revokeError, locale)
+                    val message = revokeFailureMessage(revokeError, locale, context)
                     commitState = commitState.copy(lastError = message)
                     changeIssue = message
                     revision++
@@ -923,7 +944,11 @@ internal fun LocalCalendarOnlyGrantsSection(
 
     val context = LocalContext.current
     val locale = LocalHermesLocale.current
-    val labels = locale.mobileGrantLabels
+    val configuration = LocalConfiguration.current
+    val labels =
+        remember(context, locale, configuration) {
+            locale.mobileGrantLabels(context)
+        }
     var revision by remember(subject) { mutableIntStateOf(0) }
     var editing by remember(subject) { mutableStateOf(false) }
     var editingGrant by remember(subject) { mutableStateOf<MobileCapabilityGrant?>(null) }
@@ -1001,6 +1026,7 @@ internal fun LocalCalendarOnlyGrantsSection(
                 allowBackground = grant.allowBackground,
                 snapshot = permissionController.snapshot,
                 locale = locale,
+                context = context,
             ).any { it.requiredForSelectedConfig && it.state != RuntimePermissionState.GRANTED } ->
                 labels.badgeGrant to HermesBadgeTone.Warning
             grant.confirmationMode == MobileConfirmationMode.AUTO_IN_SCOPE ->
@@ -1028,6 +1054,7 @@ internal fun LocalCalendarOnlyGrantsSection(
                             MobileCapability.CALENDAR,
                             localCalendarHandlerEnabled = true,
                             locale = locale,
+                            context = context,
                         ),
                     iconRes = capabilityIcon(MobileCapability.CALENDAR),
                     index = 0,
@@ -1053,6 +1080,7 @@ internal fun LocalCalendarOnlyGrantsSection(
                                 currentNow,
                                 localCalendarHandlerEnabled = true,
                                 locale = locale,
+                                context = context,
                             ),
                         iconRes = capabilityIcon(MobileCapability.CALENDAR),
                         index = idx,
@@ -1095,7 +1123,7 @@ internal fun LocalCalendarOnlyGrantsSection(
                             coordinator.revokeCapability(subject, MobileCapability.CALENDAR, now)
                         }.exceptionOrNull()
                     if (revokeErr != null) {
-                        saveError = revokeFailureMessage(revokeErr, locale)
+                        saveError = revokeFailureMessage(revokeErr, locale, context)
                     } else {
                         saveError = null
                         editingGrant = null
@@ -1160,7 +1188,7 @@ internal fun LocalCalendarOnlyGrantsSection(
                         }
                     }.exceptionOrNull()
                 if (revokeErr != null) {
-                    saveError = revokeFailureMessage(revokeErr, locale)
+                    saveError = revokeFailureMessage(revokeErr, locale, context)
                 } else {
                     saveError = null
                     editingGrant = null
@@ -1332,8 +1360,13 @@ internal fun MobileExecutionLedgerSection(
     onStopEntry: (String) -> Unit,
     onRevokeEntryGrant: (MobileExecutionLedgerEntry) -> Unit,
 ) {
+    val context = LocalContext.current
     val locale = LocalHermesLocale.current
-    val labels = locale.mobileGrantLabels
+    val configuration = LocalConfiguration.current
+    val labels =
+        remember(context, locale, configuration) {
+            locale.mobileGrantLabels(context)
+        }
     var filter by remember { mutableStateOf(LedgerFilter.ALL) }
     val filtered =
         remember(entries, filter) {
@@ -1540,8 +1573,13 @@ internal fun MobileGrantEditorDialog(
     SelfAppControlGuard.ProtectScreen()
 
     val scheme = MaterialTheme.colorScheme
+    val editorContext = LocalContext.current
     val editorLocale = LocalHermesLocale.current
-    val labels = editorLocale.mobileGrantLabels
+    val editorConfiguration = LocalConfiguration.current
+    val labels =
+        remember(editorContext, editorLocale, editorConfiguration) {
+            editorLocale.mobileGrantLabels(editorContext)
+        }
     val capDisplayLabel = stringResource(mobileCapabilityLabelRes(capability))
     if (capability == MobileCapability.DEVICE_EXECUTION) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1847,7 +1885,7 @@ internal fun MobileGrantEditorDialog(
     val permissionLocale = LocalHermesLocale.current
     val healthBackground =
         if (capability == MobileCapability.HEALTH) {
-            healthBackgroundOption(selectedOps, activePermissionSnapshot, permissionLocale)
+            healthBackgroundOption(selectedOps, activePermissionSnapshot, permissionLocale, permissionDialogContext)
         } else {
             null
         }
@@ -1865,7 +1903,9 @@ internal fun MobileGrantEditorDialog(
     val lockedChecked = backgroundChecked && bgPolicy.supportsScreenLocked && (locked ?: (seed?.allowScreenLocked == true))
     val permissionItems =
         remember(
+            permissionDialogContext,
             permissionLocale,
+            editorConfiguration,
             capability,
             duration,
             selectedOps,
@@ -1886,6 +1926,7 @@ internal fun MobileGrantEditorDialog(
                     allowBackground = bgPolicy.supportsBackground && backgroundChecked,
                     snapshot = activePermissionSnapshot,
                     locale = permissionLocale,
+                    context = permissionDialogContext,
                     availableFolderRootsCount = allAvailableFolderRoots.size,
                     selectedFolderWritable = selectedFolderWritable,
                     nonWritableFolderLabels = nonWritableFolderLabels,
@@ -2115,7 +2156,7 @@ internal fun MobileGrantEditorDialog(
                             for (op in supportedOps) {
                                 val checked = op in selectedOps
                                 HermesFilterChip(
-                                    label = operationLabelFor(capability, op, editorLocale),
+                                    label = operationLabelFor(capability, op, editorLocale, editorContext),
                                     selected = checked,
                                     onClick = {
                                         selectedOps = if (checked) selectedOps - op else selectedOps + op

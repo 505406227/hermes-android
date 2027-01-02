@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -63,6 +64,7 @@ internal fun ContextBreakdown(
 
     fun number(tokens: Long) = String.format(Locale.US, "%,d", tokens.coerceAtLeast(0))
     val locale = LocalHermesLocale.current
+    val context = LocalContext.current
     val usageDescription = summary.toolsUsageLabel(LocalResources.current, locale)
     Column(
         modifier.verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 16.dp),
@@ -70,7 +72,7 @@ internal fun ContextBreakdown(
     ) {
         Text(stringResource(R.string.parity_tools_context), style = type.labelMedium, color = colors.onSurfaceVariant)
         Text(
-            summary.contextTokenCounts(locale),
+            summary.contextTokenCounts(context, locale),
             modifier = Modifier.semantics { contentDescription = usageDescription },
             style = type.titleMedium.tabular(),
             fontWeight = FontWeight.Bold,

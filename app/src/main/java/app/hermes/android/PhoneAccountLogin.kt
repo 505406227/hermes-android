@@ -72,6 +72,28 @@ internal data class PhoneAccountLabels(
     val cancel: String,
 )
 
+internal fun phoneAccountLabels(
+    context: Context,
+    locale: HermesLocale,
+): PhoneAccountLabels {
+    val resources = context.forHermesLocale(locale).resources
+    return PhoneAccountLabels(
+        menuTitle = resources.getString(R.string.sys_misc_phone_account_menu_title),
+        chooseAccount = resources.getString(R.string.sys_misc_phone_account_choose),
+        signedInBadge = resources.getString(R.string.sys_misc_phone_account_signed_in_badge),
+        reauthorize = resources.getString(R.string.sys_misc_phone_account_reauthorize),
+        authorizedBadge = resources.getString(R.string.sys_misc_phone_account_authorized_badge),
+        authorize = resources.getString(R.string.sys_misc_phone_account_authorize),
+        browserOpenError = resources.getString(R.string.sys_misc_phone_account_browser_open_error),
+        requestingCode = resources.getString(R.string.sys_misc_phone_account_requesting_code),
+        verifyCodeHint = resources.getString(R.string.sys_misc_phone_account_verify_code_hint),
+        copyCode = resources.getString(R.string.sys_misc_phone_account_copy_code),
+        codeLabel = resources.getString(R.string.sys_misc_phone_account_code_label),
+        openAuthPage = resources.getString(R.string.sys_misc_phone_account_open_auth_page),
+        cancel = resources.getString(R.string.sys_misc_phone_account_cancel),
+    )
+}
+
 internal fun phoneAccountLabels(locale: HermesLocale): PhoneAccountLabels =
     when (locale) {
         HermesLocale.ZH_CN ->
@@ -130,7 +152,7 @@ internal fun PhoneAccountMenu(
     selected: AccountProvider?,
     start: (AccountProvider) -> Unit,
 ) {
-    val labels = phoneAccountLabels(LocalHermesLocale.current)
+    val labels = phoneAccountLabels(LocalContext.current, LocalHermesLocale.current)
     var show by remember { mutableStateOf(false) }
     FlowRow(
         Modifier.fillMaxWidth(),
@@ -169,7 +191,7 @@ internal fun PhoneAccountProviderList(
     onAuthorize: (AccountProvider) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val labels = phoneAccountLabels(LocalHermesLocale.current)
+    val labels = phoneAccountLabels(LocalContext.current, LocalHermesLocale.current)
     val providers = AccountProvider.entries
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -282,7 +304,7 @@ internal fun PhoneAccountLogin(
     SelfAppControlGuard.ProtectScreen()
     val context = LocalContext.current
     val locale = LocalHermesLocale.current
-    val labels = phoneAccountLabels(locale)
+    val labels = phoneAccountLabels(context, locale)
     val scheme = MaterialTheme.colorScheme
     var challenge by remember(provider) { mutableStateOf<AccountChallenge?>(null) }
     var browserError by remember(provider) { mutableStateOf<String?>(null) }
@@ -317,7 +339,9 @@ internal fun PhoneAccountLogin(
                 } catch (failure: CancellationException) {
                     throw failure
                 } catch (failure: NativeSignInException) {
-                    browserError = localizeLoginTabMessage(failure.message, locale)?.takeIf(String::isNotBlank) ?: labels.browserOpenError
+                    browserError =
+                        localizeLoginTabMessage(context, failure.message, locale)?.takeIf(String::isNotBlank)
+                            ?: labels.browserOpenError
                 } catch (_: Exception) {
                     browserError = labels.browserOpenError
                 } finally {

@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="progress_channel_name">タスクのリアルタイム進捗</string>
+    <string name="progress_channel_description">実行中の Hermes Agent の段階、ツール呼び出し回数、対応待ちを表示します</string>
+    <string name="progress_stage_thinking">思考中</string>
+    <string name="progress_stage_tool">ツール実行中</string>
+    <string name="progress_stage_writing">回答を作成中</string>
+    <string name="progress_stage_waiting">対応待ち</string>
+    <string name="progress_stage_idle">待機中</string>
+    <string name="progress_chip_thinking">思考中</string>
+    <string name="progress_chip_tool">ツール実行</string>
+    <string name="progress_chip_writing">作成中</string>
+    <string name="progress_chip_waiting">要対応</string>
+    <string name="progress_chip_idle">待機中</string>
+    <string name="progress_short_one_approval">確認 1 件</string>
+    <string name="progress_short_one_clarification">質問 1 件</string>
+    <string name="progress_short_one_generic">要対応 1 件</string>
+    <string name="progress_short_tools_count">ツール ×%1$d</string>
+    <string name="progress_title_confirm">Hermes · 確認が必要です</string>
+    <string name="progress_title_answer">Hermes · 回答を待っています</string>
+    <string name="progress_title_attention">Hermes · 対応が必要です</string>
+    <string name="progress_title_attention_and_running">Hermes · %1$s · %2$s</string>
+    <string name="progress_title_single">Hermes · %1$s</string>
+    <string name="progress_title_single_bot">Hermes · %1$s %2$s</string>
+    <string name="progress_text_tap_answer">タップして元のチャットで回答</string>
+    <string name="progress_text_tap_review">タップして元のチャットで確認</string>
+    <string name="progress_text_custom_attention">%1$s · %2$s</string>
+    <string name="progress_text_lead_approval">%1$s が確認を求めています</string>
+    <string name="progress_text_lead_clarification">%1$s が回答を待っています</string>
+    <string name="progress_text_lead_attention">%1$s に対応が必要です</string>
+    <string name="progress_text_tap_live_progress">タップしてリアルタイム進捗を表示</string>
+    <string name="progress_stale_jump_no_account">このタスク通知は無効になっているか、別のアカウントに属しています。</string>
+    <string name="progress_stale_jump_denied">このタスク通知は期限切れか、アクセス権がありません。</string>
+    <string name="progress_stale_jump_finish_edit">元のチャットを開く前に、現在の編集を完了してください。</string>
+    <string name="progress_stale_jump_open_failed">元のチャットを開けませんでした。一覧を更新して再試行してください。</string>
+    <plurals name="progress_tool_calls">
+        <item quantity="other">ツールを %1$d 回呼び出し</item>
+    </plurals>
+    <plurals name="progress_short_attention">
+        <item quantity="other">%1$d 件要対応</item>
+    </plurals>
+    <plurals name="progress_short_running">
+        <item quantity="other">%1$d 件実行中</item>
+    </plurals>
+    <plurals name="progress_attention_count_part">
+        <item quantity="other">%1$d 件要対応</item>
+    </plurals>
+    <plurals name="progress_running_count_part">
+        <item quantity="other">%1$d 件実行中</item>
+    </plurals>
+    <plurals name="progress_title_attention_items">
+        <item quantity="other">Hermes · %1$d 件の対応が必要</item>
+    </plurals>
+    <plurals name="progress_title_running_tasks">
+        <item quantity="other">Hermes · %1$d 件のタスクを実行中</item>
+    </plurals>
+    <plurals name="progress_active_chats">
+        <item quantity="other">アクティブなチャット %1$d 件</item>
+    </plurals>
+</resources>

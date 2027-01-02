@@ -1,9 +1,11 @@
 package app.hermes.android
 
 import android.Manifest
+import android.content.Context
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -28,6 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -57,37 +60,39 @@ import java.util.concurrent.atomic.AtomicLong
 @Composable
 internal fun MobileSharingPanel(profile: String?) {
     SelfAppControlGuard.ProtectScreen()
-    val account = DashboardSessions.get(LocalContext.current).account
+    val context = LocalContext.current
+    val locale = LocalHermesLocale.current
+    val config = LocalConfiguration.current
+    val localized = remember(context, locale, config) { context.forHermesLocale(locale) }
+    val account = DashboardSessions.get(context).account
     MobileReminderCancellationReview(account, includeExit = true)
     if (account == null || profile == null) {
         Text(
-            when (LocalHermesLocale.current) {
-                HermesLocale.ZH_CN -> if (account == null) "请先登录。" else "选择助手来管理共享。"
-                HermesLocale.AR -> if (account == null) "سجّل الدخول أولًا." else "اختر مساعدًا لإدارة المشاركة."
-                else -> if (account == null) "Sign in first." else "Choose an assistant to manage sharing."
-            },
+            localized.getString(
+                if (account == null) R.string.sharing_sign_in_first else R.string.sharing_choose_assistant,
+            ),
         )
         return
     }
-    val context = LocalContext.current
     val source = remember(context) { LocalCalendarSource(context) }
     key(account, profile) { MobileSharingControls(account, profile, source) }
 }
 
 private enum class SharingOperation(
-    val stopLabel: String,
+    @param:StringRes val stopLabelRes: Int,
+    @param:StringRes val activeLabelRes: Int,
 ) {
-    Pair("取消配对"),
-    ResetCorrupted("取消重置"),
-    SwitchBackground("取消切换"),
-    ListenGrants("暂停接收"),
-    ListCalendars("取消读取"),
-    Verify("取消核对"),
-    Listen("暂停接收"),
-    CleanupTemporary("停止等待"),
-    RetryWithdrawal("停止等待"),
-    Withdraw("停止等待"),
-    WithdrawLegacy("停止等待"),
+    Pair(R.string.sharing_stop_pair, R.string.sharing_op_pair),
+    ResetCorrupted(R.string.sharing_stop_reset, R.string.sharing_op_reset),
+    SwitchBackground(R.string.sharing_stop_switch, R.string.sharing_op_switch),
+    ListenGrants(R.string.sharing_stop_pause_receiving, R.string.sharing_op_receiving),
+    ListCalendars(R.string.sharing_stop_list_calendars, R.string.sharing_op_read),
+    Verify(R.string.sharing_stop_verify, R.string.sharing_op_verify),
+    Listen(R.string.sharing_stop_pause_receiving, R.string.sharing_op_receiving),
+    CleanupTemporary(R.string.sharing_stop_waiting, R.string.sharing_op_waiting),
+    RetryWithdrawal(R.string.sharing_stop_waiting, R.string.sharing_op_waiting),
+    Withdraw(R.string.sharing_stop_waiting, R.string.sharing_op_waiting),
+    WithdrawLegacy(R.string.sharing_stop_waiting, R.string.sharing_op_waiting),
 }
 
 internal enum class BackgroundHolderRuntimeState {
@@ -378,6 +383,26 @@ internal enum class SharingAvailability(
     val readable get() = this == Ready || this == ReadOnly
 }
 
+private fun SharingAvailability.localizedProblem(context: Context): String? {
+    val resId =
+        when (this) {
+            SharingAvailability.Ready -> return null
+            SharingAvailability.ReadOnly -> R.string.sharing_availability_read_only
+            SharingAvailability.NotSupported -> R.string.sharing_availability_not_supported
+            SharingAvailability.Incompatible -> R.string.sharing_availability_incompatible
+            SharingAvailability.UnverifiedVersion -> R.string.sharing_availability_unverified_version
+            SharingAvailability.Starting -> R.string.sharing_availability_starting
+            SharingAvailability.InvalidScope -> R.string.sharing_availability_invalid_scope
+            SharingAvailability.Unlisted -> R.string.sharing_availability_unlisted
+            SharingAvailability.LoginRequired -> R.string.sharing_availability_login_required
+            SharingAvailability.Denied -> R.string.sharing_availability_denied
+            SharingAvailability.RateLimited -> R.string.sharing_availability_rate_limited
+            SharingAvailability.ServerBusy -> R.string.sharing_availability_server_busy
+            SharingAvailability.Offline -> R.string.sharing_availability_offline
+        }
+    return context.getString(resId)
+}
+
 internal fun sharingAvailabilityFailure(error: Exception): SharingAvailability =
     when {
         error is MobileSetupProblem -> error.availability
@@ -535,11 +560,15 @@ private class SharingScope(
         require(calendar != null || location)
     }
 
-    val description =
-        listOfNotNull(
-            calendar?.let { "${it.name} · 仅忙闲" },
-            "位置".takeIf { location },
-        ).joinToString("、")
+    fun description(context: Context): String {
+        val calText = calendar?.let { context.getString(R.string.sharing_scope_calendar_busy, it.name) }
+        val locText = if (location) context.getString(R.string.sharing_scope_location) else null
+        return when {
+            calText != null && locText != null -> context.getString(R.string.sharing_scope_both, calText, locText)
+            calText != null -> calText
+            else -> requireNotNull(locText)
+        }
+    }
 }
 
 private class ChatSelection(
@@ -556,6 +585,9 @@ internal fun MobileSharingControls(
     locationSource: MobileLocationSource? = null,
 ) {
     val context = LocalContext.current
+    val locale = LocalHermesLocale.current
+    val config = LocalConfiguration.current
+    val localized = remember(context, locale, config) { context.forHermesLocale(locale) }
     val lifecycle = (LocalActivity.current as? LifecycleOwner)?.lifecycle ?: return
     val scope = rememberCoroutineScope()
     val phoneLock = remember(context) { AndroidPhoneLock(context) }
@@ -593,7 +625,7 @@ internal fun MobileSharingControls(
     var dismissReceiptTarget by remember(account, profile) { mutableStateOf<PendingReceiptDismissTarget?>(null) }
     var unverifiableReceipts by remember(account, profile) { mutableStateOf<Map<String, Pair<String, String>>>(emptyMap()) }
     var calendars by remember { mutableStateOf(emptyList<DeviceCalendar>()) }
-    val unconfirmed = "有共享结果尚未收到服务器回执。手机未保留结果内容，可先核对回执，绝不会代你重做操作。"
+    val unconfirmed = localized.getString(R.string.sharing_unconfirmed_receipt_notice)
 
     fun idleStatus(): String? {
         val regStatus = registration.status
@@ -646,7 +678,6 @@ internal fun MobileSharingControls(
         )
     }
 
-    val locale = LocalHermesLocale.current
     val pendingReceiptIds =
         remember(account, profile, regRevision, pairRevision, job, pendingDelivery) { registration.readablePendingReceiptIds() }
     val unreadableResults = pendingReceiptIds == null
@@ -1315,7 +1346,7 @@ internal fun MobileSharingControls(
                                 when (val fail = sharingAvailabilityFailure(error)) {
                                     SharingAvailability.RateLimited, SharingAvailability.ServerBusy -> "上次结果仍待核对。${fail.problem}"
                                     SharingAvailability.LoginRequired -> "登录已失效，请重新登录后再核对上次结果。"
-                                    SharingAvailability.Denied -> "当前账号无权核对服务器回执，请检查权限后重试。"
+                                    SharingAvailability.Denied -> localized.getString(R.string.sharing_verify_denied_status)
                                     else ->
                                         when {
                                             error is IllegalStateException -> "共享状态已变化，请重新核对上次结果。"
@@ -1430,17 +1461,21 @@ internal fun MobileSharingControls(
             availability == SharingAvailability.Ready
     val stateSummary =
         when {
-            registration.temporaryCleanupPending -> "临时登记待确认撤销 · 原有共享文件夹未受影响"
-            registration.permanentWithdrawalPending -> "撤销待服务器确认 · 本机已立即停用，不会自动恢复"
-            registration.withdrawalPending -> "当前私聊正在使用临时登记"
-            unreadableResults && registration.withdrawn -> locale.receiptText("已撤销授权", "Access revoked", "تم إلغاء الإذن")
-            unreadableResults && registration.paused -> locale.receiptText("已暂停接收", "Receiving paused", "تم إيقاف الاستقبال مؤقتًا")
-            unreadableResults -> locale.receiptText("无法核对上次结果", "Unable to check the last result", "تعذّر التحقق من النتيجة السابقة")
-            hasCorruptedGrantStore -> "授权记录已损坏 · 需手动重置并重新配对（权限从空开始）"
-            registration.retired -> "已停用 · 需手动重新配对（权限从空开始）"
-            registration.withdrawn -> "已永久撤销 · 需手动重新配对（权限从空开始）"
-            registration.incompletePairing -> "配对未完成 · 服务器状态未确认"
-            job != null -> "本页正在处理：${operation.stopLabel.removePrefix("取消").removePrefix("暂停").removePrefix("停止")}"
+            registration.temporaryCleanupPending -> localized.getString(R.string.sharing_state_temp_cleanup_pending)
+            registration.permanentWithdrawalPending -> localized.getString(R.string.sharing_state_perm_withdrawal_pending)
+            registration.withdrawalPending -> localized.getString(R.string.sharing_state_temp_in_use)
+            unreadableResults && registration.withdrawn -> localized.getString(R.string.sharing_state_revoked)
+            unreadableResults && registration.paused -> localized.getString(R.string.sharing_state_paused)
+            unreadableResults -> localized.getString(R.string.sharing_state_unreadable_check)
+            hasCorruptedGrantStore -> localized.getString(R.string.sharing_state_corrupted_store)
+            registration.retired -> localized.getString(R.string.sharing_state_retired)
+            registration.withdrawn -> localized.getString(R.string.sharing_state_withdrawn)
+            registration.incompletePairing -> localized.getString(R.string.sharing_state_incomplete_pairing)
+            job != null ->
+                localized.getString(
+                    R.string.sharing_state_processing,
+                    localized.getString(operation.activeLabelRes),
+                )
             else ->
                 formatMobileStateSummary(
                     paired = pairedSubject != null,
@@ -1478,18 +1513,13 @@ internal fun MobileSharingControls(
     SettingsSectionHeader("${account.api.origin.host} · $profile")
     Column(modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
         SettingsNoticeCard(
-            text = "仅此服务器上的 $profile 可向本机申请操作。\n状态：$stateSummary\n范围：$capabilitiesSummary",
+            text = localized.getString(R.string.sharing_card_notice, profile, stateSummary, capabilitiesSummary),
             tone = cardTone,
         )
     }
     if (unreadableResults) {
         SettingsNoticeCard(
-            text =
-                locale.receiptText(
-                    "上次操作的记录无法读取，这个 Bot 暂不能接收新操作。请在手机上核对结果，不会重发。",
-                    "The last record is unreadable. This bot can’t take new actions. Check your phone. Nothing will be resent.",
-                    "تعذّرت قراءة السجل الأخير. لا يمكن لهذا المساعد تلقّي إجراءات جديدة. تحقّق من النتيجة على هاتفك. لن نعيد الإرسال.",
-                ),
+            text = localized.getString(R.string.sharing_unreadable_record_notice),
             tone = HermesBadgeTone.Warning,
         )
     }
@@ -1521,20 +1551,22 @@ internal fun MobileSharingControls(
             }
         }
     unconfirmedAction?.takeUnless { unreadableResults || unconfirmedCoveredByPendingReceipt }?.let { expected ->
-        Text("上次操作或回执未确认。请核对本机日历或应用提醒，手机不会自动重做。")
+        Text(localized.getString(R.string.sharing_unconfirmed_action_notice))
         TextButton(enabled = job == null, onClick = {
             if (readableNow() && ledger.settle(expected)) {
                 unconfirmedAction = null
                 actionStatus = null
             }
-        }) { Text("已自行核对，关闭提示") }
+        }) { Text(localized.getString(R.string.sharing_dismiss_notice)) }
     }
-    activeScope?.let { Text(it.description) }
+    activeScope?.let { Text(it.description(localized)) }
     if (job == null) {
         if (!pendingReceiptIds.isNullOrEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (!registration.withdrawalPending) {
-                    OutlinedButton(onClick = { start(SharingOperation.Verify) }) { Text("核对共享结果") }
+                    OutlinedButton(onClick = { start(SharingOperation.Verify) }) {
+                        Text(localized.getString(R.string.sharing_verify_results))
+                    }
                 }
                 pendingReceiptIds.forEach { receiptId ->
                     val liveDevice = registration.deviceId
@@ -1549,12 +1581,17 @@ internal fun MobileSharingControls(
                     ) {
                         val label =
                             if (verifiedUnverifiable != null) {
-                                "待核回执 $receiptId · ${verifiedUnverifiable.second}"
+                                localized.getString(
+                                    R.string.sharing_pending_receipt_with_reason,
+                                    receiptId,
+                                    verifiedUnverifiable.second,
+                                )
                             } else {
-                                "待核回执 $receiptId"
+                                localized.getString(R.string.sharing_pending_receipt, receiptId)
                             }
                         Text(label, style = MaterialTheme.typography.bodySmall)
                         if (canDismissThisItem && liveDevice != null) {
+                            val dismissCd = localized.getString(R.string.sharing_dismiss_receipt_cd, receiptId)
                             TextButton(
                                 onClick = {
                                     dismissReceiptTarget =
@@ -1570,11 +1607,8 @@ internal fun MobileSharingControls(
                                             reason = verifiedUnverifiable?.second,
                                         )
                                 },
-                                modifier =
-                                    Modifier.semantics {
-                                        contentDescription = "已自行核对，关闭回执 $receiptId 的提示"
-                                    },
-                            ) { Text("已自行核对，关闭此条提示") }
+                                modifier = Modifier.semantics { contentDescription = dismissCd },
+                            ) { Text(localized.getString(R.string.sharing_dismiss_receipt)) }
                         }
                     }
                 }
@@ -1584,13 +1618,17 @@ internal fun MobileSharingControls(
             when {
                 registration.temporaryCleanupPending ->
                     OutlinedButton(onClick = { start(SharingOperation.CleanupTemporary) }) {
-                        Text("重试确认临时登记撤销")
+                        Text(localized.getString(R.string.sharing_retry_temp_cleanup))
                     }
                 registration.permanentWithdrawalPending ->
                     OutlinedButton(onClick = { start(SharingOperation.RetryWithdrawal) }) {
-                        Text("重试确认服务端撤销")
+                        Text(localized.getString(R.string.sharing_retry_server_withdrawal))
                     }
-                else -> Text("当前私聊正在使用临时登记", style = MaterialTheme.typography.bodySmall)
+                else ->
+                    Text(
+                        localized.getString(R.string.sharing_state_temp_in_use),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
             }
         } else if (unreadableResults) {
             if (pairedSubject != null && !registration.paused) {
@@ -1604,16 +1642,16 @@ internal fun MobileSharingControls(
                     registration.setPaused(true)
                     context.stopMobileProfile(account, profile, clearPersisted = false)
                     bgRevision++
-                }) { Text(locale.receiptText("暂停接收", "Pause receiving", "إيقاف الاستقبال مؤقتًا")) }
+                }) { Text(localized.getString(R.string.sharing_stop_pause_receiving)) }
             }
         } else if (hasCorruptedGrantStore) {
             if (availability == SharingAvailability.Ready) {
                 OutlinedButton(onClick = { confirmResetCorrupted = true }) {
-                    Text("重置损坏授权并重新配对（权限从空开始）")
+                    Text(localized.getString(R.string.sharing_reset_corrupted_button))
                 }
             } else {
                 Text(
-                    "授权记录已损坏，本机权限已全部停用。连接器就绪后可手动重置并重新配对。",
+                    localized.getString(R.string.sharing_reset_corrupted_offline_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1622,13 +1660,21 @@ internal fun MobileSharingControls(
             if (needsExplicitRepair) {
                 if (availability == SharingAvailability.Ready) {
                     OutlinedButton(onClick = { start(SharingOperation.Pair) }) {
-                        Text("重新配对本机（权限从空开始）")
+                        Text(localized.getString(R.string.sharing_repair_pair_button))
                     }
                 }
             } else {
                 if (pairedSubject == null && availability == SharingAvailability.Ready) {
                     OutlinedButton(onClick = { start(SharingOperation.Pair) }) {
-                        Text(if (registration.incompletePairing) "重新配对本机" else "配对本机")
+                        Text(
+                            localized.getString(
+                                if (registration.incompletePairing) {
+                                    R.string.sharing_repair_incomplete_button
+                                } else {
+                                    R.string.sharing_pair_button
+                                },
+                            ),
+                        )
                     }
                 } else if (pairedSubject != null) {
                     if (registration.paused) {
@@ -1676,7 +1722,7 @@ internal fun MobileSharingControls(
                                     start(SharingOperation.ListenGrants)
                                 else -> status = "已恢复授权状态，可按需开启权限并开始接收。"
                             }
-                        }) { Text("恢复接收") }
+                        }) { Text(localized.getString(R.string.sharing_resume_receiving)) }
                     } else if (bgServiceRunning || bgStartPending) {
                         OutlinedButton(onClick = {
                             registration.setPaused(true)
@@ -1688,22 +1734,32 @@ internal fun MobileSharingControls(
                                 } else {
                                     "已取消启动并暂停接收，授权已保留，可随时恢复。"
                                 }
-                        }) { Text(if (bgServiceRunning) "暂停后台接收" else "取消启动并暂停") }
+                        }) {
+                            Text(
+                                localized.getString(
+                                    if (bgServiceRunning) {
+                                        R.string.sharing_pause_background
+                                    } else {
+                                        R.string.sharing_cancel_start_pause
+                                    },
+                                ),
+                            )
+                        }
                     } else {
                         if (canSwitchBackground) {
                             OutlinedButton(onClick = { confirmSwitchBgTarget = otherBgSubject }) {
-                                Text("切换到当前 Bot 接收")
+                                Text(localized.getString(R.string.sharing_switch_to_current_bot))
                             }
                         }
                         if (hasActiveV2Grants && availability == SharingAvailability.Ready) {
                             OutlinedButton(onClick = { start(SharingOperation.ListenGrants) }) {
-                                Text("按当前授权开始接收")
+                                Text(localized.getString(R.string.sharing_start_with_grants))
                             }
                         }
                     }
                 }
                 ProfileSettingSwitch(
-                    title = "接收位置请求",
+                    title = localized.getString(R.string.sharing_location_toggle),
                     checked = includeLocation,
                     onCheckedChange = { enabled ->
                         when {
@@ -1717,21 +1773,29 @@ internal fun MobileSharingControls(
                     },
                 )
                 if (includeLocation) {
-                    OutlinedButton(onClick = { listen(null) }) { Text("仅接收位置请求") }
+                    OutlinedButton(onClick = { listen(null) }) {
+                        Text(localized.getString(R.string.sharing_location_only_button))
+                    }
                 }
                 OutlinedButton(onClick = {
                     if (source.permitted()) load() else permission.launch(Manifest.permission.READ_CALENDAR)
-                }) { Text("选择日历 · 仅共享忙闲") }
+                }) { Text(localized.getString(R.string.sharing_select_calendar_busy_free)) }
                 for (calendar in calendars) {
                     OutlinedButton(onClick = { listen(calendar) }) {
-                        Text(if (includeLocation) "开始接收 · ${calendar.name} 和位置" else "开始接收 · ${calendar.name}")
+                        Text(
+                            if (includeLocation) {
+                                localized.getString(R.string.sharing_start_calendar_and_location, calendar.name)
+                            } else {
+                                localized.getString(R.string.sharing_start_calendar_only, calendar.name)
+                            },
+                        )
                     }
                 }
             }
         }
         if (!unreadableResults && (!receipts.hasPending || hasCorruptedGrantStore) && !registration.withdrawalPending) {
             if (availability == null) HermesShimmerList(count = 2, lines = 2)
-            availability?.problem?.let { Text(it) }
+            availability?.localizedProblem(localized)?.let { Text(it) }
             if (availability != null) {
                 val services = account.api.services
                 val target = services.mobileSetupTarget()
@@ -1744,7 +1808,18 @@ internal fun MobileSharingControls(
                         availability = null
                         attempt++
                     },
-                ) { Text(wait ?: if (availability == SharingAvailability.Offline) "手动重连" else "重新检查连接") }
+                ) {
+                    Text(
+                        wait
+                            ?: localized.getString(
+                                if (availability == SharingAvailability.Offline) {
+                                    R.string.sharing_manual_reconnect
+                                } else {
+                                    R.string.sharing_recheck_connection
+                                },
+                            ),
+                    )
+                }
             }
             if (!hasCorruptedGrantStore && !receipts.hasPending && !needsExplicitRepair && unconfirmedAction == null) {
                 MobileActionControls(chat != null && availability == SharingAvailability.Ready, checking = availability == null) { scope ->
@@ -1781,13 +1856,15 @@ internal fun MobileSharingControls(
                 )
         if (canPermanentRevoke) {
             TextButton(onClick = { confirmWithdraw = true }) {
-                Text("永久撤销此 Bot 的手机授权")
+                Text(localized.getString(R.string.sharing_permanent_revoke_button))
             }
         }
         if (previous != null && !legacy.withdrawn) {
-            TextButton(onClick = { showPrevious = true }) { Text("撤销旧版共享权限") }
+            TextButton(onClick = { showPrevious = true }) {
+                Text(localized.getString(R.string.sharing_revoke_legacy_button))
+            }
         }
-        SettingsSectionHeader("共享文件夹")
+        SettingsSectionHeader(localized.getString(R.string.sharing_folders_section))
         val guidance = storageChannelGuidance(StorageDistributionChannel.DIRECT_SIDELOAD_OR_ENTERPRISE)
         Text(guidance.explanation, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         folderStatus?.let {
@@ -1826,7 +1903,7 @@ internal fun MobileSharingControls(
                         folderStatus = "无法打开系统文件选择器。"
                     }
                 },
-            ) { Text("添加授权文件夹") }
+            ) { Text(localized.getString(R.string.sharing_add_folder)) }
             TextButton(onClick = {
                 val launcher = AndroidSystemPermissionLauncher(context)
                 val plan =
@@ -1839,17 +1916,26 @@ internal fun MobileSharingControls(
                     folderStatus = result.reason
                 }
             }) {
-                Text(if (allFilesGranted) "所有文件权限：已开启" else "前往所有文件权限")
+                Text(
+                    localized.getString(
+                        if (allFilesGranted) R.string.sharing_all_files_on else R.string.sharing_all_files_open,
+                    ),
+                )
             }
         }
         for (folder in grantedFolders) {
             Row(modifier = Modifier.fillMaxWidth()) {
+                val modeLabel =
+                    localized.getString(
+                        if (folder.writable) R.string.sharing_folder_rw else R.string.sharing_folder_ro,
+                    )
                 Text(
-                    "${folder.label} · ${if (folder.writable) "读写" else "只读"}",
+                    localized.getString(R.string.sharing_folder_row, folder.label, modeLabel),
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.weight(1f),
                 )
                 if (folder.writable) {
+                    val downgradeCd = localized.getString(R.string.sharing_folder_downgrade_cd, folder.label)
                     TextButton(
                         onClick = {
                             val folders = PhoneFolders(context)
@@ -1872,12 +1958,10 @@ internal fun MobileSharingControls(
                             syncFolderChangeToGrants(remainingFolders = remaining)
                             folderStatus = "已将「${folder.label}」降为只读"
                         },
-                        modifier =
-                            Modifier.semantics {
-                                contentDescription = "将「${folder.label}」文件夹改为只读"
-                            },
-                    ) { Text("改只读") }
+                        modifier = Modifier.semantics { contentDescription = downgradeCd },
+                    ) { Text(localized.getString(R.string.sharing_folder_downgrade)) }
                 }
+                val revokeCd = localized.getString(R.string.sharing_folder_revoke_cd, folder.label)
                 TextButton(
                     onClick = {
                         val folders = PhoneFolders(context)
@@ -1900,18 +1984,17 @@ internal fun MobileSharingControls(
                         syncFolderChangeToGrants(removedTreeUri = folder.treeUri, remainingFolders = remaining)
                         folderStatus = "已撤销「${folder.label}」目录授权"
                     },
-                    modifier =
-                        Modifier.semantics {
-                            contentDescription = "撤销「${folder.label}」文件夹授权"
-                        },
-                ) { Text("撤销") }
+                    modifier = Modifier.semantics { contentDescription = revokeCd },
+                ) { Text(localized.getString(R.string.sharing_folder_revoke)) }
             }
         }
         MobilePushCheck(account, profile, availability == SharingAvailability.Ready) {
             MobileSharingSession(context, account, profile, null, source).checkServerPush()
         }
     } else {
-        OutlinedButton(onClick = { stop(explicitUserStop = true) }) { Text(operation.stopLabel) }
+        OutlinedButton(onClick = { stop(explicitUserStop = true) }) {
+            Text(localized.getString(operation.stopLabelRes))
+        }
     }
     MobileReminderList(account, profile, verifiedProfile)
     val secureProps = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
@@ -1934,9 +2017,16 @@ internal fun MobileSharingControls(
         val choiceHasPersistentBgGrant =
             hasPersistentBackgroundGrant(grantStore, pairedSubject, scope = choice.scope)
         SettingsConfirmDialog(
-            title = "选择 $profile 的私聊",
-            confirmLabel = if (choiceHasPersistentGrant) "前往私聊并持续接收" else "前往私聊",
-            cancelLabel = "取消",
+            title = localized.getString(R.string.sharing_chat_select_title, profile),
+            confirmLabel =
+                localized.getString(
+                    if (choiceHasPersistentGrant) {
+                        R.string.sharing_chat_select_confirm_persistent
+                    } else {
+                        R.string.sharing_chat_select_confirm
+                    },
+                ),
+            cancelLabel = localized.getString(R.string.sharing_cancel),
             confirmEnabled = chat != null && plan?.available() == true && availability == SharingAvailability.Ready,
             properties = secureProps,
             body = {
@@ -1960,11 +2050,9 @@ internal fun MobileSharingControls(
                                     canSwitchBackground = canSwitchBackground,
                                 )
                             choiceHasPersistentGrant ->
-                                "已启用持续前台授权登记。当前仅在应用前台接收申请，离开或锁屏后会暂停接收，随时可恢复或永久撤销。"
+                                localized.getString(R.string.sharing_chat_select_persistent_fg)
                             else ->
-                                "新私聊会保留原稿，先打开此 Bot 的新私聊草稿。\n\n" +
-                                    "当前仅在所选私聊前台接收申请，每次操作都会单独确认。结果将返回发起申请的会话。\n\n" +
-                                    "离开私聊、锁屏或停止后尝试撤销临时登记；已设置的日程和提醒会保留。"
+                                localized.getString(R.string.sharing_chat_select_temp_notice)
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2018,10 +2106,15 @@ internal fun MobileSharingControls(
     }
     replacing?.let { next ->
         SettingsConfirmDialog(
-            title = "替换 $profile 的共享范围？",
-            impact = "${account.api.origin.host}\n\n${next.description}\n\n原有请求和结果可能失效。",
-            confirmLabel = "替换并接收",
-            cancelLabel = "取消",
+            title = localized.getString(R.string.sharing_replace_title, profile),
+            impact =
+                localized.getString(
+                    R.string.sharing_replace_impact,
+                    account.api.origin.host,
+                    next.description(localized),
+                ),
+            confirmLabel = localized.getString(R.string.sharing_replace_confirm),
+            cancelLabel = localized.getString(R.string.sharing_cancel),
             properties = secureProps,
             onConfirm = {
                 replacing = null
@@ -2032,12 +2125,16 @@ internal fun MobileSharingControls(
     }
     if (showPrevious) {
         SettingsConfirmDialog(
-            title = "撤销旧版共享权限？",
+            title = localized.getString(R.string.sharing_legacy_revoke_title),
             impact =
-                "${account.api.origin.host} · ${account.api.authProvider.orEmpty()} · $profile\n" +
-                    "仅在此前用同一账号向此 Bot 共享过日历时继续。服务器可能保留或新增一条没有权限的设备记录。",
-            confirmLabel = "撤销",
-            cancelLabel = "取消",
+                localized.getString(
+                    R.string.sharing_legacy_revoke_impact,
+                    account.api.origin.host,
+                    account.api.authProvider.orEmpty(),
+                    profile,
+                ),
+            confirmLabel = localized.getString(R.string.sharing_folder_revoke),
+            cancelLabel = localized.getString(R.string.sharing_cancel),
             destructive = true,
             properties = secureProps,
             onConfirm = {
@@ -2054,10 +2151,18 @@ internal fun MobileSharingControls(
         val from = format.format(Instant.ofEpochMilli(range.start))
         val until = format.format(Instant.ofEpochMilli(range.end))
         SettingsConfirmDialog(
-            title = "向 $profile 共享本次忙闲？",
-            impact = "${account.api.origin.host} · ${request.calendar}\n$from\n至 $until\n仅发送忙闲和时区 · $seconds 秒",
-            confirmLabel = "仅允许这次",
-            cancelLabel = "拒绝",
+            title = localized.getString(R.string.sharing_calendar_consent_title, profile),
+            impact =
+                localized.getString(
+                    R.string.sharing_calendar_consent_impact,
+                    account.api.origin.host,
+                    request.calendar,
+                    from,
+                    until,
+                    seconds,
+                ),
+            confirmLabel = localized.getString(R.string.sharing_allow_once),
+            cancelLabel = localized.getString(R.string.sharing_action_deny),
             confirmEnabled = seconds > 0L,
             properties = secureProps,
             onConfirm = { request.decision.complete(true) },
@@ -2066,18 +2171,18 @@ internal fun MobileSharingControls(
     }
     pendingDelivery?.takeUnless { unreadableResults }?.let { prompt ->
         SettingsConfirmDialog(
-            title = "服务器还没有确认结果",
-            confirmLabel = "发送原结果",
-            cancelLabel = "关闭",
+            title = localized.getString(R.string.sharing_delivery_unconfirmed_title),
+            confirmLabel = localized.getString(R.string.sharing_delivery_resend_confirm),
+            cancelLabel = localized.getString(R.string.sharing_close),
             properties = secureProps,
             body = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("${account.api.origin.host} · $profile · ${prompt.capability.label}")
-                    Text("手机操作已完成。再次发送原结果不会重做操作，可能触发后续通知。")
-                    Text("关闭后只能核对回执。")
+                    Text(localized.getString(R.string.sharing_delivery_done_notice))
+                    Text(localized.getString(R.string.sharing_delivery_close_hint))
                     TextButton(onClick = {
                         prompt.choice.complete(if (readableNow()) ResultDeliveryChoice.CHECK else ResultDeliveryChoice.CANCEL)
-                    }) { Text("仅核对") }
+                    }) { Text(localized.getString(R.string.sharing_delivery_check_only)) }
                 }
             },
             onConfirm = {
@@ -2088,9 +2193,9 @@ internal fun MobileSharingControls(
     }
     confirmSwitchBgTarget?.let { target ->
         SettingsConfirmDialog(
-            title = "切换到 $profile 后台接收？",
-            confirmLabel = "确认切换",
-            cancelLabel = "取消",
+            title = localized.getString(R.string.sharing_switch_bg_title, profile),
+            confirmLabel = localized.getString(R.string.sharing_switch_bg_confirm),
+            cancelLabel = localized.getString(R.string.sharing_cancel),
             properties = secureProps,
             body = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -2101,20 +2206,18 @@ internal fun MobileSharingControls(
                             pendingStartSubject = pendingBgSubject,
                             currentBindingSubject = currentBgBindingSubject,
                         )
-                    val stopLine =
+                    val stopLineRes =
                         when (targetState) {
-                            BackgroundHolderRuntimeState.RUNNING ->
-                                "• 将停止「${target.botProfile}」当前的后台接收与进行中任务\n"
-                            BackgroundHolderRuntimeState.START_REQUESTED ->
-                                "• 将取消「${target.botProfile}」正在进行的后台启动\n"
+                            BackgroundHolderRuntimeState.RUNNING -> R.string.sharing_switch_bg_stop_running
+                            BackgroundHolderRuntimeState.START_REQUESTED -> R.string.sharing_switch_bg_stop_starting
                             BackgroundHolderRuntimeState.BOUND_IDLE, BackgroundHolderRuntimeState.NONE ->
-                                "• 将替换「${target.botProfile}」当前的后台绑定（当前尚未运行）\n"
+                                R.string.sharing_switch_bg_stop_idle
                         }
+                    val stopLine = localized.getString(stopLineRes, target.botProfile)
                     Text(
                         "${account.api.origin.host} · $profile\n\n" +
                             stopLine +
-                            "• 不会删除「${target.botProfile}」已保存的授权规则，也不会合并权限\n" +
-                            "• 确认后将尝试启动「$profile」的后台接收",
+                            localized.getString(R.string.sharing_switch_bg_keep_rules, target.botProfile, profile),
                     )
                 }
             },
@@ -2128,32 +2231,38 @@ internal fun MobileSharingControls(
     if (confirmResetCorrupted && pendingReceiptIds != null) {
         val pendingNote =
             if (pendingReceiptIds.isNotEmpty()) {
-                "\n• 同时作废 ${pendingReceiptIds.size} 条旧待核回执，未确认操作不会重做或重发"
+                localized.resources.getQuantityString(
+                    R.plurals.sharing_reset_corrupted_pending_bullet,
+                    pendingReceiptIds.size,
+                    pendingReceiptIds.size,
+                )
             } else {
                 ""
             }
         val folderNote =
             if (grantedFolders.isNotEmpty()) {
-                "\n• 不影响已单独管理的 ${grantedFolders.size} 个共享文件夹"
+                localized.resources.getQuantityString(
+                    R.plurals.sharing_reset_corrupted_folder_bullet,
+                    grantedFolders.size,
+                    grantedFolders.size,
+                )
             } else {
                 ""
             }
         SettingsConfirmDialog(
-            title = "重置 $profile 的已损坏授权记录？",
-            confirmLabel = "确认重置并配对",
-            cancelLabel = "取消",
+            title = localized.getString(R.string.sharing_reset_corrupted_title, profile),
+            confirmLabel = localized.getString(R.string.sharing_reset_corrupted_confirm),
+            cancelLabel = localized.getString(R.string.sharing_cancel),
             destructive = true,
             properties = secureProps,
             body = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(
-                        "${account.api.origin.host} · $profile\n\n" +
-                            "• 仅重置当前服务器上的「$profile」在本机的已损坏授权记录\n" +
-                            "• 立即停止此 Bot 当前所有进行中请求，不会恢复旧授权" +
+                        localized.getString(R.string.sharing_reset_corrupted_body_head, account.api.origin.host, profile) +
                             pendingNote +
-                            "\n• 向服务器重新完成空权限配对，所有手机权限从空开始" +
+                            localized.getString(R.string.sharing_reset_corrupted_body_mid) +
                             folderNote +
-                            "\n• 不影响其他 Bot、其他账号或其他服务器；若配对失败可稍后重试",
+                            localized.getString(R.string.sharing_reset_corrupted_body_tail),
                     )
                 }
             },
@@ -2166,36 +2275,43 @@ internal fun MobileSharingControls(
     }
     if (confirmWithdraw) {
         val folderNote =
-            if (grantedFolders.isNotEmpty()) "\n• 同时收回此 Bot 的 ${grantedFolders.size} 个共享文件夹（不影响其他 Bot 或账号）" else ""
-        val pendingNote =
-            if (receipts.hasPending || unconfirmedAction != null) {
-                "\n• 当前有未确认的操作或回执记录，撤销后将保留核对记录，不会代你重做"
+            if (grantedFolders.isNotEmpty()) {
+                localized.resources.getQuantityString(
+                    R.plurals.sharing_withdraw_folder_bullet,
+                    grantedFolders.size,
+                    grantedFolders.size,
+                )
             } else {
                 ""
             }
+        val pendingNote =
+            if (receipts.hasPending || unconfirmedAction != null) {
+                localized.getString(R.string.sharing_withdraw_pending_bullet)
+            } else {
+                ""
+            }
+        val tailBullet =
+            localized.getString(
+                if (unreadableResults) {
+                    R.string.sharing_withdraw_unreadable_bullet
+                } else {
+                    R.string.sharing_withdraw_normal_bullet
+                },
+            )
         SettingsConfirmDialog(
-            title = "永久撤销 $profile 的手机授权？",
-            confirmLabel = "确认永久撤销",
-            cancelLabel = "取消",
+            title = localized.getString(R.string.sharing_withdraw_title, profile),
+            confirmLabel = localized.getString(R.string.sharing_withdraw_confirm),
+            cancelLabel = localized.getString(R.string.sharing_cancel),
             destructive = true,
             properties = secureProps,
             body = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(
-                        "${account.api.origin.host} · $profile\n\n" +
-                            "• 立即停止本机接收与后台运行，清空此 Bot 的全部手机权限" +
+                        localized.getString(R.string.sharing_withdraw_body_head, account.api.origin.host, profile) +
                             folderNote +
                             pendingNote +
-                            "\n• 若当前离线，本机立即失效，联网后可再确认服务器撤销\n" +
-                            if (unreadableResults) {
-                                locale.receiptText(
-                                    "• 记录无法读取时不能重新配对。以后重新配对时，所有权限都会从空开始。",
-                                    "• Pairing is blocked while the record is unreadable. A new pairing starts with no access.",
-                                    "• يتعذّر الإقران ما دام السجل غير مقروء. يبدأ أي إقران جديد بلا أذونات.",
-                                )
-                            } else {
-                                "• 撤销后需手动重新配对，且所有权限都会从空开始"
-                            },
+                            localized.getString(R.string.sharing_withdraw_offline_bullet) +
+                            tailBullet,
                     )
                 }
             },
@@ -2208,14 +2324,13 @@ internal fun MobileSharingControls(
     }
     dismissReceiptTarget?.let { target ->
         SettingsConfirmDialog(
-            title = "关闭此条未确认回执提示？",
+            title = localized.getString(R.string.sharing_dismiss_receipt_title),
             impact =
-                "回执编号：${target.receiptId}" +
-                    (target.reason?.let { "\n原因：$it" } ?: "") +
-                    "\n\n仅在你已自行检查手机日历或应用提醒后关闭。" +
-                    "此操作不会把该条视为已确认成功，不会重做或重发旧操作，也不影响其他待核回执、暂停状态、目录或授权。",
-            confirmLabel = "确认关闭",
-            cancelLabel = "取消",
+                localized.getString(R.string.sharing_dismiss_receipt_id, target.receiptId) +
+                    (target.reason?.let { localized.getString(R.string.sharing_dismiss_receipt_reason, it) } ?: "") +
+                    localized.getString(R.string.sharing_dismiss_receipt_body),
+            confirmLabel = localized.getString(R.string.sharing_dismiss_receipt_confirm),
+            cancelLabel = localized.getString(R.string.sharing_cancel),
             properties = secureProps,
             onConfirm = {
                 dismissReceiptTarget = null

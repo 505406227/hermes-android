@@ -8,9 +8,12 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Resources
 import android.net.Uri
 import android.os.Build
+import androidx.annotation.PluralsRes
 import androidx.annotation.RequiresApi
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -79,87 +82,92 @@ private val REDUNDANT_ATTENTION_LABELS: Set<String> =
  * Localized, privacy-safe copy for Live Progress notifications, channels, and jump notices.
  */
 internal object AgentProgressCopy {
-    private fun effectiveLocale(locale: HermesLocale): HermesLocale =
-        when (locale) {
-            HermesLocale.SYSTEM, HermesLocale.ZH_CN -> HermesLocale.ZH_CN
-            HermesLocale.AR -> HermesLocale.AR
-            else -> HermesLocale.EN
-        }
+    @Volatile
+    private var boundContext: Context? = null
 
-    fun channelName(locale: HermesLocale): String =
-        when (effectiveLocale(locale)) {
-            HermesLocale.ZH_CN -> "任务实时进度"
-            HermesLocale.AR -> "التقدم المباشر للمهام"
-            else -> "Live task progress"
+    internal fun bindContext(context: Context) {
+        val app = runCatching { context.applicationContext ?: context }.getOrDefault(context)
+        if (runCatching { app.resources != null }.getOrDefault(false)) {
+            boundContext = app
         }
+    }
 
-    fun channelDescription(locale: HermesLocale): String =
-        when (effectiveLocale(locale)) {
-            HermesLocale.ZH_CN -> "显示正在运行的 Hermes Agent 阶段、工具调用计数和待处理状态"
-            HermesLocale.AR -> "يعرض مراحل Hermes Agent النشطة وعدد استدعاءات الأدوات والحالات التي تنتظر مراجعتك"
-            else -> "Shows active Hermes Agent stages, tool call counts, and items needing your attention"
-        }
+    private fun resolveResources(
+        locale: HermesLocale,
+        context: Context?,
+    ): Resources? {
+        val candidate = context ?: boundContext ?: return null
+        return runCatching { candidate.forHermesLocale(locale).resources }.getOrNull()
+    }
+
+    private fun str(
+        locale: HermesLocale,
+        context: Context?,
+        @StringRes resId: Int,
+        fallback: String,
+    ): String = resolveResources(locale, context)?.getString(resId) ?: fallback
+
+    private fun str(
+        locale: HermesLocale,
+        context: Context?,
+        @StringRes resId: Int,
+        fallback: String,
+        vararg args: Any,
+    ): String =
+        resolveResources(locale, context)?.getString(resId, *args)
+            ?: String.format(Locale.ENGLISH, fallback, *args)
+
+    private fun qty(
+        locale: HermesLocale,
+        context: Context?,
+        @PluralsRes resId: Int,
+        count: Int,
+        fallbackOne: String,
+        fallbackOther: String,
+    ): String =
+        resolveResources(locale, context)?.getQuantityString(resId, count, count)
+            ?: String.format(Locale.ENGLISH, if (count == 1) fallbackOne else fallbackOther, count)
+
+    fun channelName(
+        locale: HermesLocale,
+        context: Context? = null,
+    ): String = str(locale, context, R.string.progress_channel_name, "Live task progress")
+
+    fun channelDescription(
+        locale: HermesLocale,
+        context: Context? = null,
+    ): String =
+        str(
+            locale,
+            context,
+            R.string.progress_channel_description,
+            "Shows active Hermes Agent stages, tool call counts, and items needing your attention",
+        )
 
     fun stageLabel(
         stage: AgentLiveStage,
         locale: HermesLocale,
+        context: Context? = null,
     ): String =
-        when (effectiveLocale(locale)) {
-            HermesLocale.ZH_CN ->
-                when (stage) {
-                    AgentLiveStage.THINKING -> "思考中"
-                    AgentLiveStage.TOOL -> "执行工具"
-                    AgentLiveStage.WRITING -> "生成回复"
-                    AgentLiveStage.WAITING -> "等待处理"
-                    AgentLiveStage.IDLE -> "空闲"
-                }
-            HermesLocale.AR ->
-                when (stage) {
-                    AgentLiveStage.THINKING -> "يفكّر"
-                    AgentLiveStage.TOOL -> "يشغّل الأدوات"
-                    AgentLiveStage.WRITING -> "يكتب الرد"
-                    AgentLiveStage.WAITING -> "بانتظار الإجراء"
-                    AgentLiveStage.IDLE -> "خامل"
-                }
-            else ->
-                when (stage) {
-                    AgentLiveStage.THINKING -> "Thinking"
-                    AgentLiveStage.TOOL -> "Running tools"
-                    AgentLiveStage.WRITING -> "Writing reply"
-                    AgentLiveStage.WAITING -> "Waiting"
-                    AgentLiveStage.IDLE -> "Idle"
-                }
+        when (stage) {
+            AgentLiveStage.THINKING -> str(locale, context, R.string.progress_stage_thinking, "Thinking")
+            AgentLiveStage.TOOL -> str(locale, context, R.string.progress_stage_tool, "Running tools")
+            AgentLiveStage.WRITING -> str(locale, context, R.string.progress_stage_writing, "Writing reply")
+            AgentLiveStage.WAITING -> str(locale, context, R.string.progress_stage_waiting, "Waiting")
+            AgentLiveStage.IDLE -> str(locale, context, R.string.progress_stage_idle, "Idle")
         }
 
     private fun stageChip(
         stage: AgentLiveStage,
         locale: HermesLocale,
+        context: Context?,
     ): String =
-        when (effectiveLocale(locale)) {
-            HermesLocale.ZH_CN ->
-                when (stage) {
-                    AgentLiveStage.THINKING -> "思考中"
-                    AgentLiveStage.TOOL -> "调用工具"
-                    AgentLiveStage.WRITING -> "回复中"
-                    AgentLiveStage.WAITING -> "待处理"
-                    AgentLiveStage.IDLE -> "空闲"
-                }
-            HermesLocale.AR ->
-                when (stage) {
-                    AgentLiveStage.THINKING -> "يفكّر"
-                    AgentLiveStage.TOOL -> "أدوات"
-                    AgentLiveStage.WRITING -> "يكتب"
-                    AgentLiveStage.WAITING -> "معلّق"
-                    AgentLiveStage.IDLE -> "خامل"
-                }
-            else ->
-                when (stage) {
-                    AgentLiveStage.THINKING -> "Thinking"
-                    AgentLiveStage.TOOL -> "Running tools"
-                    AgentLiveStage.WRITING -> "Writing"
-                    AgentLiveStage.WAITING -> "Pending"
-                    AgentLiveStage.IDLE -> "Idle"
-                }
+        when (stage) {
+            AgentLiveStage.THINKING -> str(locale, context, R.string.progress_chip_thinking, "Thinking")
+            AgentLiveStage.TOOL -> str(locale, context, R.string.progress_chip_tool, "Running tools")
+            AgentLiveStage.WRITING -> str(locale, context, R.string.progress_chip_writing, "Writing")
+            AgentLiveStage.WAITING -> str(locale, context, R.string.progress_chip_waiting, "Pending")
+            AgentLiveStage.IDLE -> str(locale, context, R.string.progress_chip_idle, "Idle")
         }
 
     fun stopLabel(
@@ -170,14 +178,16 @@ internal object AgentProgressCopy {
     fun toolCallsLabel(
         count: Int,
         locale: HermesLocale,
+        context: Context? = null,
     ): String =
-        when (effectiveLocale(locale)) {
-            HermesLocale.ZH_CN -> "已调用 $count 次工具"
-            HermesLocale.AR ->
-                if (count == 1) "استدعاء أداة واحد" else "$count استدعاءات أدوات"
-            else ->
-                if (count == 1) "1 tool call" else "$count tool calls"
-        }
+        qty(
+            locale = locale,
+            context = context,
+            resId = R.plurals.progress_tool_calls,
+            count = count,
+            fallbackOne = "%1\$d tool call",
+            fallbackOther = "%1\$d tool calls",
+        )
 
     fun shortCriticalText(
         attentionCount: Int,
@@ -186,50 +196,40 @@ internal object AgentProgressCopy {
         leadStage: AgentLiveStage,
         leadAttentionKind: AgentAttentionKind,
         locale: HermesLocale,
+        context: Context? = null,
     ): String {
-        val eff = effectiveLocale(locale)
         val raw =
             when {
                 attentionCount == 1 ->
                     when (leadAttentionKind) {
                         AgentAttentionKind.APPROVAL ->
-                            when (eff) {
-                                HermesLocale.ZH_CN -> "1 待确认"
-                                HermesLocale.AR -> "1 للتأكيد"
-                                else -> "1 to confirm"
-                            }
+                            str(locale, context, R.string.progress_short_one_approval, "1 to confirm")
                         AgentAttentionKind.CLARIFICATION ->
-                            when (eff) {
-                                HermesLocale.ZH_CN -> "1 待回答"
-                                HermesLocale.AR -> "سؤال واحد"
-                                else -> "1 question"
-                            }
+                            str(locale, context, R.string.progress_short_one_clarification, "1 question")
                         AgentAttentionKind.GENERIC, AgentAttentionKind.NONE ->
-                            when (eff) {
-                                HermesLocale.ZH_CN -> "1 待处理"
-                                HermesLocale.AR -> "1 معلّق"
-                                else -> "1 pending"
-                            }
+                            str(locale, context, R.string.progress_short_one_generic, "1 pending")
                     }
                 attentionCount > 1 ->
-                    when (eff) {
-                        HermesLocale.ZH_CN -> "$attentionCount 待处理"
-                        HermesLocale.AR -> "$attentionCount معلّقة"
-                        else -> "$attentionCount pending"
-                    }
+                    qty(
+                        locale = locale,
+                        context = context,
+                        resId = R.plurals.progress_short_attention,
+                        count = attentionCount,
+                        fallbackOne = "%1\$d pending",
+                        fallbackOther = "%1\$d pending",
+                    )
                 totalToolCalls > 0 && leadStage == AgentLiveStage.TOOL ->
-                    when (eff) {
-                        HermesLocale.ZH_CN -> "工具 ×$totalToolCalls"
-                        HermesLocale.AR -> "أدوات ×$totalToolCalls"
-                        else -> "Tools ×$totalToolCalls"
-                    }
+                    str(locale, context, R.string.progress_short_tools_count, "Tools ×%1\$d", totalToolCalls)
                 runningOnlyCount > 1 ->
-                    when (eff) {
-                        HermesLocale.ZH_CN -> "$runningOnlyCount 运行中"
-                        HermesLocale.AR -> "$runningOnlyCount قيد التشغيل"
-                        else -> "$runningOnlyCount running"
-                    }
-                else -> stageChip(leadStage, eff)
+                    qty(
+                        locale = locale,
+                        context = context,
+                        resId = R.plurals.progress_short_running,
+                        count = runningOnlyCount,
+                        fallbackOne = "%1\$d running",
+                        fallbackOther = "%1\$d running",
+                    )
+                else -> stageChip(leadStage, locale, context)
             }
         return raw.take(20)
     }
@@ -239,63 +239,81 @@ internal object AgentProgressCopy {
         attentionCount: Int,
         runningOnlyCount: Int,
         locale: HermesLocale,
-    ): String {
-        val eff = effectiveLocale(locale)
-        return when {
+        context: Context? = null,
+    ): String =
+        when {
             attentionCount == 1 && runningOnlyCount == 0 ->
                 when (lead.attentionKind) {
                     AgentAttentionKind.APPROVAL ->
-                        when (eff) {
-                            HermesLocale.ZH_CN -> "Hermes · 需要你确认"
-                            HermesLocale.AR -> "Hermes · بانتظار تأكيدك"
-                            else -> "Hermes · Needs your confirmation"
-                        }
+                        str(locale, context, R.string.progress_title_confirm, "Hermes · Needs your confirmation")
                     AgentAttentionKind.CLARIFICATION ->
-                        when (eff) {
-                            HermesLocale.ZH_CN -> "Hermes · 有个问题等你回答"
-                            HermesLocale.AR -> "Hermes · سؤال بانتظار إجابتك"
-                            else -> "Hermes · Waiting for your answer"
-                        }
+                        str(locale, context, R.string.progress_title_answer, "Hermes · Waiting for your answer")
                     AgentAttentionKind.GENERIC, AgentAttentionKind.NONE ->
-                        when (eff) {
-                            HermesLocale.ZH_CN -> "Hermes · 需要你处理"
-                            HermesLocale.AR -> "Hermes · يتطلب انتباهك"
-                            else -> "Hermes · Needs your attention"
-                        }
+                        str(locale, context, R.string.progress_title_attention, "Hermes · Needs your attention")
                 }
-            attentionCount > 0 && runningOnlyCount > 0 ->
-                when (eff) {
-                    HermesLocale.ZH_CN -> "Hermes · $attentionCount 项待处理 · $runningOnlyCount 个运行中"
-                    HermesLocale.AR -> "Hermes · $attentionCount بانتظار الإجراء · $runningOnlyCount قيد التشغيل"
-                    else -> {
-                        val verb = if (attentionCount == 1) "needs" else "need"
-                        "Hermes · $attentionCount $verb attention · $runningOnlyCount running"
-                    }
-                }
+            attentionCount > 0 && runningOnlyCount > 0 -> {
+                val attentionPart =
+                    qty(
+                        locale = locale,
+                        context = context,
+                        resId = R.plurals.progress_attention_count_part,
+                        count = attentionCount,
+                        fallbackOne = "%1\$d needs attention",
+                        fallbackOther = "%1\$d need attention",
+                    )
+                val runningPart =
+                    qty(
+                        locale = locale,
+                        context = context,
+                        resId = R.plurals.progress_running_count_part,
+                        count = runningOnlyCount,
+                        fallbackOne = "%1\$d running",
+                        fallbackOther = "%1\$d running",
+                    )
+                str(
+                    locale,
+                    context,
+                    R.string.progress_title_attention_and_running,
+                    "Hermes · %1\$s · %2\$s",
+                    attentionPart,
+                    runningPart,
+                )
+            }
             attentionCount > 1 ->
-                when (eff) {
-                    HermesLocale.ZH_CN -> "Hermes · $attentionCount 项待处理"
-                    HermesLocale.AR -> "Hermes · $attentionCount عناصر بانتظار الإجراء"
-                    else -> "Hermes · $attentionCount items need attention"
-                }
+                qty(
+                    locale = locale,
+                    context = context,
+                    resId = R.plurals.progress_title_attention_items,
+                    count = attentionCount,
+                    fallbackOne = "Hermes · %1\$d item needs attention",
+                    fallbackOther = "Hermes · %1\$d items need attention",
+                )
             runningOnlyCount > 1 ->
-                when (eff) {
-                    HermesLocale.ZH_CN -> "Hermes · $runningOnlyCount 个任务运行中"
-                    HermesLocale.AR -> "Hermes · $runningOnlyCount مهام قيد التشغيل"
-                    else -> "Hermes · $runningOnlyCount tasks running"
-                }
+                qty(
+                    locale = locale,
+                    context = context,
+                    resId = R.plurals.progress_title_running_tasks,
+                    count = runningOnlyCount,
+                    fallbackOne = "Hermes · %1\$d task running",
+                    fallbackOther = "Hermes · %1\$d tasks running",
+                )
             else -> {
-                val stageText = stageLabel(lead.stage, eff)
+                val stageText = stageLabel(lead.stage, locale, context)
                 val showBot = !lead.agentLabel.equals("Hermes", ignoreCase = true)
-                when (eff) {
-                    HermesLocale.ZH_CN ->
-                        if (showBot) "Hermes · ${lead.agentLabel} $stageText" else "Hermes · $stageText"
-                    else ->
-                        if (showBot) "Hermes · ${lead.agentLabel} · $stageText" else "Hermes · $stageText"
+                if (showBot) {
+                    str(
+                        locale,
+                        context,
+                        R.string.progress_title_single_bot,
+                        "Hermes · %1\$s · %2\$s",
+                        lead.agentLabel,
+                        stageText,
+                    )
+                } else {
+                    str(locale, context, R.string.progress_title_single, "Hermes · %1\$s", stageText)
                 }
             }
         }
-    }
 
     fun text(
         lead: AgentProgressEntry,
@@ -305,8 +323,8 @@ internal object AgentProgressCopy {
         totalToolCalls: Int,
         progressPercent: Int?,
         locale: HermesLocale,
+        context: Context? = null,
     ): String {
-        val eff = effectiveLocale(locale)
         val customAttention =
             lead.attentionLabel
                 ?.trim()
@@ -317,65 +335,84 @@ internal object AgentProgressCopy {
                 when {
                     attentionCount == 1 && runningOnlyCount == 0 -> {
                         if (showBot) add(lead.agentLabel)
-                        if (totalToolCalls > 0) add(toolCallsLabel(totalToolCalls, eff))
+                        if (totalToolCalls > 0) add(toolCallsLabel(totalToolCalls, locale, context))
                         val cue =
                             customAttention
                                 ?: when (lead.attentionKind) {
                                     AgentAttentionKind.CLARIFICATION ->
-                                        when (eff) {
-                                            HermesLocale.ZH_CN -> "点击回到原会话回答"
-                                            HermesLocale.AR -> "انقر للإجابة في المحادثة الأصلية"
-                                            else -> "Tap to answer in the original chat"
-                                        }
+                                        str(
+                                            locale,
+                                            context,
+                                            R.string.progress_text_tap_answer,
+                                            "Tap to answer in the original chat",
+                                        )
                                     AgentAttentionKind.APPROVAL,
                                     AgentAttentionKind.GENERIC,
                                     AgentAttentionKind.NONE,
                                     ->
-                                        when (eff) {
-                                            HermesLocale.ZH_CN -> "点击回到原会话处理"
-                                            HermesLocale.AR -> "انقر للمراجعة في المحادثة الأصلية"
-                                            else -> "Tap to review in the original chat"
-                                        }
+                                        str(
+                                            locale,
+                                            context,
+                                            R.string.progress_text_tap_review,
+                                            "Tap to review in the original chat",
+                                        )
                                 }
                         add(cue)
                     }
                     attentionCount > 0 -> {
                         val leadCue =
-                            customAttention?.let { "${lead.agentLabel} · $it" }
-                                ?: when (lead.attentionKind) {
+                            if (customAttention != null) {
+                                str(
+                                    locale,
+                                    context,
+                                    R.string.progress_text_custom_attention,
+                                    "%1\$s · %2\$s",
+                                    lead.agentLabel,
+                                    customAttention,
+                                )
+                            } else {
+                                when (lead.attentionKind) {
                                     AgentAttentionKind.APPROVAL ->
-                                        when (eff) {
-                                            HermesLocale.ZH_CN -> "${lead.agentLabel} 需要确认"
-                                            HermesLocale.AR -> "${lead.agentLabel} بانتظار التأكيد"
-                                            else -> "${lead.agentLabel} needs confirmation"
-                                        }
+                                        str(
+                                            locale,
+                                            context,
+                                            R.string.progress_text_lead_approval,
+                                            "%1\$s needs confirmation",
+                                            lead.agentLabel,
+                                        )
                                     AgentAttentionKind.CLARIFICATION ->
-                                        when (eff) {
-                                            HermesLocale.ZH_CN -> "${lead.agentLabel} 等待回答"
-                                            HermesLocale.AR -> "${lead.agentLabel} بانتظار إجابتك"
-                                            else -> "${lead.agentLabel} waiting for your answer"
-                                        }
+                                        str(
+                                            locale,
+                                            context,
+                                            R.string.progress_text_lead_clarification,
+                                            "%1\$s waiting for your answer",
+                                            lead.agentLabel,
+                                        )
                                     AgentAttentionKind.GENERIC, AgentAttentionKind.NONE ->
-                                        when (eff) {
-                                            HermesLocale.ZH_CN -> "${lead.agentLabel} 需要处理"
-                                            HermesLocale.AR -> "${lead.agentLabel} يتطلب انتباهك"
-                                            else -> "${lead.agentLabel} needs attention"
-                                        }
+                                        str(
+                                            locale,
+                                            context,
+                                            R.string.progress_text_lead_attention,
+                                            "%1\$s needs attention",
+                                            lead.agentLabel,
+                                        )
                                 }
+                            }
                         add(leadCue)
-                        if (totalToolCalls > 0) add(toolCallsLabel(totalToolCalls, eff))
+                        if (totalToolCalls > 0) add(toolCallsLabel(totalToolCalls, locale, context))
                     }
                     else -> {
-                        if (runningOnlyCount > 1) add(stageLabel(lead.stage, eff))
+                        if (runningOnlyCount > 1) add(stageLabel(lead.stage, locale, context))
                         if (totalToolCalls > 0) {
-                            add(toolCallsLabel(totalToolCalls, eff))
+                            add(toolCallsLabel(totalToolCalls, locale, context))
                         } else if (runningOnlyCount <= 1 && progressPercent == null) {
                             add(
-                                when (eff) {
-                                    HermesLocale.ZH_CN -> "点击查看实时进度"
-                                    HermesLocale.AR -> "انقر لعرض التقدم المباشر"
-                                    else -> "Tap to view live progress"
-                                },
+                                str(
+                                    locale,
+                                    context,
+                                    R.string.progress_text_tap_live_progress,
+                                    "Tap to view live progress",
+                                ),
                             )
                         }
                         if (progressPercent != null) add("$progressPercent%")
@@ -383,44 +420,63 @@ internal object AgentProgressCopy {
                 }
                 if (totalEntries > 1) {
                     add(
-                        when (eff) {
-                            HermesLocale.ZH_CN -> "共 $totalEntries 个活跃会话"
-                            HermesLocale.AR -> "$totalEntries محادثات نشطة"
-                            else -> "$totalEntries active chats"
-                        },
+                        qty(
+                            locale = locale,
+                            context = context,
+                            resId = R.plurals.progress_active_chats,
+                            count = totalEntries,
+                            fallbackOne = "%1\$d active chat",
+                            fallbackOther = "%1\$d active chats",
+                        ),
                     )
                 }
             }
         return parts.joinToString(" · ")
     }
 
-    fun staleJumpNoAccount(locale: HermesLocale): String =
-        when (effectiveLocale(locale)) {
-            HermesLocale.ZH_CN -> "原任务通知已失效或不属于当前账号。"
-            HermesLocale.AR -> "إشعار المهمة الأصلي لم يعد صالحًا أو ينتمي إلى حساب آخر."
-            else -> "This task notification is no longer valid or belongs to another account."
-        }
+    fun staleJumpNoAccount(
+        locale: HermesLocale,
+        context: Context? = null,
+    ): String =
+        str(
+            locale,
+            context,
+            R.string.progress_stale_jump_no_account,
+            "This task notification is no longer valid or belongs to another account.",
+        )
 
-    fun staleJumpDenied(locale: HermesLocale): String =
-        when (effectiveLocale(locale)) {
-            HermesLocale.ZH_CN -> "原任务通知已失效或无权访问。"
-            HermesLocale.AR -> "انتهت صلاحية إشعار المهمة الأصلي أو لم يعد لديك إذن للوصول."
-            else -> "This task notification has expired or you no longer have access."
-        }
+    fun staleJumpDenied(
+        locale: HermesLocale,
+        context: Context? = null,
+    ): String =
+        str(
+            locale,
+            context,
+            R.string.progress_stale_jump_denied,
+            "This task notification has expired or you no longer have access.",
+        )
 
-    fun staleJumpFinishEdit(locale: HermesLocale): String =
-        when (effectiveLocale(locale)) {
-            HermesLocale.ZH_CN -> "请先完成当前编辑，再打开原对话。"
-            HermesLocale.AR -> "أنهِ التعديل الحالي قبل فتح المحادثة الأصلية."
-            else -> "Finish your current edit before opening the original chat."
-        }
+    fun staleJumpFinishEdit(
+        locale: HermesLocale,
+        context: Context? = null,
+    ): String =
+        str(
+            locale,
+            context,
+            R.string.progress_stale_jump_finish_edit,
+            "Finish your current edit before opening the original chat.",
+        )
 
-    fun staleJumpOpenFailed(locale: HermesLocale): String =
-        when (effectiveLocale(locale)) {
-            HermesLocale.ZH_CN -> "未能打开原对话，请刷新列表后重试。"
-            HermesLocale.AR -> "تعذّر فتح المحادثة الأصلية. حدّث القائمة وحاول مرة أخرى."
-            else -> "Could not open the original chat. Refresh the list and try again."
-        }
+    fun staleJumpOpenFailed(
+        locale: HermesLocale,
+        context: Context? = null,
+    ): String =
+        str(
+            locale,
+            context,
+            R.string.progress_stale_jump_open_failed,
+            "Could not open the original chat. Refresh the list and try again.",
+        )
 }
 
 @Immutable
@@ -986,6 +1042,16 @@ internal data class AgentProgressSegmentSpec(
     val colorArgb: Int,
 )
 
+@Immutable
+internal data class AgentProgressCopyInput(
+    val lead: AgentProgressEntry,
+    val totalEntries: Int,
+    val attentionCount: Int,
+    val runningOnlyCount: Int,
+    val totalToolCalls: Int,
+    val progressPercent: Int?,
+)
+
 /**
  * Privacy-safe, framework-independent projection driving both Android 14 (API 34–35) ongoing
  * progress notifications and Android 16 (API 36+) `Notification.ProgressStyle` Live Updates.
@@ -1010,6 +1076,7 @@ internal data class AgentProgressNotificationSpec(
     val requestPromotedLiveUpdate: Boolean,
     val locale: HermesLocale = HermesLocale.ZH_CN,
     val showProgress: Boolean = progressPercent != null || indeterminate,
+    val copyInput: AgentProgressCopyInput? = null,
 )
 
 /**
@@ -1323,6 +1390,7 @@ internal class AgentProgressProjector(
         nowEpochSec: Long = nowEpochSecProvider(),
         reportedTotalActiveRunCount: Int = 0,
         locale: HermesLocale = HermesLocale.ZH_CN,
+        context: Context? = null,
     ): AgentProgressNotificationSpec? {
         val normOrigin = activeServerOrigin?.let(::normalizeProgressOrigin)
         val normAccount = activeAccountId?.trim()
@@ -1527,33 +1595,45 @@ internal class AgentProgressProjector(
         val indeterminate = !hasExplicitProgress && lead.stage != AgentLiveStage.WAITING
         val showProgress = hasExplicitProgress || indeterminate
 
-        val shortCriticalText =
-            AgentProgressCopy.shortCriticalText(
-                attentionCount = attentionEntries.size,
-                runningOnlyCount = runningOnlyEntries.size,
-                totalToolCalls = totalToolCalls,
-                leadStage = lead.stage,
-                leadAttentionKind = lead.attentionKind,
-                locale = locale,
-            )
-
-        // Privacy-safe notification text (never exposes message bodies or secret prompts).
-        val title =
-            AgentProgressCopy.title(
-                lead = lead,
-                attentionCount = attentionEntries.size,
-                runningOnlyCount = runningOnlyEntries.size,
-                locale = locale,
-            )
-        val text =
-            AgentProgressCopy.text(
+        val copyInput =
+            AgentProgressCopyInput(
                 lead = lead,
                 totalEntries = entries.size,
                 attentionCount = attentionEntries.size,
                 runningOnlyCount = runningOnlyEntries.size,
                 totalToolCalls = totalToolCalls,
                 progressPercent = progressPercent,
+            )
+        val shortCriticalText =
+            AgentProgressCopy.shortCriticalText(
+                attentionCount = copyInput.attentionCount,
+                runningOnlyCount = copyInput.runningOnlyCount,
+                totalToolCalls = copyInput.totalToolCalls,
+                leadStage = lead.stage,
+                leadAttentionKind = lead.attentionKind,
                 locale = locale,
+                context = context,
+            )
+
+        // Privacy-safe notification text (never exposes message bodies or secret prompts).
+        val title =
+            AgentProgressCopy.title(
+                lead = copyInput.lead,
+                attentionCount = copyInput.attentionCount,
+                runningOnlyCount = copyInput.runningOnlyCount,
+                locale = locale,
+                context = context,
+            )
+        val text =
+            AgentProgressCopy.text(
+                lead = copyInput.lead,
+                totalEntries = copyInput.totalEntries,
+                attentionCount = copyInput.attentionCount,
+                runningOnlyCount = copyInput.runningOnlyCount,
+                totalToolCalls = copyInput.totalToolCalls,
+                progressPercent = copyInput.progressPercent,
+                locale = locale,
+                context = context,
             )
 
         val useApi36 = apiLevel >= Build.VERSION_CODES.BAKLAVA
@@ -1598,6 +1678,7 @@ internal class AgentProgressProjector(
             requestPromotedLiveUpdate = useApi36 && enablePromotedLiveUpdates,
             locale = locale,
             showProgress = showProgress,
+            copyInput = copyInput,
         )
     }
 
@@ -1672,18 +1753,22 @@ internal class AgentProgressNotificationPublisher(
     context: Context,
     private val notificationsAllowedOverride: (() -> Boolean)? = null,
 ) {
-    private val appContext = context.applicationContext
+    private val appContext: Context = context.applicationContext ?: context
     private val routeTracker = AgentProgressRouteTracker()
     private val stateLock = Any()
     private var activeJumpRoute: AgentProgressJumpRoute? = null
     private var activeJumpIntent: PendingIntent? = null
 
+    init {
+        AgentProgressCopy.bindContext(appContext)
+    }
+
     fun isRouteDismissedOrSuperseded(route: AgentProgressJumpRoute): Boolean = routeTracker.isDismissedOrSuperseded(route)
 
     fun ensureChannel(locale: HermesLocale = HermesLocale.ZH_CN) {
         val manager = appContext.getSystemService(NotificationManager::class.java) ?: return
-        val channelName = AgentProgressCopy.channelName(locale)
-        val channelDescription = AgentProgressCopy.channelDescription(locale)
+        val channelName = AgentProgressCopy.channelName(locale, appContext)
+        val channelDescription = AgentProgressCopy.channelDescription(locale, appContext)
         val existing = manager.getNotificationChannel(CHANNEL_ID)
         if (existing != null &&
             existing.name?.toString() == channelName &&
@@ -1793,12 +1878,48 @@ internal class AgentProgressNotificationPublisher(
         jumpIntent: PendingIntent?,
         stopIntent: PendingIntent?,
     ): Notification {
+        val copyInput = spec.copyInput
+        val title =
+            copyInput?.let {
+                AgentProgressCopy.title(
+                    lead = it.lead,
+                    attentionCount = it.attentionCount,
+                    runningOnlyCount = it.runningOnlyCount,
+                    locale = spec.locale,
+                    context = appContext,
+                )
+            } ?: spec.title
+        val text =
+            copyInput?.let {
+                AgentProgressCopy.text(
+                    lead = it.lead,
+                    totalEntries = it.totalEntries,
+                    attentionCount = it.attentionCount,
+                    runningOnlyCount = it.runningOnlyCount,
+                    totalToolCalls = it.totalToolCalls,
+                    progressPercent = it.progressPercent,
+                    locale = spec.locale,
+                    context = appContext,
+                )
+            } ?: spec.text
+        val shortCriticalText =
+            copyInput?.let {
+                AgentProgressCopy.shortCriticalText(
+                    attentionCount = it.attentionCount,
+                    runningOnlyCount = it.runningOnlyCount,
+                    totalToolCalls = it.totalToolCalls,
+                    leadStage = it.lead.stage,
+                    leadAttentionKind = it.lead.attentionKind,
+                    locale = spec.locale,
+                    context = appContext,
+                )
+            } ?: spec.shortCriticalText
         val builder =
             Notification
                 .Builder(appContext, CHANNEL_ID)
                 .setSmallIcon(R.drawable.hermes_foreground)
-                .setContentTitle(spec.title)
-                .setContentText(spec.text)
+                .setContentTitle(title)
+                .setContentText(text)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setCategory(Notification.CATEGORY_PROGRESS)
@@ -1817,7 +1938,7 @@ internal class AgentProgressNotificationPublisher(
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA && spec.useApi36ProgressStyle) {
-            applyApi36ProgressStyle(builder, spec)
+            applyApi36ProgressStyle(builder, spec, shortCriticalText)
         } else if (spec.showProgress) {
             if (spec.progressPercent != null) {
                 builder.setProgress(100, spec.progressPercent, false)
@@ -1833,6 +1954,7 @@ internal class AgentProgressNotificationPublisher(
     private fun applyApi36ProgressStyle(
         builder: Notification.Builder,
         spec: AgentProgressNotificationSpec,
+        shortCriticalText: String,
     ) {
         if (spec.showProgress) {
             val style =
@@ -1859,7 +1981,7 @@ internal class AgentProgressNotificationPublisher(
                 }
             builder.setStyle(style)
         }
-        builder.setShortCriticalText(spec.shortCriticalText)
+        builder.setShortCriticalText(shortCriticalText)
         if (spec.requestPromotedLiveUpdate) {
             if (Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1) {
                 builder.setRequestPromotedOngoing(true)

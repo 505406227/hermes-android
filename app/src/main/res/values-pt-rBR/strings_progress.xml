@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="progress_channel_name">Progresso em tempo real</string>
+    <string name="progress_channel_description">Mostra as etapas ativas do Hermes Agent, chamadas de ferramentas e itens pendentes</string>
+    <string name="progress_stage_thinking">Pensando</string>
+    <string name="progress_stage_tool">Executando ferramentas</string>
+    <string name="progress_stage_writing">Escrevendo resposta</string>
+    <string name="progress_stage_waiting">Aguardando</string>
+    <string name="progress_stage_idle">Ocioso</string>
+    <string name="progress_chip_thinking">Pensando</string>
+    <string name="progress_chip_tool">Ferram.</string>
+    <string name="progress_chip_writing">Escrevendo</string>
+    <string name="progress_chip_waiting">Pendente</string>
+    <string name="progress_chip_idle">Ocioso</string>
+    <string name="progress_short_one_approval">1 a confirmar</string>
+    <string name="progress_short_one_clarification">1 pergunta</string>
+    <string name="progress_short_one_generic">1 pendente</string>
+    <string name="progress_short_tools_count">Ferram. ×%1$d</string>
+    <string name="progress_title_confirm">Hermes · Precisa da sua confirmação</string>
+    <string name="progress_title_answer">Hermes · Aguardando sua resposta</string>
+    <string name="progress_title_attention">Hermes · Precisa da sua atenção</string>
+    <string name="progress_title_attention_and_running">Hermes · %1$s · %2$s</string>
+    <string name="progress_title_single">Hermes · %1$s</string>
+    <string name="progress_title_single_bot">Hermes · %1$s · %2$s</string>
+    <string name="progress_text_tap_answer">Toque para responder na conversa original</string>
+    <string name="progress_text_tap_review">Toque para revisar na conversa original</string>
+    <string name="progress_text_custom_attention">%1$s · %2$s</string>
+    <string name="progress_text_lead_approval">%1$s precisa de confirmação</string>
+    <string name="progress_text_lead_clarification">%1$s aguardando sua resposta</string>
+    <string name="progress_text_lead_attention">%1$s precisa de atenção</string>
+    <string name="progress_text_tap_live_progress">Toque para ver o progresso em tempo real</string>
+    <string name="progress_stale_jump_no_account">Esta notificação de tarefa não é mais válida ou pertence a outra conta.</string>
+    <string name="progress_stale_jump_denied">Esta notificação de tarefa expirou ou você não tem mais acesso.</string>
+    <string name="progress_stale_jump_finish_edit">Conclua sua edição atual antes de abrir a conversa original.</string>
+    <string name="progress_stale_jump_open_failed">Não foi possível abrir a conversa original. Atualize a lista e tente novamente.</string>
+    <plurals name="progress_tool_calls">
+        <item quantity="one">%1$d chamada de ferramenta</item>
+        <item quantity="many">%1$d chamadas de ferramentas</item>
+        <item quantity="other">%1$d chamadas de ferramentas</item>
+    </plurals>
+    <plurals name="progress_short_attention">
+        <item quantity="one">%1$d pendente</item>
+        <item quantity="many">%1$d pendentes</item>
+        <item quantity="other">%1$d pendentes</item>
+    </plurals>
+    <plurals name="progress_short_running">
+        <item quantity="one">%1$d ativo</item>
+        <item quantity="many">%1$d ativos</item>
+        <item quantity="other">%1$d ativos</item>
+    </plurals>
+    <plurals name="progress_attention_count_part">
+        <item quantity="one">%1$d precisa de atenção</item>
+        <item quantity="many">%1$d precisam de atenção</item>
+        <item quantity="other">%1$d precisam de atenção</item>
+    </plurals>
+    <plurals name="progress_running_count_part">
+        <item quantity="one">%1$d em execução</item>
+        <item quantity="many">%1$d em execução</item>
+        <item quantity="other">%1$d em execução</item>
+    </plurals>
+    <plurals name="progress_title_attention_items">
+        <item quantity="one">Hermes · %1$d item precisa de atenção</item>
+        <item quantity="many">Hermes · %1$d itens precisam de atenção</item>
+        <item quantity="other">Hermes · %1$d itens precisam de atenção</item>
+    </plurals>
+    <plurals name="progress_title_running_tasks">
+        <item quantity="one">Hermes · %1$d tarefa em execução</item>
+        <item quantity="many">Hermes · %1$d tarefas em execução</item>
+        <item quantity="other">Hermes · %1$d tarefas em execução</item>
+    </plurals>
+    <plurals name="progress_active_chats">
+        <item quantity="one">%1$d conversa ativa</item>
+        <item quantity="many">%1$d conversas ativas</item>
+        <item quantity="other">%1$d conversas ativas</item>
+    </plurals>
+</resources>

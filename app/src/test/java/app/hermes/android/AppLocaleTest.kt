@@ -455,7 +455,13 @@ class AppLocaleTest {
             assertEquals("AR placeholders mismatch for $name", expectedSet, placeholderSet(arStrings.getValue(name)))
         }
 
-        // Verify all 8 base XML files maintain full 9-locale parity with zero MissingTranslation ignores.
+        // Verify all 14 base XML files maintain full 9-locale parity with zero MissingTranslation ignores.
+        val legacyAggregatedFiles =
+            listOf(
+                "strings.xml",
+                "phone_assist_strings.xml",
+                "workspace_widget.xml",
+            )
         val allBaseFiles =
             listOf(
                 "strings.xml",
@@ -466,11 +472,19 @@ class AppLocaleTest {
                 "strings_transcript.xml",
                 "strings_backup_import.xml",
                 "strings_dictation.xml",
+                "strings_progress.xml",
+                "strings_sharing.xml",
+                "strings_grants.xml",
+                "strings_approval.xml",
+                "strings_chat_misc.xml",
+                "strings_sys_misc.xml",
             )
         val baseValuesByFile =
             allBaseFiles.associateWith { path -> parseStringResources(File(resDir, "values/$path")) }
         val baseTranslatableByFile =
             allBaseFiles.associateWith { path -> parseTranslatableKeys(File(resDir, "values/$path")) }
+        val basePluralsByFile =
+            allBaseFiles.associateWith { path -> parsePluralResources(File(resDir, "values/$path")) }
         val baseValues =
             baseValuesByFile.values
                 .flatMap { it.entries }
@@ -479,6 +493,17 @@ class AppLocaleTest {
             baseTranslatableByFile.values
                 .flatten()
                 .toSet()
+        val basePlurals =
+            buildMap<String, Map<String, String>> {
+                for ((fileName, map) in basePluralsByFile) {
+                    for ((pname, items) in map) {
+                        assertFalse("Duplicate default plural $pname in $fileName", containsKey(pname))
+                        put(pname, items)
+                    }
+                }
+            }
+        assertEquals("Expected all 14 base XML files", 14, allBaseFiles.size)
+        assertEquals("Expected all 24 base plural resources", 24, basePlurals.size)
 
         fun assertNoMissingTranslationIgnore(file: File) {
             val doc = parseXml(file)
@@ -492,11 +517,61 @@ class AppLocaleTest {
             }
         }
 
+        fun assertPluralPlaceholders(
+            dirName: String,
+            pluralName: String,
+            qty: String,
+            rawXml: String,
+            baseItems: Map<String, String>,
+        ) {
+            val baseOtherPh = placeholderSet(baseItems.getValue("other"))
+            val actualPh = placeholderSet(TestXmlResources.unescapeAndroidXml(rawXml))
+            if (dirName == "values-ar" && qty in setOf("zero", "one", "two")) {
+                val allowed =
+                    buildList {
+                        add(baseOtherPh)
+                        if ("%1\$d" in baseOtherPh) {
+                            add(baseOtherPh.filterNot { it == "%1\$d" })
+                        }
+                    }
+                assertTrue(
+                    "$dirName plural $pluralName[$qty] placeholder mismatch: $actualPh not in $allowed ($rawXml)",
+                    actualPh in allowed,
+                )
+                return
+            }
+            val expectedPh =
+                if (dirName != "values-ar" && qty == "one") {
+                    placeholderSet(baseItems.getValue("one"))
+                } else {
+                    baseOtherPh
+                }
+            assertEquals(
+                "$dirName plural $pluralName[$qty] placeholder mismatch ($rawXml)",
+                expectedPh,
+                actualPh,
+            )
+        }
+
+        for (fileName in allBaseFiles) {
+            assertNoMissingTranslationIgnore(File(resDir, "values/$fileName"))
+        }
         for ((name, value) in baseValues) {
             assertFalse(
                 "default values/$name leaked Han characters: $value",
                 value.codePoints().anyMatch { Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN },
             )
+        }
+        for ((pname, items) in basePlurals) {
+            assertEquals("values plural $pname categories mismatch", setOf("one", "other"), items.keys)
+            for ((qty, value) in items) {
+                assertTrue("Empty values plural $pname[$qty]", value.isNotBlank())
+                assertFalse(
+                    "default values plural $pname[$qty] leaked Han characters: $value",
+                    value.codePoints().anyMatch { Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN },
+                )
+                assertPluralPlaceholders("values", pname, qty, value, items)
+            }
         }
         val enFiles =
             File(resDir, "values-en")
@@ -508,33 +583,61 @@ class AppLocaleTest {
                 .listFiles { f -> f.extension == "xml" }
                 .orEmpty()
                 .sortedBy { it.name }
+        val expectedAggregatedFileNames =
+            (listOf("strings.xml") + allBaseFiles.filterNot { it in legacyAggregatedFiles }).toSet()
+        assertEquals("values-en XML file list mismatch", expectedAggregatedFileNames, enFiles.map { it.name }.toSet())
+        assertEquals("values-ar XML file list mismatch", expectedAggregatedFileNames, arFiles.map { it.name }.toSet())
         for (file in enFiles + arFiles) {
             assertNoMissingTranslationIgnore(file)
         }
-        val enAll =
-            enFiles
-                .flatMap { parseStringResources(it).entries }
-                .associate { it.key to it.value }
-        val arAll =
-            arFiles
-                .flatMap { parseStringResources(it).entries }
-                .associate { it.key to it.value }
-        val enBase = parseStringResources(File(resDir, "values-en/strings.xml")).keys
-        val arBase = parseStringResources(File(resDir, "values-ar/strings.xml")).keys
-        val legacyBaseTranslatable =
-            listOf("strings.xml", "phone_assist_strings.xml", "workspace_widget.xml")
-                .flatMap { path -> parseTranslatableKeys(File(resDir, "values/$path")) }
+        val legacyTranslatable =
+            legacyAggregatedFiles
+                .flatMap { path -> baseTranslatableByFile.getValue(path) }
                 .toSet()
-        assertTrue(
-            "values-en/strings.xml missing base keys: ${legacyBaseTranslatable - enBase}",
-            enBase.containsAll(legacyBaseTranslatable),
-        )
-        assertTrue(
-            "values-ar/strings.xml missing base keys: ${legacyBaseTranslatable - arBase}",
-            arBase.containsAll(legacyBaseTranslatable),
-        )
+        val legacyPlurals =
+            legacyAggregatedFiles
+                .flatMap { path -> basePluralsByFile.getValue(path).keys }
+                .toSet()
+        val enAll = mutableMapOf<String, String>()
+        val arAll = mutableMapOf<String, String>()
+        val enAllPlurals = mutableMapOf<String, Map<String, String>>()
+        val arAllPlurals = mutableMapOf<String, Map<String, String>>()
+        for ((dirName, files, targetStrings, targetPlurals) in listOf(
+            Quad("values-en", enFiles, enAll, enAllPlurals),
+            Quad("values-ar", arFiles, arAll, arAllPlurals),
+        )) {
+            for (file in files) {
+                val fileStrings = parseStringResources(file)
+                val filePlurals = parsePluralResources(file)
+                if (file.name == "strings.xml") {
+                    assertEquals("$dirName/strings.xml key parity mismatch", legacyTranslatable, fileStrings.keys)
+                    assertEquals("$dirName/strings.xml plural parity mismatch", legacyPlurals, filePlurals.keys)
+                } else {
+                    assertEquals(
+                        "$dirName/${file.name} key parity mismatch",
+                        baseTranslatableByFile.getValue(file.name),
+                        fileStrings.keys,
+                    )
+                    assertEquals(
+                        "$dirName/${file.name} plural parity mismatch",
+                        basePluralsByFile.getValue(file.name).keys,
+                        filePlurals.keys,
+                    )
+                }
+                for ((key, value) in fileStrings) {
+                    assertFalse("Duplicate string $key in $dirName", targetStrings.containsKey(key))
+                    targetStrings[key] = value
+                }
+                for ((pname, items) in filePlurals) {
+                    assertFalse("Duplicate plural $pname in $dirName", targetPlurals.containsKey(pname))
+                    targetPlurals[pname] = items
+                }
+            }
+        }
         assertEquals("values-en translatable base keys mismatch", baseTranslatable, enAll.keys)
         assertEquals("values-ar translatable base keys mismatch", baseTranslatable, arAll.keys)
+        assertEquals("values-en plural keys mismatch", basePlurals.keys, enAllPlurals.keys)
+        assertEquals("values-ar plural keys mismatch", basePlurals.keys, arAllPlurals.keys)
         for ((localeDir, map) in listOf("values-en" to enAll, "values-ar" to arAll)) {
             for ((name, value) in map) {
                 assertFalse(
@@ -546,7 +649,48 @@ class AppLocaleTest {
             }
         }
 
-        // Verify zh-Hans and all 6 completed extra-locale directories match exact per-file parity across all 8 XMLs.
+        val expectedCategoriesByDir =
+            mapOf(
+                "values-b+zh+Hans" to setOf("other"),
+                "values-en" to setOf("one", "other"),
+                "values-ar" to setOf("zero", "one", "two", "few", "many", "other"),
+                "values-de" to setOf("one", "other"),
+                "values-es" to setOf("one", "many", "other"),
+                "values-fr" to setOf("one", "many", "other"),
+                "values-ja" to setOf("other"),
+                "values-ko" to setOf("other"),
+                "values-pt-rBR" to setOf("one", "many", "other"),
+            )
+
+        var totalPluralPairs = 0
+        for ((dirName, pluralMap) in listOf("values-en" to enAllPlurals, "values-ar" to arAllPlurals)) {
+            val expectedCategories = expectedCategoriesByDir.getValue(dirName)
+            for ((pname, items) in pluralMap) {
+                assertEquals("$dirName plural $pname categories mismatch", expectedCategories, items.keys)
+                for ((qty, value) in items) {
+                    assertTrue("Empty $dirName plural item $pname[$qty]", value.isNotBlank())
+                    assertFalse(
+                        "$dirName plural $pname[$qty] leaked Han: $value",
+                        value.codePoints().anyMatch { Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN },
+                    )
+                    assertPluralPlaceholders(dirName, pname, qty, value, basePlurals.getValue(pname))
+                }
+            }
+            if (dirName == "values-ar") {
+                for (jobPlural in listOf("approval_jobs_more_with_base", "approval_jobs_more_bubble_with_base")) {
+                    for ((qty, value) in pluralMap.getValue(jobPlural)) {
+                        assertEquals(
+                            "values-ar $jobPlural[$qty] must preserve %1\$s and %2\$d",
+                            listOf("%1\$s", "%2\$d"),
+                            placeholderSet(TestXmlResources.unescapeAndroidXml(value)),
+                        )
+                    }
+                }
+            }
+            totalPluralPairs += pluralMap.size
+        }
+
+        // Verify zh-Hans and all 6 completed extra-locale directories match exact per-file parity across all 14 XMLs.
         val perFileOverlaySpecs =
             listOf(
                 HermesLocale.ZH_CN to "values-b+zh+Hans",
@@ -560,6 +704,8 @@ class AppLocaleTest {
         var totalParityPairs = enStrings.size + arStrings.size
         var totalBasePairs = enAll.size + arAll.size
         for ((locale, dirName) in perFileOverlaySpecs) {
+            val dirPlurals = mutableMapOf<String, Map<String, String>>()
+            val expectedCategories = expectedCategoriesByDir.getValue(dirName)
             for (fileName in allBaseFiles) {
                 val file = File(resDir, "$dirName/$fileName")
                 assertTrue("Missing $dirName/$fileName", file.isFile)
@@ -585,11 +731,34 @@ class AppLocaleTest {
                         )
                     }
                 }
+                val filePlurals = parsePluralResources(file)
+                assertEquals(
+                    "$dirName/$fileName plural parity mismatch",
+                    basePluralsByFile.getValue(fileName).keys,
+                    filePlurals.keys,
+                )
+                for ((pname, items) in filePlurals) {
+                    assertFalse("Duplicate plural $pname in $dirName", dirPlurals.containsKey(pname))
+                    dirPlurals[pname] = items
+                    assertEquals("$dirName/$fileName plural $pname categories mismatch", expectedCategories, items.keys)
+                    for ((qty, rawXml) in items) {
+                        assertTrue("Empty $dirName/$fileName plural $pname[$qty]", rawXml.isNotBlank())
+                        if (locale != HermesLocale.ZH_CN && locale != HermesLocale.JA) {
+                            assertFalse(
+                                "$dirName/$fileName plural $pname[$qty] leaked Han: $rawXml",
+                                rawXml.codePoints().anyMatch { Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN },
+                            )
+                        }
+                        assertPluralPlaceholders(dirName, pname, qty, rawXml, basePlurals.getValue(pname))
+                    }
+                }
                 if (fileName == "strings_parity.xml") {
                     totalParityPairs += entries.size
                 }
                 totalBasePairs += entries.size
             }
+            assertEquals("$dirName plural set mismatch", basePlurals.keys, dirPlurals.keys)
+            totalPluralPairs += dirPlurals.size
         }
         assertEquals(
             "Total translated parity key*locale pairs mismatch",
@@ -601,48 +770,51 @@ class AppLocaleTest {
             baseTranslatable.size * HermesLocale.explicitLocales.size,
             totalBasePairs,
         )
+        assertEquals(
+            "Total translated plural*locale pairs mismatch",
+            basePlurals.size * HermesLocale.explicitLocales.size,
+            totalPluralPairs,
+        )
         val arRaw = File(resDir, "values-ar/strings_parity.xml").readText(Charsets.UTF_8)
         assertEquals("values-ar/strings_parity.xml must preserve both LRM marks", 2, arRaw.count { it == '\u200e' })
 
-        // Verify <plurals> parity and CLDR categories across all 9 locales for widget unread counts.
-        val enDefaultPlurals = parsePluralResources(File(resDir, "values/workspace_widget.xml"))
-        val enPlurals = parsePluralResources(File(resDir, "values-en/strings.xml"))
-        assertEquals(setOf("workspace_widget_messages_unread"), enDefaultPlurals.keys)
-        assertEquals(enDefaultPlurals, enPlurals)
-        assertEquals(setOf("one", "other"), enDefaultPlurals.getValue("workspace_widget_messages_unread").keys)
-        val pluralSpecs =
-            listOf(
-                Triple(HermesLocale.ZH_CN, "values-b+zh+Hans/workspace_widget.xml", setOf("other")),
-                Triple(HermesLocale.EN, "values-en/strings.xml", setOf("one", "other")),
-                Triple(HermesLocale.AR, "values-ar/strings.xml", setOf("zero", "one", "two", "few", "many", "other")),
-                Triple(HermesLocale.DE, "values-de/workspace_widget.xml", setOf("one", "other")),
-                Triple(HermesLocale.ES, "values-es/workspace_widget.xml", setOf("one", "many", "other")),
-                Triple(HermesLocale.FR, "values-fr/workspace_widget.xml", setOf("one", "many", "other")),
-                Triple(HermesLocale.JA, "values-ja/workspace_widget.xml", setOf("other")),
-                Triple(HermesLocale.KO, "values-ko/workspace_widget.xml", setOf("other")),
-                Triple(HermesLocale.PT_BR, "values-pt-rBR/workspace_widget.xml", setOf("one", "many", "other")),
-            )
-        for ((locale, relPath, expectedCategories) in pluralSpecs) {
-            val plurals = parsePluralResources(File(resDir, relPath))
-            assertEquals("$relPath plural keys mismatch", enDefaultPlurals.keys, plurals.keys)
-            val items = plurals.getValue("workspace_widget_messages_unread")
-            assertEquals("$relPath plural categories mismatch", expectedCategories, items.keys)
-            for ((qty, value) in items) {
-                assertTrue("Empty $locale plural item $qty", value.isNotBlank())
-                if (locale != HermesLocale.ZH_CN && locale != HermesLocale.JA) {
-                    assertFalse("$locale plural $qty leaked Han: $value", value.any { it in '一'..'龥' })
-                }
-            }
+        // Verify runtime plural formatting across all 9 explicit locales for widget and Wave 11 plurals.
+        for (locale in HermesLocale.explicitLocales) {
             for (n in listOf(0, 1, 2, 3, 11, 100, 1_000_000)) {
-                val formatted =
+                val widgetFormatted =
                     TestXmlResources.getQuantityString(locale, R.plurals.workspace_widget_messages_unread, n, n)
-                assertTrue("$locale plural blank for $n", formatted.isNotBlank())
+                assertTrue("$locale widget plural blank for $n", widgetFormatted.isNotBlank())
                 if (locale != HermesLocale.AR) {
-                    assertTrue("$locale plural missing $n: $formatted", formatted.contains("$n"))
+                    assertTrue("$locale widget plural missing $n: $widgetFormatted", widgetFormatted.contains("$n"))
+                }
+                val toolFormatted =
+                    TestXmlResources.getQuantityString(locale, R.plurals.progress_tool_calls, n, n)
+                assertTrue("$locale tool plural blank for $n", toolFormatted.isNotBlank())
+                if (locale != HermesLocale.AR) {
+                    assertTrue("$locale tool plural missing $n: $toolFormatted", toolFormatted.contains("$n"))
+                }
+                val jobsFormatted =
+                    TestXmlResources.getQuantityString(
+                        locale,
+                        R.plurals.approval_jobs_more_with_base,
+                        n,
+                        "Cron",
+                        n,
+                    )
+                assertTrue("$locale jobs plural missing base: $jobsFormatted", jobsFormatted.contains("Cron"))
+                if (locale != HermesLocale.AR) {
+                    assertTrue("$locale jobs plural missing $n: $jobsFormatted", jobsFormatted.contains("$n"))
                 }
             }
         }
     }
+
+    private data class Quad<A, B, C, D>(
+        val first: A,
+        val second: B,
+        val third: C,
+        val fourth: D,
+    )
 
     private fun parseXml(file: File) = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
 
@@ -1202,5 +1374,182 @@ class AppLocaleTest {
                 .getString(R.string.parity_setup_general)
                 .isNotBlank(),
         )
+    }
+
+    @Test
+    fun pluralCategoriesMatchCldrRulesAcrossAllNineLocalesIncludingRomanceManyAndArabicSixForms() {
+        for (locale in listOf(HermesLocale.ZH_CN, HermesLocale.SYSTEM, HermesLocale.JA, HermesLocale.KO)) {
+            for (n in listOf(0, 1, 2, 3, 11, 100, 1_000_000)) {
+                assertEquals("$locale/$n", "other", TestXmlResources.pluralCategory(locale, n))
+            }
+        }
+        for (locale in listOf(HermesLocale.EN, HermesLocale.DE)) {
+            assertEquals("$locale/0", "other", TestXmlResources.pluralCategory(locale, 0))
+            assertEquals("$locale/1", "one", TestXmlResources.pluralCategory(locale, 1))
+            assertEquals("$locale/2", "other", TestXmlResources.pluralCategory(locale, 2))
+            assertEquals("$locale/1000000", "other", TestXmlResources.pluralCategory(locale, 1_000_000))
+        }
+        for (locale in listOf(HermesLocale.FR, HermesLocale.PT_BR)) {
+            assertEquals("$locale/0", "one", TestXmlResources.pluralCategory(locale, 0))
+            assertEquals("$locale/1", "one", TestXmlResources.pluralCategory(locale, 1))
+            assertEquals("$locale/2", "other", TestXmlResources.pluralCategory(locale, 2))
+            assertEquals("$locale/1000000", "many", TestXmlResources.pluralCategory(locale, 1_000_000))
+            assertEquals("$locale/2000000", "many", TestXmlResources.pluralCategory(locale, 2_000_000))
+            assertEquals("$locale/1000001", "other", TestXmlResources.pluralCategory(locale, 1_000_001))
+        }
+        assertEquals("ES/0", "other", TestXmlResources.pluralCategory(HermesLocale.ES, 0))
+        assertEquals("ES/1", "one", TestXmlResources.pluralCategory(HermesLocale.ES, 1))
+        assertEquals("ES/2", "other", TestXmlResources.pluralCategory(HermesLocale.ES, 2))
+        assertEquals("ES/1000000", "many", TestXmlResources.pluralCategory(HermesLocale.ES, 1_000_000))
+        assertEquals("ES/1000001", "other", TestXmlResources.pluralCategory(HermesLocale.ES, 1_000_001))
+
+        val arCases =
+            listOf(
+                0 to "zero",
+                1 to "one",
+                2 to "two",
+                3 to "few",
+                10 to "few",
+                11 to "many",
+                99 to "many",
+                100 to "other",
+                101 to "other",
+                103 to "few",
+                111 to "many",
+                1_000_000 to "other",
+            )
+        for ((n, expected) in arCases) {
+            assertEquals("AR/$n", expected, TestXmlResources.pluralCategory(HermesLocale.AR, n))
+        }
+
+        // Verify French and Portuguese 0->one and Spanish 0->other in progress_tool_calls.
+        assertTrue(TestXmlResources.getQuantityString(HermesLocale.FR, R.plurals.progress_tool_calls, 0, 0).contains("appel d’outil"))
+        assertTrue(TestXmlResources.getQuantityString(HermesLocale.FR, R.plurals.progress_tool_calls, 2, 2).contains("appels d’outils"))
+        assertTrue(
+            TestXmlResources
+                .getQuantityString(HermesLocale.PT_BR, R.plurals.progress_tool_calls, 0, 0)
+                .contains("chamada de ferramenta"),
+        )
+        assertTrue(
+            TestXmlResources
+                .getQuantityString(HermesLocale.PT_BR, R.plurals.progress_tool_calls, 2, 2)
+                .contains("chamadas de ferramentas"),
+        )
+        assertTrue(
+            TestXmlResources
+                .getQuantityString(HermesLocale.ES, R.plurals.progress_tool_calls, 0, 0)
+                .contains("llamadas a herramientas"),
+        )
+        assertTrue(
+            TestXmlResources
+                .getQuantityString(HermesLocale.ES, R.plurals.progress_tool_calls, 1, 1)
+                .contains("llamada a herramienta"),
+        )
+        assertEquals("لا توجد استدعاءات أدوات", TestXmlResources.getQuantityString(HermesLocale.AR, R.plurals.progress_tool_calls, 0, 0))
+        assertEquals("استدعاء أداة واحد", TestXmlResources.getQuantityString(HermesLocale.AR, R.plurals.progress_tool_calls, 1, 1))
+        assertEquals("استدعاءا أداة", TestXmlResources.getQuantityString(HermesLocale.AR, R.plurals.progress_tool_calls, 2, 2))
+        assertTrue(TestXmlResources.getQuantityString(HermesLocale.AR, R.plurals.progress_tool_calls, 3, 3).contains("استدعاءات أدوات"))
+        assertTrue(TestXmlResources.getQuantityString(HermesLocale.AR, R.plurals.progress_tool_calls, 11, 11).contains("استدعاء أداة"))
+        assertTrue(TestXmlResources.getQuantityString(HermesLocale.AR, R.plurals.progress_tool_calls, 100, 100).contains("استدعاء أداة"))
+    }
+
+    @Test
+    fun unsupportedSystemLocaleFallsBackToEnglishLtrWithoutCrashingOrChineseBleed() {
+        val svLocale = Locale.forLanguageTag("sv-SE")
+        assertEquals(HermesLocale.EN, resolveHermesLocale(svLocale.toLanguageTag()))
+        assertEquals(HermesLocale.EN, resolveEffectiveLocale(HermesLocale.SYSTEM, listOf(svLocale)))
+        assertEquals(LayoutDirection.Ltr, resolveLayoutDirection(HermesLocale.SYSTEM, listOf(svLocale)))
+
+        val bridge = FakeSystemLocaleBridge(appTags = emptyList(), system = listOf(svLocale))
+        val store = InMemoryLocaleStore()
+        val manager = AppLocaleManager(bridge, store)
+        assertEquals(HermesLocale.SYSTEM, manager.currentSelection.value)
+        assertEquals(HermesLocale.EN, manager.effectiveLocale.value)
+        assertEquals(LayoutDirection.Ltr, manager.layoutDirection.value)
+        assertFalse(manager.isRtl.value)
+    }
+
+    @Test
+    fun wave11StringsAndAgentProgressCopyResolveAcrossAllNineLocalesAndDynamicSwitches() {
+        val wave11ResIds =
+            listOf(
+                R.string.progress_channel_name,
+                R.string.sharing_action_deny,
+                R.string.grants_phone_running_manage,
+                R.string.approval_title_edit,
+                R.string.chat_misc_sidebar_tab_private,
+                R.string.sys_misc_share_title,
+            )
+        val leadEntry =
+            AgentProgressEntry(
+                profileKey = "default",
+                agentLabel = "Hermes",
+                sessionKey = "s1",
+                stage = AgentLiveStage.TOOL,
+                toolCalls = 2,
+                attentionNeeded = false,
+                fromRelay = false,
+                stoppable = true,
+            )
+        val enValues = wave11ResIds.map { TestXmlResources.getString(HermesLocale.EN, it) }
+        for (locale in HermesLocale.explicitLocales) {
+            val ctx = TestXmlResources.contextFor(locale)
+            val resolved = wave11ResIds.map { TestXmlResources.getString(locale, it) }
+            for ((idx, text) in resolved.withIndex()) {
+                assertTrue("$locale res#$idx blank", text.isNotBlank())
+                if (locale != HermesLocale.EN) {
+                    assertFalse("$locale res#$idx matched EN: $text", text == enValues[idx])
+                }
+                if (locale != HermesLocale.ZH_CN && locale != HermesLocale.JA) {
+                    assertFalse(
+                        "$locale res#$idx leaked Han: $text",
+                        text.codePoints().anyMatch { Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN },
+                    )
+                }
+            }
+            val expectedDirection = if (locale == HermesLocale.AR) LayoutDirection.Rtl else LayoutDirection.Ltr
+            assertEquals("$locale direction", expectedDirection, resolveLayoutDirection(locale, listOf(Locale.US)))
+
+            val channel = AgentProgressCopy.channelName(locale, ctx)
+            val title = AgentProgressCopy.title(leadEntry, 0, 1, locale, ctx)
+            val toolCalls = AgentProgressCopy.toolCallsLabel(2, locale, ctx)
+            assertEquals(TestXmlResources.getString(locale, R.string.progress_channel_name), channel)
+            assertTrue("$locale title missing Hermes: $title", title.startsWith("Hermes"))
+            assertTrue("$locale toolCalls blank", toolCalls.isNotBlank())
+            if (locale != HermesLocale.ZH_CN && locale != HermesLocale.JA) {
+                assertFalse(
+                    "$locale title leaked Han: $title",
+                    title.codePoints().anyMatch { Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN },
+                )
+            }
+        }
+
+        // Dynamic switching sequence: ZH_CN -> AR -> DE -> FR -> JA -> EN.
+        var active = HermesLocale.ZH_CN
+        val dynamicCtx = TestXmlResources.multiLocaleContext { active }
+        val sequence =
+            listOf(
+                HermesLocale.ZH_CN,
+                HermesLocale.AR,
+                HermesLocale.DE,
+                HermesLocale.FR,
+                HermesLocale.JA,
+                HermesLocale.EN,
+            )
+        for (locale in sequence) {
+            active = locale
+            val localized = dynamicCtx.forHermesLocale(locale)
+            assertEquals(
+                TestXmlResources.getString(locale, R.string.progress_channel_name),
+                AgentProgressCopy.channelName(locale, localized),
+            )
+            for (resId in wave11ResIds) {
+                assertEquals(TestXmlResources.getString(locale, resId), localized.resources.getString(resId))
+            }
+            assertEquals(
+                locale == HermesLocale.AR,
+                resolveLayoutDirection(locale, listOf(Locale.US)) == LayoutDirection.Rtl,
+            )
+        }
     }
 }

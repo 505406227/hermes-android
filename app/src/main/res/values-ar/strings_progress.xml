@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="progress_channel_name">التقدم المباشر للمهام</string>
+    <string name="progress_channel_description">يعرض مراحل Hermes Agent النشطة وعدد استدعاءات الأدوات والحالات التي تنتظر مراجعتك</string>
+    <string name="progress_stage_thinking">يفكّر</string>
+    <string name="progress_stage_tool">يشغّل الأدوات</string>
+    <string name="progress_stage_writing">يكتب الرد</string>
+    <string name="progress_stage_waiting">بانتظار الإجراء</string>
+    <string name="progress_stage_idle">خامل</string>
+    <string name="progress_chip_thinking">يفكّر</string>
+    <string name="progress_chip_tool">أدوات</string>
+    <string name="progress_chip_writing">يكتب</string>
+    <string name="progress_chip_waiting">معلّق</string>
+    <string name="progress_chip_idle">خامل</string>
+    <string name="progress_short_one_approval">1 للتأكيد</string>
+    <string name="progress_short_one_clarification">سؤال واحد</string>
+    <string name="progress_short_one_generic">1 معلّق</string>
+    <string name="progress_short_tools_count">أدوات ×%1$d</string>
+    <string name="progress_title_confirm">Hermes · بانتظار تأكيدك</string>
+    <string name="progress_title_answer">Hermes · سؤال بانتظار إجابتك</string>
+    <string name="progress_title_attention">Hermes · يتطلب انتباهك</string>
+    <string name="progress_title_attention_and_running">Hermes · %1$s · %2$s</string>
+    <string name="progress_title_single">Hermes · %1$s</string>
+    <string name="progress_title_single_bot">Hermes · %1$s · %2$s</string>
+    <string name="progress_text_tap_answer">انقر للإجابة في المحادثة الأصلية</string>
+    <string name="progress_text_tap_review">انقر للمراجعة في المحادثة الأصلية</string>
+    <string name="progress_text_custom_attention">%1$s · %2$s</string>
+    <string name="progress_text_lead_approval">%1$s بانتظار التأكيد</string>
+    <string name="progress_text_lead_clarification">%1$s بانتظار إجابتك</string>
+    <string name="progress_text_lead_attention">%1$s يتطلب انتباهك</string>
+    <string name="progress_text_tap_live_progress">انقر لعرض التقدم المباشر</string>
+    <string name="progress_stale_jump_no_account">إشعار المهمة الأصلي لم يعد صالحًا أو ينتمي إلى حساب آخر.</string>
+    <string name="progress_stale_jump_denied">انتهت صلاحية إشعار المهمة الأصلي أو لم يعد لديك إذن للوصول.</string>
+    <string name="progress_stale_jump_finish_edit">أنهِ التعديل الحالي قبل فتح المحادثة الأصلية.</string>
+    <string name="progress_stale_jump_open_failed">تعذّر فتح المحادثة الأصلية. حدّث القائمة وحاول مرة أخرى.</string>
+    <plurals name="progress_tool_calls">
+        <item quantity="zero">لا توجد استدعاءات أدوات</item>
+        <item quantity="one">استدعاء أداة واحد</item>
+        <item quantity="two">استدعاءا أداة</item>
+        <item quantity="few">%1$d استدعاءات أدوات</item>
+        <item quantity="many">%1$d استدعاء أداة</item>
+        <item quantity="other">%1$d استدعاء أداة</item>
+    </plurals>
+    <plurals name="progress_short_attention">
+        <item quantity="zero">لا معلّق</item>
+        <item quantity="one">معلّق واحد</item>
+        <item quantity="two">معلّقان</item>
+        <item quantity="few">%1$d معلّقة</item>
+        <item quantity="many">%1$d معلّقًا</item>
+        <item quantity="other">%1$d معلّق</item>
+    </plurals>
+    <plurals name="progress_short_running">
+        <item quantity="zero">لا يعمل شيء</item>
+        <item quantity="one">واحد يعمل</item>
+        <item quantity="two">اثنان يعملان</item>
+        <item quantity="few">%1$d قيد التشغيل</item>
+        <item quantity="many">%1$d قيد التشغيل</item>
+        <item quantity="other">%1$d قيد التشغيل</item>
+    </plurals>
+    <plurals name="progress_attention_count_part">
+        <item quantity="zero">لا عناصر معلّقة</item>
+        <item quantity="one">عنصر بانتظار الإجراء</item>
+        <item quantity="two">عنصران بانتظار الإجراء</item>
+        <item quantity="few">%1$d بانتظار الإجراء</item>
+        <item quantity="many">%1$d بانتظار الإجراء</item>
+        <item quantity="other">%1$d بانتظار الإجراء</item>
+    </plurals>
+    <plurals name="progress_running_count_part">
+        <item quantity="zero">لا شيء يعمل</item>
+        <item quantity="one">واحد قيد التشغيل</item>
+        <item quantity="two">اثنان قيد التشغيل</item>
+        <item quantity="few">%1$d قيد التشغيل</item>
+        <item quantity="many">%1$d قيد التشغيل</item>
+        <item quantity="other">%1$d قيد التشغيل</item>
+    </plurals>
+    <plurals name="progress_title_attention_items">
+        <item quantity="zero">Hermes · لا عناصر بانتظار الإجراء</item>
+        <item quantity="one">Hermes · عنصر واحد بانتظار الإجراء</item>
+        <item quantity="two">Hermes · عنصران بانتظار الإجراء</item>
+        <item quantity="few">Hermes · %1$d عناصر بانتظار الإجراء</item>
+        <item quantity="many">Hermes · %1$d عنصرًا بانتظار الإجراء</item>
+        <item quantity="other">Hermes · %1$d عنصر بانتظار الإجراء</item>
+    </plurals>
+    <plurals name="progress_title_running_tasks">
+        <item quantity="zero">Hermes · لا مهام قيد التشغيل</item>
+        <item quantity="one">Hermes · مهمة واحدة قيد التشغيل</item>
+        <item quantity="two">Hermes · مهمتان قيد التشغيل</item>
+        <item quantity="few">Hermes · %1$d مهام قيد التشغيل</item>
+        <item quantity="many">Hermes · %1$d مهمة قيد التشغيل</item>
+        <item quantity="other">Hermes · %1$d مهمة قيد التشغيل</item>
+    </plurals>
+    <plurals name="progress_active_chats">
+        <item quantity="zero">لا محادثات نشطة</item>
+        <item quantity="one">محادثة نشطة واحدة</item>
+        <item quantity="two">محادثتان نشطتان</item>
+        <item quantity="few">%1$d محادثات نشطة</item>
+        <item quantity="many">%1$d محادثة نشطة</item>
+        <item quantity="other">%1$d محادثة نشطة</item>
+    </plurals>
+</resources>

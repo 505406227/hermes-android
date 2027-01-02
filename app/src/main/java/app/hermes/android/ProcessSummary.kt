@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import android.content.Context
+import android.content.res.Resources
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
@@ -13,8 +15,11 @@ import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -61,6 +66,31 @@ internal fun ProcessGroup.processSummaryText(locale: HermesLocale): String =
             }
     }
 
+internal fun ProcessGroup.processSummaryText(
+    resources: Resources,
+    locale: HermesLocale,
+): String {
+    fun isolate(value: Int): String = if (locale.isRtl) "\u2068$value\u2069" else value.toString()
+
+    val failedCount = failedSteps
+    return when {
+        !failed -> resources.getQuantityString(R.plurals.chat_misc_process_summary_steps, steps, isolate(steps))
+        failedCount == null -> resources.getString(R.string.chat_misc_process_summary_step_failed)
+        steps == 1 -> resources.getString(R.string.chat_misc_process_summary_one_step_failed)
+        else ->
+            resources.getString(
+                R.string.chat_misc_process_summary_failed_of_total,
+                isolate(failedCount),
+                isolate(steps),
+            )
+    }
+}
+
+internal fun ProcessGroup.processSummaryText(
+    context: Context,
+    locale: HermesLocale,
+): String = processSummaryText(context.forHermesLocale(locale).resources, locale)
+
 @Composable
 internal fun ProcessSummary(
     p: Palette,
@@ -69,12 +99,13 @@ internal fun ProcessSummary(
     toggle: () -> Unit,
 ) {
     val locale = LocalHermesLocale.current
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val localizedResources = remember(context, locale, configuration) { context.forHermesLocale(locale).resources }
     val action =
-        when (locale) {
-            HermesLocale.EN -> if (open) "Collapse process" else "Expand process"
-            HermesLocale.AR -> if (open) "طي الخطوات" else "توسيع الخطوات"
-            else -> if (open) "收起执行过程" else "展开执行过程"
-        }
+        localizedResources.getString(
+            if (open) R.string.chat_misc_process_collapse else R.string.chat_misc_process_expand,
+        )
     val holdReading = LocalHoldReadingPosition.current
     TranscriptToggleRow(
         Modifier
@@ -82,11 +113,9 @@ internal fun ProcessSummary(
             .heightIn(min = 48.dp)
             .semantics {
                 stateDescription =
-                    when (locale) {
-                        HermesLocale.EN -> if (open) "Expanded" else "Collapsed"
-                        HermesLocale.AR -> if (open) "موسّع" else "مطوي"
-                        else -> if (open) "已展开" else "已折叠"
-                    }
+                    localizedResources.getString(
+                        if (open) R.string.chat_misc_process_expanded else R.string.chat_misc_process_collapsed,
+                    )
             }.clickable(role = Role.Button, onClickLabel = action) {
                 holdReading()
                 toggle()
@@ -96,9 +125,9 @@ internal fun ProcessSummary(
         Icon(painterResource(R.drawable.ic_chevron_right), null, Modifier.size(16.dp).hermesChevron(open), tint = p.ink2)
         val coverage = if (open) null else LocalToolLocations.current.summary(group.targets)
         ToolLabels(Modifier.weight(1f)) {
-            Text(group.processSummaryText(locale), color = p.ink2, fontSize = 13.sp)
+            Text(group.processSummaryText(localizedResources, locale), color = p.ink2, fontSize = 13.sp)
             if (coverage != null) DeviceBadge(p, coverage.device, coverage.mixed, locale = locale)
-            val activity = group.activity?.let { localizeLiveProcessLabel(it, locale) }.takeUnless { open }
+            val activity = group.activity?.let { localizeLiveProcessLabel(it, localizedResources) }.takeUnless { open }
             if (activity != null) {
                 val duration = if (rememberReducedMotion()) 0 else HermesMotionTokens.Durations.RevealMs
                 Crossfade(activity, animationSpec = tween(duration), label = "当前动作") {

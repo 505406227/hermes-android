@@ -69,6 +69,11 @@ internal class RecentPhotoSelection(
         file.isImage && file.sourceUri == source && (previous.isEmpty() || previous.count { it.sameImport(file) } == 1)
 }
 
+internal fun recentPhotoVersionNotice(
+    context: Context,
+    locale: HermesLocale,
+): String = context.forHermesLocale(locale).resources.getString(R.string.chat_misc_recent_photo_version_notice)
+
 internal fun recentPhotoVersionNotice(locale: HermesLocale): String =
     when (locale) {
         HermesLocale.ZH_CN -> "无法核对原图。要更换，请先从草稿移除旧图片再重选。"
@@ -99,6 +104,7 @@ internal class AttachmentIntake(
     private val roomScope: (SessionState) -> HostedGroups.AttachmentScope? = { null },
     private val profileAccess: (SessionState) -> PhoneProfileAccess? = { null },
     private val locale: () -> HermesLocale = { HermesLocale.ZH_CN },
+    private val context: Context? = null,
     private val onAdd: (SessionState, List<ComposerAttachment>) -> Boolean,
 ) {
     internal var launchSystem: ((AttachmentOwner, AttachmentSource) -> Unit)? = null
@@ -602,7 +608,8 @@ internal class AttachmentIntake(
                                 if (pending[request.key] !== request) continue
                                 if (missing.isEmpty()) return@withLock
                                 if (missing.none { it.isImage && it.contentDigest != null }) {
-                                    session.queueNotice = recentPhotoVersionNotice(locale())
+                                    session.queueNotice =
+                                        context?.let { recentPhotoVersionNotice(it, locale()) } ?: recentPhotoVersionNotice(locale())
                                     return@withLock
                                 }
                             }
@@ -619,7 +626,8 @@ internal class AttachmentIntake(
                         if (recent != null) {
                             if (!recent.current(session.draftAttachments)) return@withLock
                             if (!recent.accepts(file)) {
-                                failures += recentPhotoVersionNotice(locale())
+                                failures +=
+                                    context?.let { recentPhotoVersionNotice(it, locale()) } ?: recentPhotoVersionNotice(locale())
                                 pending.remove(request.key)
                                 continue
                             }

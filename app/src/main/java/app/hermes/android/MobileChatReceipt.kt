@@ -1,6 +1,8 @@
 package app.hermes.android
 
 import android.content.Context
+import android.content.res.Resources
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -13,6 +15,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -83,34 +86,25 @@ internal fun HermesLocale.receiptText(
         else -> en
     }
 
-internal fun HermesLocale.receiptStatus(stage: ReceiptPrompt): String =
+@StringRes
+internal fun receiptStatusRes(stage: ReceiptPrompt): Int =
     when (stage) {
-        ReceiptPrompt.Pending -> receiptText("手机操作的结果还未确认", "Phone result not yet confirmed", "لم يتم تأكيد نتيجة إجراء الهاتف بعد")
-        ReceiptPrompt.Checking -> receiptText("正在核对结果…", "Checking the result…", "جارٍ التحقق من النتيجة…")
-        ReceiptPrompt.Retry -> receiptText("暂时无法核对，请稍后重试", "Unable to check now. Try again later.", "تعذّر التحقق الآن. حاول لاحقًا.")
-        ReceiptPrompt.Login -> receiptText("请重新登录后再核对", "Sign in again to check.", "سجّل الدخول مجددًا للتحقق.")
-        ReceiptPrompt.Denied ->
-            receiptText(
-                "当前账号无法核对此结果",
-                "This account cannot check this result.",
-                "لا يمكن لهذا الحساب التحقق من هذه النتيجة.",
-            )
-        ReceiptPrompt.Unverified, ReceiptPrompt.Confirm ->
-            receiptText(
-                "服务器未能确认，请在手机上自行核对",
-                "The server could not confirm. Check on your phone.",
-                "تعذّر التأكيد من الخادم. تحقّق على هاتفك.",
-            )
-        ReceiptPrompt.Closing -> receiptText("正在关闭提示…", "Dismissing…", "جارٍ إغلاق التنبيه…")
-        ReceiptPrompt.Checked -> receiptText("已核对这条操作的结果", "Result checked", "تم التحقق من نتيجة هذا الإجراء")
-        ReceiptPrompt.Closed -> receiptText("已关闭这条提示，未重发", "Notice dismissed. Nothing was resent.", "أُغلق التنبيه دون إعادة الإرسال.")
-        ReceiptPrompt.Partial ->
-            receiptText(
-                "提示已关闭，部分本机记录未能保存",
-                "Notice dismissed. Some local changes could not be saved.",
-                "أُغلق التنبيه وتعذّر حفظ بعض التغييرات المحلية.",
-            )
+        ReceiptPrompt.Pending -> R.string.chat_misc_receipt_pending
+        ReceiptPrompt.Checking -> R.string.chat_misc_receipt_checking
+        ReceiptPrompt.Retry -> R.string.chat_misc_receipt_retry
+        ReceiptPrompt.Login -> R.string.chat_misc_receipt_login
+        ReceiptPrompt.Denied -> R.string.chat_misc_receipt_denied
+        ReceiptPrompt.Unverified, ReceiptPrompt.Confirm -> R.string.chat_misc_receipt_unverified
+        ReceiptPrompt.Closing -> R.string.chat_misc_receipt_closing
+        ReceiptPrompt.Checked -> R.string.chat_misc_receipt_checked
+        ReceiptPrompt.Closed -> R.string.chat_misc_receipt_closed
+        ReceiptPrompt.Partial -> R.string.chat_misc_receipt_partial
     }
+
+internal fun receiptStatus(
+    resources: Resources,
+    stage: ReceiptPrompt,
+): String = resources.getString(receiptStatusRes(stage))
 
 internal fun receiptTitle(
     context: Context,
@@ -181,8 +175,10 @@ internal fun MobileChatReceiptBanner(
 ) {
     if (!visible() || !account.api.hasSession()) return
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val locale = LocalHermesLocale.current
+    val localizedResources = remember(context, locale, configuration) { context.forHermesLocale(locale).resources }
     val revision by MobileRegistration.revision.collectAsState()
     val log = remember(account, profile, revision) { MobileReceiptLog(context, account.storage, profile) }
     val rows = remember(log) { log.reviewable() }
@@ -269,29 +265,29 @@ internal fun MobileChatReceiptBanner(
                     }
                 if (!current()) return@launch
                 when (result) {
-                    ReceiptPrompt.Checked, ReceiptPrompt.Closed, ReceiptPrompt.Partial -> notice(locale.receiptStatus(result))
+                    ReceiptPrompt.Checked, ReceiptPrompt.Closed, ReceiptPrompt.Partial -> notice(receiptStatus(localizedResources, result))
                     else -> if (row in log.reviewable()) stage = result
                 }
             }
         }
-        val title = receiptTitle(LocalContext.current, locale, label, focus, entries, index + 1, rows.size)
-        val closeLabel = locale.receiptText("关闭此条提示", "Dismiss this notice", "إغلاق هذا التنبيه")
+        val title = receiptTitle(context, locale, label, focus, entries, index + 1, rows.size)
+        val closeLabel = localizedResources.getString(R.string.chat_misc_receipt_dismiss_action)
         HermesStateBanner(
             title = title,
-            subtitle = locale.receiptStatus(stage),
+            subtitle = receiptStatus(localizedResources, stage),
             icon = HermesIcon.Phone,
             tone = HermesStateTone.Warn,
             modifier = Modifier.testTag("mobile-chat-receipt").semantics { liveRegion = LiveRegionMode.Polite },
             actions =
                 buildList {
-                    val checkLabel = locale.receiptText("核对结果", "Check result", "التحقق من النتيجة")
+                    val checkLabel = localizedResources.getString(R.string.chat_misc_receipt_check_action)
                     add(HermesBannerAction(checkLabel, enabled = canCheck) { submit(false) })
                     if (stage == ReceiptPrompt.Unverified) {
-                        val reviewed = locale.receiptText("已自行核对", "I checked on my phone", "تحقّقت على هاتفي")
+                        val reviewed = localizedResources.getString(R.string.chat_misc_receipt_reviewed_action)
                         add(HermesBannerAction(reviewed) { if (canAct()) stage = ReceiptPrompt.Confirm })
                     }
                     if (rows.size > 1) {
-                        val next = locale.receiptText("下一条", "Next", "التالي")
+                        val next = localizedResources.getString(R.string.chat_misc_receipt_next_action)
                         add(
                             HermesBannerAction(next, enabled = canCheck) {
                                 if (canCheck && canAct()) chosen = rows[(index + 1) % rows.size]
@@ -302,17 +298,12 @@ internal fun MobileChatReceiptBanner(
         )
         if (stage == ReceiptPrompt.Confirm) {
             SelfAppControlGuard.ProtectScreen()
-            val impact =
-                locale.receiptText(
-                    "仅关闭这条提示。不会将操作标为成功，也不会重做或重发。",
-                    "Only this notice will close. The action won’t be marked successful, repeated or resent.",
-                    "سيُغلق هذا التنبيه فقط. لن يُعدّ الإجراء ناجحًا ولن يُكرّر أو يُعاد إرساله.",
-                )
+            val impact = localizedResources.getString(R.string.chat_misc_receipt_confirm_impact)
             SettingsConfirmDialog(
-                title = locale.receiptText("关闭这条提示？", "Dismiss this notice?", "هل تريد إغلاق هذا التنبيه؟"),
+                title = localizedResources.getString(R.string.chat_misc_receipt_confirm_title),
                 impact = "$title\n\n$impact",
                 confirmLabel = closeLabel,
-                cancelLabel = locale.receiptText("取消", "Cancel", "إلغاء"),
+                cancelLabel = localizedResources.getString(R.string.chat_misc_receipt_cancel),
                 properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
                 onConfirm = { submit(true) },
                 onDismiss = { if (stage == ReceiptPrompt.Confirm) stage = ReceiptPrompt.Unverified },

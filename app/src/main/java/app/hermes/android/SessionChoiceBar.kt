@@ -70,6 +70,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -380,24 +382,17 @@ internal fun SessionChoiceBar(
             }
         val measurer = rememberTextMeasurer()
         val locale = LocalHermesLocale.current
-        val resources = LocalResources.current
+        val baseContext = LocalContext.current
+        val configuration = LocalConfiguration.current
+        val resources = remember(baseContext, locale, configuration) { baseContext.forHermesLocale(locale).resources }
         val rawEffort = state.reasoningEffort?.trim().orEmpty()
         val level =
             if (rawEffort.isEmpty()) {
-                when (locale) {
-                    HermesLocale.EN -> "Default"
-                    HermesLocale.AR -> "افتراضي"
-                    else -> "默认"
-                }
+                resources.getString(R.string.approval_choice_effort_default)
             } else {
                 reasoningEffortLabel(rawEffort, resources, locale)
             }
-        val effortLabel =
-            when (locale) {
-                HermesLocale.EN -> "Thinking · $level"
-                HermesLocale.AR -> "التفكير · $level"
-                else -> "思考 · $level"
-            }
+        val effortLabel = resources.getString(R.string.approval_choice_thinking_label, level)
         val effortStatus = resolveEffortStatus(controls) { reasoningEffortLabel(it, resources, locale) }
         val modelButton =
             remember(state.provider, state.model, state.serviceTier, controls.catalog) {

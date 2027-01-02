@@ -182,6 +182,25 @@ class UiCopyAuditXmlLayoutTest(unittest.TestCase):
         "strings_transcript.xml",
         "strings_backup_import.xml",
         "strings_dictation.xml",
+        "strings_progress.xml",
+        "strings_sharing.xml",
+        "strings_grants.xml",
+        "strings_approval.xml",
+        "strings_chat_misc.xml",
+        "strings_sys_misc.xml",
+    )
+    LEGACY_AGGREGATED_FILES = (
+        "strings.xml",
+        "phone_assist_strings.xml",
+        "workspace_widget.xml",
+    )
+    WAVE_11_FILES = (
+        "strings_progress.xml",
+        "strings_sharing.xml",
+        "strings_grants.xml",
+        "strings_approval.xml",
+        "strings_chat_misc.xml",
+        "strings_sys_misc.xml",
     )
     COMPLETED_LOCALE_DIRS = (
         "values-de",
@@ -210,7 +229,12 @@ class UiCopyAuditXmlLayoutTest(unittest.TestCase):
         import xml.etree.ElementTree as ET
 
         root = ET.parse(path).getroot()
-        return {elem.attrib["name"]: "".join(elem.itertext()) for elem in root.findall("string")}
+        result: dict[str, str] = {}
+        for elem in root.findall("string"):
+            name = elem.attrib["name"]
+            self.assertNotIn(name, result, f"Duplicate string {name} in {path}")
+            result[name] = "".join(elem.itertext())
+        return result
 
     def _read_translatable_keys(self, path: Path) -> set[str]:
         import xml.etree.ElementTree as ET
@@ -222,10 +246,47 @@ class UiCopyAuditXmlLayoutTest(unittest.TestCase):
         import xml.etree.ElementTree as ET
 
         root = ET.parse(path).getroot()
-        return {
-            elem.attrib["name"]: {item.attrib["quantity"]: "".join(item.itertext()) for item in elem.findall("item")}
-            for elem in root.findall("plurals")
-        }
+        result: dict[str, dict[str, str]] = {}
+        for elem in root.findall("plurals"):
+            name = elem.attrib["name"]
+            self.assertNotIn(name, result, f"Duplicate plurals {name} in {path}")
+            items: dict[str, str] = {}
+            for item in elem.findall("item"):
+                qty = item.attrib["quantity"]
+                self.assertNotIn(qty, items, f"Duplicate plural item {name}[{qty}] in {path}")
+                items[qty] = "".join(item.itertext())
+            result[name] = items
+        return result
+
+    def _assert_plural_placeholders(
+        self,
+        dirname: str,
+        plural_name: str,
+        qty: str,
+        text: str,
+        base_items: dict[str, str],
+    ) -> None:
+        base_other_ph = self._placeholder_multiset(base_items["other"])
+        actual_ph = self._placeholder_multiset(text)
+        if dirname == "values-ar" and qty in ("zero", "one", "two"):
+            allowed = [base_other_ph]
+            if "%1$d" in base_other_ph:
+                allowed.append(sorted(p for p in base_other_ph if p != "%1$d"))
+            self.assertIn(
+                actual_ph,
+                allowed,
+                f"Placeholder mismatch in {dirname} plural {plural_name}[{qty}]: {actual_ph} not in {allowed} ({text!r})",
+            )
+            return
+        if dirname != "values-ar" and qty == "one":
+            expected_ph = self._placeholder_multiset(base_items["one"])
+        else:
+            expected_ph = base_other_ph
+        self.assertEqual(
+            expected_ph,
+            actual_ph,
+            f"Placeholder mismatch in {dirname} plural {plural_name}[{qty}]: {actual_ph} != {expected_ph} ({text!r})",
+        )
 
     def _assert_no_missing_translation_ignore(self, path: Path) -> None:
         import xml.etree.ElementTree as ET
@@ -291,11 +352,31 @@ class UiCopyAuditXmlLayoutTest(unittest.TestCase):
         han_re = re.compile(r"[\u4e00-\u9fff]")
         en_default_all: dict[str, str] = {}
         en_translatable_by_file: dict[str, set[str]] = {}
+        en_plurals_by_file: dict[str, dict[str, dict[str, str]]] = {}
+        en_default_plurals: dict[str, dict[str, str]] = {}
         for fname in self.BASE_FILES:
             en_path = self.RES / "values" / fname
+            self.assertTrue(en_path.is_file(), f"Missing {en_path}")
+            self._assert_no_missing_translation_ignore(en_path)
             en_default_all.update(self._read_strings(en_path))
             en_translatable_by_file[fname] = self._read_translatable_keys(en_path)
+            file_plurals = self._read_plurals(en_path)
+            en_plurals_by_file[fname] = file_plurals
+            for pname, items in file_plurals.items():
+                self.assertNotIn(pname, en_default_plurals, f"Duplicate default plural {pname}")
+                en_default_plurals[pname] = items
+                self.assertEqual(
+                    self.EXPECTED_PLURAL_CATEGORIES["values"],
+                    set(items.keys()),
+                    f"values/{fname} plural {pname} categories mismatch",
+                )
+                for qty, text in items.items():
+                    self.assertTrue(text.strip(), f"Empty default plural {fname}:{pname}[{qty}]")
+                    self.assertIsNone(han_re.search(text), f"Han leaked into values/{fname}:{pname}[{qty}]: {text!r}")
+                    self._assert_plural_placeholders("values", pname, qty, text, items)
         en_translatable = set().union(*en_translatable_by_file.values())
+        self.assertEqual(len(self.BASE_FILES), 14)
+        self.assertEqual(len(en_default_plurals), 24)
 
         en_parity = self._read_strings(self.RES / "values/strings_parity.xml")
         ar_parity = self._read_strings(self.RES / "values-ar/strings_parity.xml")
@@ -304,16 +385,49 @@ class UiCopyAuditXmlLayoutTest(unittest.TestCase):
         self.assertEqual(set(ar_parity.keys()), set(en_parity.keys()))
         self.assertEqual((self.RES / "values-ar/strings_parity.xml").read_text(encoding="utf-8").count("\u200e"), 2)
 
+        non_legacy_files = [f for f in self.BASE_FILES if f not in self.LEGACY_AGGREGATED_FILES]
+        expected_aggregated_xmls = {"strings.xml", *non_legacy_files}
+        legacy_translatable = set().union(*(en_translatable_by_file[f] for f in self.LEGACY_AGGREGATED_FILES))
+        legacy_plurals = {
+            pname: items
+            for f in self.LEGACY_AGGREGATED_FILES
+            for pname, items in en_plurals_by_file[f].items()
+        }
+
         parity_total = 0
         all_files_total = 0
+        plural_total = 0
         for dirname in self.AGGREGATED_OVERLAY_DIRS:
+            xml_paths = sorted((self.RES / dirname).glob("*.xml"))
+            self.assertEqual(expected_aggregated_xmls, {p.name for p in xml_paths}, f"{dirname} XML file list mismatch")
             dir_strings: dict[str, str] = {}
             dir_plurals: dict[str, dict[str, str]] = {}
-            for path in sorted((self.RES / dirname).glob("*.xml")):
+            for path in xml_paths:
                 self._assert_no_missing_translation_ignore(path)
-                dir_strings.update(self._read_strings(path))
-                dir_plurals.update(self._read_plurals(path))
+                file_strings = self._read_strings(path)
+                file_plurals = self._read_plurals(path)
+                if path.name == "strings.xml":
+                    self.assertEqual(legacy_translatable, set(file_strings.keys()), f"{dirname}/strings.xml key mismatch")
+                    self.assertEqual(set(legacy_plurals.keys()), set(file_plurals.keys()), f"{dirname}/strings.xml plural mismatch")
+                else:
+                    self.assertEqual(
+                        en_translatable_by_file[path.name],
+                        set(file_strings.keys()),
+                        f"{dirname}/{path.name} key parity mismatch",
+                    )
+                    self.assertEqual(
+                        set(en_plurals_by_file[path.name].keys()),
+                        set(file_plurals.keys()),
+                        f"{dirname}/{path.name} plural parity mismatch",
+                    )
+                for key, val in file_strings.items():
+                    self.assertNotIn(key, dir_strings, f"Duplicate string {key} in {dirname}")
+                    dir_strings[key] = val
+                for pname, items in file_plurals.items():
+                    self.assertNotIn(pname, dir_plurals, f"Duplicate plural {pname} in {dirname}")
+                    dir_plurals[pname] = items
             self.assertEqual(en_translatable, set(dir_strings.keys()), f"{dirname} aggregated key mismatch")
+            self.assertEqual(set(en_default_plurals.keys()), set(dir_plurals.keys()), f"{dirname} plural key mismatch")
             for key, val in dir_strings.items():
                 self.assertEqual(
                     self._placeholder_multiset(en_default_all[key]),
@@ -321,15 +435,31 @@ class UiCopyAuditXmlLayoutTest(unittest.TestCase):
                     f"Placeholder mismatch in {dirname}:{key}",
                 )
                 self.assertIsNone(han_re.search(val), f"Unexpected Han in {dirname}:{key}: {val!r}")
-            self.assertEqual(
-                self.EXPECTED_PLURAL_CATEGORIES[dirname],
-                set(dir_plurals["workspace_widget_messages_unread"].keys()),
-            )
+            for pname, items in dir_plurals.items():
+                self.assertEqual(
+                    self.EXPECTED_PLURAL_CATEGORIES[dirname],
+                    set(items.keys()),
+                    f"{dirname} plural {pname} categories mismatch",
+                )
+                for qty, text in items.items():
+                    self.assertTrue(text.strip(), f"Empty plural {dirname} {pname}[{qty}]")
+                    self.assertIsNone(han_re.search(text), f"Unexpected Han in {dirname} plural {pname}[{qty}]: {text!r}")
+                    self._assert_plural_placeholders(dirname, pname, qty, text, en_default_plurals[pname])
+            if dirname == "values-ar":
+                for job_plural in ("approval_jobs_more_with_base", "approval_jobs_more_bubble_with_base"):
+                    for qty, text in dir_plurals[job_plural].items():
+                        self.assertEqual(
+                            ["%1$s", "%2$d"],
+                            self._placeholder_multiset(text),
+                            f"values-ar {job_plural}[{qty}] must preserve %1$s and %2$d: {text!r}",
+                        )
             parity_total += len(self._read_strings(self.RES / dirname / "strings_parity.xml"))
             all_files_total += len(dir_strings)
+            plural_total += len(dir_plurals)
 
         for dirname in self.PER_FILE_OVERLAY_DIRS:
             dir_total = 0
+            dir_plurals: dict[str, dict[str, str]] = {}
             for fname in self.BASE_FILES:
                 path = self.RES / dirname / fname
                 self.assertTrue(path.is_file(), f"Missing {path}")
@@ -348,27 +478,37 @@ class UiCopyAuditXmlLayoutTest(unittest.TestCase):
                     )
                     if dirname not in ("values-b+zh+Hans", "values-ja"):
                         self.assertIsNone(han_re.search(val), f"Unexpected Han in {dirname}/{fname}:{key}: {val!r}")
+                file_plurals = self._read_plurals(path)
+                self.assertEqual(
+                    set(en_plurals_by_file[fname].keys()),
+                    set(file_plurals.keys()),
+                    f"{dirname}/{fname} plural key parity mismatch",
+                )
+                for pname, items in file_plurals.items():
+                    self.assertNotIn(pname, dir_plurals, f"Duplicate plural {pname} in {dirname}")
+                    dir_plurals[pname] = items
+                    self.assertEqual(
+                        self.EXPECTED_PLURAL_CATEGORIES[dirname],
+                        set(items.keys()),
+                        f"{dirname}/{fname} plural {pname} categories mismatch",
+                    )
+                    for qty, text in items.items():
+                        self.assertTrue(text.strip(), f"Empty plural {dirname}/{fname} {pname}[{qty}]")
+                        if dirname not in ("values-b+zh+Hans", "values-ja"):
+                            self.assertIsNone(
+                                han_re.search(text),
+                                f"Unexpected Han in {dirname}/{fname} plural {pname}[{qty}]: {text!r}",
+                            )
+                        self._assert_plural_placeholders(dirname, pname, qty, text, en_default_plurals[pname])
                 dir_total += len(entries)
-            widget_plurals = self._read_plurals(self.RES / dirname / "workspace_widget.xml")
-            self.assertEqual(
-                self.EXPECTED_PLURAL_CATEGORIES[dirname],
-                set(widget_plurals["workspace_widget_messages_unread"].keys()),
-                f"{dirname} plural categories mismatch",
-            )
-            for qty, text in widget_plurals["workspace_widget_messages_unread"].items():
-                self.assertTrue(text.strip(), f"Empty plural {dirname} [{qty}]")
-                if dirname not in ("values-b+zh+Hans", "values-ja"):
-                    self.assertIsNone(han_re.search(text), f"Unexpected Han in {dirname} plural [{qty}]: {text!r}")
+            self.assertEqual(set(en_default_plurals.keys()), set(dir_plurals.keys()), f"{dirname} plural set mismatch")
             parity_total += len(self._read_strings(self.RES / dirname / "strings_parity.xml"))
             all_files_total += dir_total
+            plural_total += len(dir_plurals)
 
-        default_plurals = self._read_plurals(self.RES / "values/workspace_widget.xml")
-        self.assertEqual(
-            self.EXPECTED_PLURAL_CATEGORIES["values"],
-            set(default_plurals["workspace_widget_messages_unread"].keys()),
-        )
         self.assertEqual(parity_total, len(en_parity) * 9)
         self.assertEqual(all_files_total, len(en_translatable) * 9)
+        self.assertEqual(plural_total, len(en_default_plurals) * 9)
 
     def test_zh_hans_uses_zh_pattern_and_values_uses_en_pattern(self):
         with TemporaryDirectory() as tmp:

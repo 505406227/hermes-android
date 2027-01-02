@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -41,6 +42,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
@@ -119,6 +121,30 @@ internal val localServiceTemplates: List<LocalServiceTemplate> =
         LocalServiceTemplate("自定义接口地址", "", ProviderTier.T4_CUSTOM_COMPATIBLE),
     )
 
+internal fun LocalServiceTemplate.displayLabel(
+    context: Context,
+    locale: HermesLocale,
+): String {
+    val resId =
+        when (label) {
+            "阿里云百炼 (国际)" -> R.string.sys_misc_service_bailian_global
+            "阿里云百炼 (内地)" -> R.string.sys_misc_service_bailian_china
+            "智谱 Z.AI (国际)" -> R.string.sys_misc_service_zhipu_global
+            "智谱 GLM (内地)" -> R.string.sys_misc_service_zhipu_china
+            "Kimi / Moonshot (国际)" -> R.string.sys_misc_service_kimi_global
+            "Kimi / Moonshot (内地)" -> R.string.sys_misc_service_kimi_china
+            "MiniMax (国际)" -> R.string.sys_misc_service_minimax_global
+            "MiniMax (内地)" -> R.string.sys_misc_service_minimax_china
+            "硅基流动 (国际)" -> R.string.sys_misc_service_siliconflow_global
+            "硅基流动 (内地)" -> R.string.sys_misc_service_siliconflow_china
+            "火山引擎 Ark (内地)" -> R.string.sys_misc_service_volcengine_china
+            "百度千帆" -> R.string.sys_misc_service_baidu_qianfan
+            "自定义接口地址" -> R.string.sys_misc_service_custom_endpoint
+            else -> return label
+        }
+    return context.forHermesLocale(locale).resources.getString(resId)
+}
+
 internal fun LocalServiceTemplate.displayLabel(locale: HermesLocale): String =
     when (locale) {
         HermesLocale.EN ->
@@ -170,6 +196,8 @@ internal fun ServiceChoice(
     create: (String) -> Unit,
     customize: (() -> Unit)?,
 ) {
+    val context = LocalContext.current
+    val locale = LocalHermesLocale.current
     val focus = LocalFocusManager.current
     var expanded by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
@@ -200,11 +228,10 @@ internal fun ServiceChoice(
                 }
                 if (customize != null) {
                     val customizeLabel =
-                        when (LocalHermesLocale.current) {
-                            HermesLocale.EN -> "Name and address"
-                            HermesLocale.AR -> "الاسم والعنوان"
-                            else -> "名称和地址"
-                        }
+                        context
+                            .forHermesLocale(locale)
+                            .resources
+                            .getString(R.string.sys_misc_service_customize_label)
                     HermesIconButton(AppIconName.Edit, customizeLabel, customize)
                 }
             }
@@ -238,14 +265,13 @@ internal fun ServiceChoice(
                 )
             }
             if (services.isNotEmpty()) HorizontalDivider()
-            val locale = LocalHermesLocale.current
             localServiceTemplates.forEach { template ->
                 val hostLabel = remember(template.baseUrl) { template.baseUrl.toHttpUrlOrNull()?.host }
                 DropdownMenuItem(
                     leadingIcon = { AppIcon(if (services.isEmpty()) AppIconName.Cloud else AppIconName.Add) },
                     text = {
                         Column {
-                            Text(template.displayLabel(locale))
+                            Text(template.displayLabel(context, locale))
                             if (!hostLabel.isNullOrBlank()) {
                                 Text(
                                     hostLabel,

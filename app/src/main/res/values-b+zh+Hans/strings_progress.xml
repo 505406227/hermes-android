@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="progress_channel_name">任务实时进度</string>
+    <string name="progress_channel_description">显示正在运行的 Hermes Agent 阶段、工具调用计数和待处理状态</string>
+    <string name="progress_stage_thinking">思考中</string>
+    <string name="progress_stage_tool">执行工具</string>
+    <string name="progress_stage_writing">生成回复</string>
+    <string name="progress_stage_waiting">等待处理</string>
+    <string name="progress_stage_idle">空闲</string>
+    <string name="progress_chip_thinking">思考中</string>
+    <string name="progress_chip_tool">调用工具</string>
+    <string name="progress_chip_writing">回复中</string>
+    <string name="progress_chip_waiting">待处理</string>
+    <string name="progress_chip_idle">空闲</string>
+    <string name="progress_short_one_approval">1 待确认</string>
+    <string name="progress_short_one_clarification">1 待回答</string>
+    <string name="progress_short_one_generic">1 待处理</string>
+    <string name="progress_short_tools_count">工具 ×%1$d</string>
+    <string name="progress_title_confirm">Hermes · 需要你确认</string>
+    <string name="progress_title_answer">Hermes · 有个问题等你回答</string>
+    <string name="progress_title_attention">Hermes · 需要你处理</string>
+    <string name="progress_title_attention_and_running">Hermes · %1$s · %2$s</string>
+    <string name="progress_title_single">Hermes · %1$s</string>
+    <string name="progress_title_single_bot">Hermes · %1$s %2$s</string>
+    <string name="progress_text_tap_answer">点击回到原会话回答</string>
+    <string name="progress_text_tap_review">点击回到原会话处理</string>
+    <string name="progress_text_custom_attention">%1$s · %2$s</string>
+    <string name="progress_text_lead_approval">%1$s 需要确认</string>
+    <string name="progress_text_lead_clarification">%1$s 等待回答</string>
+    <string name="progress_text_lead_attention">%1$s 需要处理</string>
+    <string name="progress_text_tap_live_progress">点击查看实时进度</string>
+    <string name="progress_stale_jump_no_account">原任务通知已失效或不属于当前账号。</string>
+    <string name="progress_stale_jump_denied">原任务通知已失效或无权访问。</string>
+    <string name="progress_stale_jump_finish_edit">请先完成当前编辑，再打开原对话。</string>
+    <string name="progress_stale_jump_open_failed">未能打开原对话，请刷新列表后重试。</string>
+    <plurals name="progress_tool_calls">
+        <item quantity="other">已调用 %1$d 次工具</item>
+    </plurals>
+    <plurals name="progress_short_attention">
+        <item quantity="other">%1$d 待处理</item>
+    </plurals>
+    <plurals name="progress_short_running">
+        <item quantity="other">%1$d 运行中</item>
+    </plurals>
+    <plurals name="progress_attention_count_part">
+        <item quantity="other">%1$d 项待处理</item>
+    </plurals>
+    <plurals name="progress_running_count_part">
+        <item quantity="other">%1$d 个运行中</item>
+    </plurals>
+    <plurals name="progress_title_attention_items">
+        <item quantity="other">Hermes · %1$d 项待处理</item>
+    </plurals>
+    <plurals name="progress_title_running_tasks">
+        <item quantity="other">Hermes · %1$d 个任务运行中</item>
+    </plurals>
+    <plurals name="progress_active_chats">
+        <item quantity="other">共 %1$d 个活跃会话</item>
+    </plurals>
+</resources>

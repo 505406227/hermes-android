@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -47,6 +48,22 @@ internal data class LoginTabStrings(
     val browserBlocked: String,
 )
 
+internal fun loginTabStrings(
+    context: Context,
+    locale: HermesLocale,
+): LoginTabStrings {
+    val resources = context.forHermesLocale(locale).resources
+    return LoginTabStrings(
+        invalidUrl = resources.getString(R.string.sys_misc_login_tab_invalid_url),
+        alreadyOpen = resources.getString(R.string.sys_misc_login_tab_already_open),
+        interrupted = resources.getString(R.string.sys_misc_login_tab_interrupted),
+        chooseBrowser = resources.getString(R.string.sys_misc_login_tab_choose_browser),
+        noCustomTabsToast = resources.getString(R.string.sys_misc_login_tab_no_custom_tabs_toast),
+        noBrowserFound = resources.getString(R.string.sys_misc_login_tab_no_browser_found),
+        browserBlocked = resources.getString(R.string.sys_misc_login_tab_browser_blocked),
+    )
+}
+
 internal fun loginTabStrings(locale: HermesLocale): LoginTabStrings =
     when (locale) {
         HermesLocale.ZH_CN ->
@@ -80,6 +97,30 @@ internal fun loginTabStrings(locale: HermesLocale): LoginTabStrings =
                 browserBlocked = "The system blocked opening the browser. Check browser settings and try again.",
             )
     }
+
+internal fun localizeLoginTabMessage(
+    context: Context,
+    message: String?,
+    locale: HermesLocale,
+): String? {
+    if (message == null) return null
+    val target = loginTabStrings(context, locale)
+    val catalogs =
+        HermesLocale.explicitLocales.map { loginTabStrings(context, it) } +
+            listOf(
+                loginTabStrings(HermesLocale.ZH_CN),
+                loginTabStrings(HermesLocale.EN),
+                loginTabStrings(HermesLocale.AR),
+            )
+    return when {
+        catalogs.any { it.invalidUrl == message } -> target.invalidUrl
+        catalogs.any { it.alreadyOpen == message } -> target.alreadyOpen
+        catalogs.any { it.interrupted == message } -> target.interrupted
+        catalogs.any { it.noBrowserFound == message } -> target.noBrowserFound
+        catalogs.any { it.browserBlocked == message } -> target.browserBlocked
+        else -> message
+    }
+}
 
 internal fun localizeLoginTabMessage(
     message: String?,
@@ -143,7 +184,7 @@ internal class LoginTabs(
         url: HttpUrl,
         dismissed: () -> Unit,
     ): LoginWindow {
-        val strings = loginTabStrings(currentLocale())
+        val strings = loginTabStrings(activity, currentLocale())
         if (!url.isHttps || url.username.isNotEmpty() || url.password.isNotEmpty()) {
             throw NativeSignInException(strings.invalidUrl)
         }

@@ -1,0 +1,153 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Share content messages -->
+    <string name="sys_misc_share_title">Shared content</string>
+    <string name="sys_misc_share_unsupported">Share text, a link, images or a PDF.</string>
+    <string name="sys_misc_share_no_text">No text or link was shared.</string>
+    <string name="sys_misc_share_one_pdf">Share one PDF at a time.</string>
+    <string name="sys_misc_share_no_file">No attachment was shared.</string>
+    <string name="sys_misc_share_too_many">Share up to %1$d images at a time.</string>
+    <string name="sys_misc_share_file_count">The attachment count changed. Share again.</string>
+    <string name="sys_misc_share_invalid_source">The attachment source is invalid.</string>
+    <string name="sys_misc_share_invalid">Couldn’t open this content. Share it again.</string>
+    <string name="sys_misc_share_read">Couldn’t read pending shares.</string>
+    <string name="sys_misc_share_save">Couldn’t confirm that the share was saved. Try again.</string>
+    <string name="sys_misc_share_import_save">Couldn’t confirm the save. Check device storage and share again from the original app.</string>
+    <string name="sys_misc_share_bind">The share is pending. Check device storage, reopen the app and verify your account.</string>
+    <string name="sys_misc_share_cleanup">Share received. Couldn’t confirm removal from pending shares. Check device storage.</string>
+    <string name="sys_misc_share_sign_in">Sign in and choose a chat you can edit.</string>
+    <string name="sys_misc_share_changed">The content changed. Choose it again.</string>
+    <string name="sys_misc_share_photos">This draft can hold up to %1$d images. Remove some or choose another chat.</string>
+    <string name="sys_misc_share_group">Group messages allow up to %1$d attachments and 25 MB in total.</string>
+    <string name="sys_misc_share_invalid_file">Check the attachments and choose again.</string>
+    <string name="sys_misc_share_destination">Couldn’t save to this chat. Choose again.</string>
+    <string name="sys_misc_share_file_size">Choose a smaller file.</string>
+    <string name="sys_misc_share_image_read">Couldn’t read the whole image. Choose the original or save it as a PNG and try again.</string>
+    <string name="sys_misc_share_animation">Choose a smaller animated image to preserve the animation.</string>
+    <string name="sys_misc_share_file_permission">No permission to read the attachment. Share again from the original app.</string>
+    <string name="sys_misc_share_space">Free up space on this device and try again.</string>
+    <string name="sys_misc_share_file_read">Couldn’t read the attachment. Share again from the original app.</string>
+    <string name="sys_misc_share_missing">Some attachments weren’t added. Share them again from the original app.</string>
+    <string name="sys_misc_share_versions">Both versions will be kept. Preview or remove them in the draft.</string>
+    <string name="sys_misc_share_duplicate">Identical attachments already in the draft won’t be added again.</string>
+    <string name="sys_misc_share_local">This device</string>
+    <string name="sys_misc_share_account">Account</string>
+    <string name="sys_misc_share_bot">Bot</string>
+    <string name="sys_misc_share_unverified">Account not verified</string>
+    <string name="sys_misc_share_write">Write a question</string>
+    <string name="sys_misc_share_question">What would you like to ask?</string>
+    <string name="sys_misc_share_choose_later">Choose a chat after connecting. Nothing is sent automatically.</string>
+    <string name="sys_misc_share_save_here">Save on this device</string>
+    <string name="sys_misc_share_saved">Question saved on this device</string>
+    <string name="sys_misc_share_update">Couldn’t update the question. Try again.</string>
+    <string name="sys_misc_share_change">Change</string>
+    <string name="sys_misc_share_choose">Choose a chat</string>
+    <string name="sys_misc_share_add">Add to draft</string>
+    <string name="sys_misc_share_current">Current</string>
+    <string name="sys_misc_share_private">New private chat</string>
+    <string name="sys_misc_share_page">Add page excerpt to a private chat</string>
+    <string name="sys_misc_share_ask_where">Which chat is this question for?</string>
+    <string name="sys_misc_share_text">Add text to a draft</string>
+    <string name="sys_misc_share_images">Add images to a draft</string>
+    <string name="sys_misc_share_pdf">Add PDF to a draft</string>
+    <string name="sys_misc_share_attachment">Add attachment to a draft</string>
+    <string name="sys_misc_share_stale">The destination changed. Choose again.</string>
+    <string name="sys_misc_share_search">Search chats or bots</string>
+    <string name="sys_misc_share_unavailable">No chats available. Check your connection and bot permissions.</string>
+    <string name="sys_misc_share_no_match">No matching chats</string>
+    <string name="sys_misc_share_later">Later</string>
+    <string name="sys_misc_share_reading">Reading original</string>
+    <string name="sys_misc_share_copy">Processed copy</string>
+    <string name="sys_misc_share_original_kept">Processed copies will be sent. Originals stay unchanged.</string>
+    <string name="sys_misc_share_original_removed">Compressed copies will be sent. Originals were not kept.</string>
+    <string name="sys_misc_share_some_removed">Processed copies will be sent. Some originals were not kept.</string>
+    <string name="sys_misc_share_unknown_original">Processed copies will be sent.</string>
+    <string name="sys_misc_share_account_name_email">%1$s (%2$s)</string>
+    <plurals name="sys_misc_share_skipped_prefix">
+        <item quantity="one">One attachment wasn’t added.</item>
+        <item quantity="other">%1$d attachments weren’t added.</item>
+    </plurals>
+    <plurals name="sys_misc_share_processed_count">
+        <item quantity="one">One image.</item>
+        <item quantity="other">%1$d images.</item>
+    </plurals>
+
+    <!-- Login browser tabs -->
+    <string name="sys_misc_login_tab_invalid_url">Invalid authorization URL. Please try again.</string>
+    <string name="sys_misc_login_tab_already_open">An authorization page is already open. Finish or cancel it first.</string>
+    <string name="sys_misc_login_tab_interrupted">Sign-in was interrupted. Please try again.</string>
+    <string name="sys_misc_login_tab_choose_browser">Choose a browser</string>
+    <string name="sys_misc_login_tab_no_custom_tabs_toast">This browser does not support in-app tabs. Return to Hermes after authorizing.</string>
+    <string name="sys_misc_login_tab_no_browser_found">No system browser found. Install or enable a browser and try again.</string>
+    <string name="sys_misc_login_tab_browser_blocked">The system blocked opening the browser. Check browser settings and try again.</string>
+
+    <!-- Service provider templates and choice -->
+    <string name="sys_misc_service_bailian_global">Alibaba Cloud Bailian (Global)</string>
+    <string name="sys_misc_service_bailian_china">Alibaba Cloud Bailian (China)</string>
+    <string name="sys_misc_service_zhipu_global">Zhipu Z.AI (Global)</string>
+    <string name="sys_misc_service_zhipu_china">Zhipu GLM (China)</string>
+    <string name="sys_misc_service_kimi_global">Kimi / Moonshot (Global)</string>
+    <string name="sys_misc_service_kimi_china">Kimi / Moonshot (China)</string>
+    <string name="sys_misc_service_minimax_global">MiniMax (Global)</string>
+    <string name="sys_misc_service_minimax_china">MiniMax (China)</string>
+    <string name="sys_misc_service_siliconflow_global">SiliconFlow (Global)</string>
+    <string name="sys_misc_service_siliconflow_china">SiliconFlow (China)</string>
+    <string name="sys_misc_service_volcengine_china">Volcengine Ark (China)</string>
+    <string name="sys_misc_service_baidu_qianfan">Baidu Qianfan</string>
+    <string name="sys_misc_service_custom_endpoint">Custom endpoint</string>
+    <string name="sys_misc_service_customize_label">Name and address</string>
+
+    <!-- Tool locations and device badges -->
+    <string name="sys_misc_tool_device_phone">This phone</string>
+    <string name="sys_misc_tool_device_phone_mixed">Includes this phone</string>
+    <string name="sys_misc_tool_device_user">Your device</string>
+    <string name="sys_misc_tool_device_user_mixed">Includes your device</string>
+    <string name="sys_misc_tool_header_with_device">%1$s, %2$s, %3$s</string>
+    <string name="sys_misc_tool_header_without_device">%1$s, %2$s</string>
+
+    <!-- Local weekly reminders -->
+    <string name="sys_misc_weekly_refusal_invalid">The reminder time, weekdays or holiday rule could not be verified.</string>
+    <string name="sys_misc_weekly_refusal_grant">The Bot needs permission to create recurring reminders.</string>
+    <string name="sys_misc_weekly_refusal_revoked">Phone access or registration changed.</string>
+    <string name="sys_misc_weekly_refusal_permission">Check notification and exact alarm permissions for the app.</string>
+    <string name="sys_misc_weekly_refusal_capacity">The Bot’s reminder list is full. Wait for a reminder or cancel one you no longer need.</string>
+    <string name="sys_misc_weekly_refusal_stale">The first reminder time passed or the time zone changed. No reminder was created.</string>
+    <string name="sys_misc_weekly_refusal_check">The phone could not verify local reminders. No reminder was created.</string>
+    <string name="sys_misc_weekly_refusal_foreground">Unlock the phone and return to the original conversation.</string>
+    <string name="sys_misc_weekly_refusal_timeout">Confirmation timed out. No reminder was created.</string>
+    <string name="sys_misc_weekly_refusal_declined">The user declined to create the reminder.</string>
+    <string name="sys_misc_weekly_refusal_stopped">The task stopped.</string>
+    <string name="sys_misc_weekly_refusal_failed">The phone could not prepare the reminder.</string>
+    <string name="sys_misc_weekly_refusal_unknown">Could not confirm creation. Check the phone’s reminder list.</string>
+    <string name="sys_misc_weekly_review_title">Set a weekly reminder?</string>
+    <string name="sys_misc_weekly_review_schedule">Weekly · %1$s · %2$s</string>
+    <string name="sys_misc_weekly_review_first">First reminder · %1$s</string>
+    <string name="sys_misc_weekly_review_skip_holidays">Skip public holidays · %1$s</string>
+    <string name="sys_misc_weekly_review_holiday_pause">Pauses after %1$d until the calendar is updated.</string>
+    <string name="sys_misc_weekly_review_delivery">App notification. System alarms stay unchanged.</string>
+    <string name="sys_misc_weekly_confirm_setting">Your settings require confirmation for this reminder.</string>
+    <string name="sys_misc_weekly_confirm_dst_repeat">The local time occurs twice. Check the first reminder time. The reminder will run only once that day.</string>
+    <string name="sys_misc_weekly_confirm_dst_skip">The clock skips the requested time. Check the first reminder time.</string>
+    <string name="sys_misc_weekly_session_confirm">This conversation requires confirmation for each action.</string>
+    <string name="sys_misc_weekly_scope_summary">Create weekly app reminder</string>
+    <string name="sys_misc_weekly_created">Weekly app reminder created.</string>
+    <string name="sys_misc_weekly_created_stopped">Weekly reminder created. You can cancel it in the phone’s reminder list.</string>
+
+    <!-- Mobile reminders -->
+    <string name="sys_misc_reminder_cancel_warning">Cancellation may not be saved. Old reminders may still sound. After restart, check the list and cancel by ID.</string>
+
+    <!-- Subscription account login -->
+    <string name="sys_misc_phone_account_menu_title">Subscription account sign-in</string>
+    <string name="sys_misc_phone_account_choose">Choose account</string>
+    <string name="sys_misc_phone_account_signed_in_badge">Signed in</string>
+    <string name="sys_misc_phone_account_reauthorize">Reauthorize</string>
+    <string name="sys_misc_phone_account_authorized_badge">Authorized</string>
+    <string name="sys_misc_phone_account_authorize">Authorize</string>
+    <string name="sys_misc_phone_account_browser_open_error">Could not open the authorization page. Please try again.</string>
+    <string name="sys_misc_phone_account_requesting_code">Requesting authorization code...</string>
+    <string name="sys_misc_phone_account_verify_code_hint">Verify your account and code on the authorization page.</string>
+    <string name="sys_misc_phone_account_copy_code">Copy authorization code</string>
+    <string name="sys_misc_phone_account_code_label">Authorization code</string>
+    <string name="sys_misc_phone_account_open_auth_page">Open authorization page</string>
+    <string name="sys_misc_phone_account_cancel">Cancel</string>
+</resources>

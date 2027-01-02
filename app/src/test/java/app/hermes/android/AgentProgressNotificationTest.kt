@@ -499,6 +499,7 @@ class AgentProgressNotificationTest {
                 activeServerOrigin = origin,
                 activeAccountId = account,
                 apiLevel = 34,
+                context = TestXmlResources.multiLocaleContext(),
             )
         assertNotNull(afterToolsSpec)
         assertEquals(AgentLiveStage.WRITING, afterToolsSpec!!.leadStage)
@@ -556,6 +557,7 @@ class AgentProgressNotificationTest {
                 activeServerOrigin = origin,
                 activeAccountId = account,
                 apiLevel = 34,
+                context = TestXmlResources.multiLocaleContext(),
             )
         assertNotNull(waitingSpec)
         assertEquals(AgentLiveStage.WAITING, waitingSpec!!.leadStage)
@@ -1158,8 +1160,9 @@ class AgentProgressNotificationTest {
     }
 
     @Test
-    fun singleAndMultiWaitingCopyAvoidsRedundancyAndLocalizesZhEnAndAr() {
+    fun singleAndMultiWaitingCopyAvoidsRedundancyAndLocalizesAllNineLocales() {
         val projector = AgentProgressProjector(nowEpochSecProvider = { 1_766_380_000L })
+        val localizedContext = TestXmlResources.multiLocaleContext()
 
         val approvalRuns =
             buildLocalAgentRunProgressList(
@@ -1178,16 +1181,18 @@ class AgentProgressNotificationTest {
                     activeServerOrigin = origin,
                     activeAccountId = account,
                     locale = HermesLocale.ZH_CN,
+                    context = localizedContext,
                 ),
             )
         assertEquals("Hermes · 需要你确认", approvalZh.title)
         assertEquals("点击回到原会话处理", approvalZh.text)
         assertEquals("1 待确认", approvalZh.shortCriticalText)
+        assertNotNull(approvalZh.copyInput)
         assertFalse(approvalZh.title.contains("运行中"))
         assertFalse(approvalZh.text.contains("等待处理"))
         assertFalse(approvalZh.text.contains("待确认"))
         assertFalse(approvalZh.showProgress)
-        assertEquals("停止", AgentProgressCopy.stopLabel(TestXmlResources.contextFor(HermesLocale.ZH_CN), HermesLocale.ZH_CN))
+        assertEquals("停止", AgentProgressCopy.stopLabel(localizedContext, HermesLocale.ZH_CN))
 
         val approvalEn =
             requireNotNull(
@@ -1197,13 +1202,14 @@ class AgentProgressNotificationTest {
                     activeServerOrigin = origin,
                     activeAccountId = account,
                     locale = HermesLocale.EN,
+                    context = localizedContext,
                 ),
             )
         assertEquals("Hermes · Needs your confirmation", approvalEn.title)
         assertEquals("Tap to review in the original chat", approvalEn.text)
         assertEquals("1 to confirm", approvalEn.shortCriticalText)
         assertFalse(approvalEn.title.contains("running", ignoreCase = true))
-        assertEquals("Stop", AgentProgressCopy.stopLabel(TestXmlResources.contextFor(HermesLocale.EN), HermesLocale.EN))
+        assertEquals("Stop", AgentProgressCopy.stopLabel(localizedContext, HermesLocale.EN))
         assertNotEquals(approvalZh, approvalEn)
 
         val approvalAr =
@@ -1214,12 +1220,12 @@ class AgentProgressNotificationTest {
                     activeServerOrigin = origin,
                     activeAccountId = account,
                     locale = HermesLocale.AR,
+                    context = localizedContext,
                 ),
             )
-        assertTrue(approvalAr.title.isNotBlank())
-        assertTrue(approvalAr.text.isNotBlank())
-        assertFalse(approvalAr.title.any { it in '一'..'龥' })
-        assertFalse(approvalAr.text.any { it in '一'..'龥' })
+        assertEquals("Hermes · بانتظار تأكيدك", approvalAr.title)
+        assertEquals("انقر للمراجعة في المحادثة الأصلية", approvalAr.text)
+        assertEquals("1 للتأكيد", approvalAr.shortCriticalText)
 
         // Single clarification differentiates cleanly from approval.
         val clarifyRuns =
@@ -1239,6 +1245,7 @@ class AgentProgressNotificationTest {
                     activeServerOrigin = origin,
                     activeAccountId = account,
                     locale = HermesLocale.ZH_CN,
+                    context = localizedContext,
                 ),
             )
         assertEquals("Hermes · 有个问题等你回答", clarifyZh.title)
@@ -1253,6 +1260,7 @@ class AgentProgressNotificationTest {
                     activeServerOrigin = origin,
                     activeAccountId = account,
                     locale = HermesLocale.EN,
+                    context = localizedContext,
                 ),
             )
         assertEquals("Hermes · Waiting for your answer", clarifyEn.title)
@@ -1276,6 +1284,7 @@ class AgentProgressNotificationTest {
                     activeServerOrigin = origin,
                     activeAccountId = account,
                     locale = HermesLocale.ZH_CN,
+                    context = localizedContext,
                 ),
             )
         assertEquals("Hermes · 需要你处理", genericZh.title)
@@ -1300,6 +1309,7 @@ class AgentProgressNotificationTest {
                     activeServerOrigin = origin,
                     activeAccountId = account,
                     locale = HermesLocale.ZH_CN,
+                    context = localizedContext,
                 ),
             )
         assertEquals("Coder · 审批写入日历", customZh.text)
@@ -1344,6 +1354,7 @@ class AgentProgressNotificationTest {
                     activeServerOrigin = origin,
                     activeAccountId = account,
                     locale = HermesLocale.ZH_CN,
+                    context = localizedContext,
                 ),
             )
         assertEquals(2, multiZh.attentionCount)
@@ -1360,11 +1371,58 @@ class AgentProgressNotificationTest {
                     activeServerOrigin = origin,
                     activeAccountId = account,
                     locale = HermesLocale.EN,
+                    context = localizedContext,
                 ),
             )
         assertEquals("Hermes · 2 need attention · 1 running", multiEn.title)
         assertEquals("Coder needs confirmation · 3 tool calls · 3 active chats", multiEn.text)
         assertEquals("2 pending", multiEn.shortCriticalText)
+
+        // Spot-check DE, FR, JA, ES, KO, PT_BR distinct localized copy and plural grammar.
+        val multiDe =
+            requireNotNull(
+                projector.project(
+                    localRuns = multiRuns,
+                    allowedProfiles = setOf(bot),
+                    activeServerOrigin = origin,
+                    activeAccountId = account,
+                    locale = HermesLocale.DE,
+                    context = localizedContext,
+                ),
+            )
+        assertEquals("Hermes · 2 erfordern Aktion · 1 läuft", multiDe.title)
+        assertEquals("Coder benötigt Bestätigung · 3 Tool-Aufrufe · 3 aktive Chats", multiDe.text)
+        assertEquals("2 offen", multiDe.shortCriticalText)
+
+        val multiFr =
+            requireNotNull(
+                projector.project(
+                    localRuns = multiRuns,
+                    allowedProfiles = setOf(bot),
+                    activeServerOrigin = origin,
+                    activeAccountId = account,
+                    locale = HermesLocale.FR,
+                    context = localizedContext,
+                ),
+            )
+        assertEquals("Hermes · 2 requièrent une action · 1 en cours", multiFr.title)
+        assertEquals("Coder attend une confirmation · 3 appels d’outils · 3 discussions actives", multiFr.text)
+        assertEquals("2 en attente", multiFr.shortCriticalText)
+
+        val multiJa =
+            requireNotNull(
+                projector.project(
+                    localRuns = multiRuns,
+                    allowedProfiles = setOf(bot),
+                    activeServerOrigin = origin,
+                    activeAccountId = account,
+                    locale = HermesLocale.JA,
+                    context = localizedContext,
+                ),
+            )
+        assertEquals("Hermes · 2 件要対応 · 1 件実行中", multiJa.title)
+        assertEquals("Coder が確認を求めています · ツールを 3 回呼び出し · アクティブなチャット 3 件", multiJa.text)
+        assertEquals("2 件要対応", multiJa.shortCriticalText)
 
         // Active non-waiting single run with named bot localizes cleanly.
         val activeEn =
@@ -1382,6 +1440,7 @@ class AgentProgressNotificationTest {
                     activeServerOrigin = origin,
                     activeAccountId = account,
                     locale = HermesLocale.EN,
+                    context = localizedContext,
                 ),
             )
         assertEquals("Hermes · Coder · Running tools", activeEn.title)
@@ -1389,23 +1448,76 @@ class AgentProgressNotificationTest {
         assertEquals("Tools ×2", activeEn.shortCriticalText)
         assertTrue(activeEn.indeterminate)
 
-        // Channel and stale-jump strings localize cleanly with no Han leak in EN/AR.
-        assertEquals("任务实时进度", AgentProgressCopy.channelName(HermesLocale.ZH_CN))
-        assertEquals("Live task progress", AgentProgressCopy.channelName(HermesLocale.EN))
-        for (locale in listOf(HermesLocale.EN, HermesLocale.AR)) {
+        // Pure-JVM Arabic plurals cover zero/one/two/few/many/other distinctly.
+        assertEquals("استدعاء أداة واحد", AgentProgressCopy.toolCallsLabel(1, HermesLocale.AR, localizedContext))
+        assertEquals("استدعاءا أداة", AgentProgressCopy.toolCallsLabel(2, HermesLocale.AR, localizedContext))
+        assertEquals("3 استدعاءات أدوات", AgentProgressCopy.toolCallsLabel(3, HermesLocale.AR, localizedContext))
+        assertEquals("11 استدعاء أداة", AgentProgressCopy.toolCallsLabel(11, HermesLocale.AR, localizedContext))
+        assertEquals("100 استدعاء أداة", AgentProgressCopy.toolCallsLabel(100, HermesLocale.AR, localizedContext))
+
+        // Channel, stage chips, and stale-jump strings localize cleanly across all 9 locales.
+        assertEquals("任务实时进度", AgentProgressCopy.channelName(HermesLocale.ZH_CN, localizedContext))
+        assertEquals("Live task progress", AgentProgressCopy.channelName(HermesLocale.EN, localizedContext))
+        assertEquals("Echtzeit-Fortschritt", AgentProgressCopy.channelName(HermesLocale.DE, localizedContext))
+        assertEquals("Suivi en direct", AgentProgressCopy.channelName(HermesLocale.FR, localizedContext))
+        assertEquals("タスクのリアルタイム進捗", AgentProgressCopy.channelName(HermesLocale.JA, localizedContext))
+        assertEquals("실시간 작업 진행 상황", AgentProgressCopy.channelName(HermesLocale.KO, localizedContext))
+        assertEquals("Progreso en directo", AgentProgressCopy.channelName(HermesLocale.ES, localizedContext))
+        assertEquals("Progresso em tempo real", AgentProgressCopy.channelName(HermesLocale.PT_BR, localizedContext))
+        assertEquals("التقدم المباشر للمهام", AgentProgressCopy.channelName(HermesLocale.AR, localizedContext))
+
+        for (locale in HermesLocale.explicitLocales) {
             val strings =
                 listOf(
-                    AgentProgressCopy.channelName(locale),
-                    AgentProgressCopy.channelDescription(locale),
-                    AgentProgressCopy.staleJumpNoAccount(locale),
-                    AgentProgressCopy.staleJumpDenied(locale),
-                    AgentProgressCopy.staleJumpFinishEdit(locale),
-                    AgentProgressCopy.staleJumpOpenFailed(locale),
+                    AgentProgressCopy.channelName(locale, localizedContext),
+                    AgentProgressCopy.channelDescription(locale, localizedContext),
+                    AgentProgressCopy.staleJumpNoAccount(locale, localizedContext),
+                    AgentProgressCopy.staleJumpDenied(locale, localizedContext),
+                    AgentProgressCopy.staleJumpFinishEdit(locale, localizedContext),
+                    AgentProgressCopy.staleJumpOpenFailed(locale, localizedContext),
+                    AgentProgressCopy.toolCallsLabel(1, locale, localizedContext),
+                    AgentProgressCopy.toolCallsLabel(2, locale, localizedContext),
+                    AgentProgressCopy.toolCallsLabel(1_000_000, locale, localizedContext),
                 )
             strings.forEach { value ->
-                assertTrue(value.isNotBlank())
-                assertFalse(value.any { it in '一'..'龥' })
+                assertTrue("Blank string for $locale", value.isNotBlank())
+                if (locale != HermesLocale.ZH_CN && locale != HermesLocale.JA) {
+                    assertFalse("Unexpected Han char in $locale: $value", value.any { it in '一'..'龥' })
+                }
+            }
+            val projected =
+                requireNotNull(
+                    projector.project(
+                        localRuns = multiRuns,
+                        allowedProfiles = setOf(bot),
+                        activeServerOrigin = origin,
+                        activeAccountId = account,
+                        locale = locale,
+                        context = localizedContext,
+                    ),
+                )
+            assertTrue("shortCriticalText too long for $locale: ${projected.shortCriticalText}", projected.shortCriticalText.length <= 20)
+            if (locale != HermesLocale.ZH_CN && locale != HermesLocale.JA) {
+                assertFalse("Unexpected Han char in $locale title: ${projected.title}", projected.title.any { it in '一'..'龥' })
+                assertFalse("Unexpected Han char in $locale text: ${projected.text}", projected.text.any { it in '一'..'龥' })
             }
         }
+
+        // Unbound pure-JVM calls with context = null fall back cleanly to English without crashing.
+        val fallbackSpec =
+            requireNotNull(
+                projector.project(
+                    localRuns = approvalRuns,
+                    allowedProfiles = setOf(bot),
+                    activeServerOrigin = origin,
+                    activeAccountId = account,
+                    locale = HermesLocale.FR,
+                    context = null,
+                ),
+            )
+        assertEquals("Hermes · Needs your confirmation", fallbackSpec.title)
+        assertEquals("Tap to review in the original chat", fallbackSpec.text)
+        assertEquals("1 to confirm", fallbackSpec.shortCriticalText)
+        assertNotNull(fallbackSpec.copyInput)
     }
 }

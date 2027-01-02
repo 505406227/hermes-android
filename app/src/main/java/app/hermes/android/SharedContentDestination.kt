@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -32,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -100,9 +102,12 @@ internal fun formatShareAccount(
     userId: String?,
     account: AuthAccountInfo?,
     locale: HermesLocale = HermesLocale.ZH_CN,
+    context: Context? = null,
 ): String {
     // The device identity is an internal runtime key, not a user-facing login.
-    if (origin == phoneOrigin) return ShareText.LOCAL.localized(locale)
+    if (origin == phoneOrigin) {
+        return if (context != null) ShareText.LOCAL.localized(context, locale) else ShareText.LOCAL.localized(locale)
+    }
     val site = locale.isolateTitle(origin.toString().removeSuffix("/"))
     val id = userId?.takeIf { it.isNotBlank() }
     val verified = account?.takeIf { id != null && it.authenticated && it.subject == id && it.serverHost == origin.host }
@@ -122,7 +127,13 @@ internal fun formatShareAccount(
     val label =
         when {
             name != null && email != null && !name.contains(email, ignoreCase = true) ->
-                if (locale == HermesLocale.ZH_CN ||
+                if (context != null) {
+                    context.forHermesLocale(locale).resources.getString(
+                        R.string.sys_misc_share_account_name_email,
+                        locale.isolateTitle(name),
+                        locale.isolateTitle(email),
+                    )
+                } else if (locale == HermesLocale.ZH_CN ||
                     locale == HermesLocale.SYSTEM
                 ) {
                     "$name（$email）"
@@ -131,17 +142,30 @@ internal fun formatShareAccount(
                 }
             name != null -> locale.isolateTitle(name)
             email != null -> locale.isolateTitle(email)
-            id == null || !readable(id) -> return "${ShareText.UNVERIFIED.localized(locale)} · $site"
+            id == null || !readable(id) -> {
+                val unverified =
+                    if (context != null) {
+                        ShareText.UNVERIFIED.localized(context, locale)
+                    } else {
+                        ShareText.UNVERIFIED.localized(locale)
+                    }
+                return "$unverified · $site"
+            }
             id.length > 16 -> locale.isolateTitle("${id.take(8)}…${id.takeLast(4)}")
             else -> locale.isolateTitle(id)
         }
-    return "${ShareText.ACCOUNT.localized(locale)} $label · $site"
+    val accountWord = if (context != null) ShareText.ACCOUNT.localized(context, locale) else ShareText.ACCOUNT.localized(locale)
+    return "$accountWord $label · $site"
 }
 
 internal fun HermesLocale.questionDestination(
     account: String,
     profile: String?,
-): String = "$account · ${ShareText.BOT.localized(this)} ${isolateTitle(profile.orEmpty())}"
+    context: Context? = null,
+): String {
+    val botWord = if (context != null) ShareText.BOT.localized(context, this) else ShareText.BOT.localized(this)
+    return "$account · $botWord ${isolateTitle(profile.orEmpty())}"
+}
 
 internal fun formatShareChoiceSubtitle(
     profile: String,
@@ -160,11 +184,12 @@ internal fun ShareNoticeDialog(
     message: ShareMessage,
     dismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
     val locale = LocalHermesLocale.current
     AlertDialog(
         onDismissRequest = dismiss,
-        title = { Text(ShareText.TITLE.localized(locale)) },
-        text = { Text(message.localized(locale)) },
+        title = { Text(ShareText.TITLE.localized(context, locale)) },
+        text = { Text(message.localized(context, locale)) },
         confirmButton = { TextButton(onClick = dismiss) { Text(stringResource(R.string.parity_menu_dismiss)) } },
     )
 }
@@ -220,6 +245,7 @@ internal fun SharedContentDestination(
     postponeFirstQuestion: () -> Unit = {},
     currentDirectory: () -> ShareDirectorySnapshot = { ShareDirectorySnapshot(state) },
 ) {
+    val context = LocalContext.current
     val locale = LocalHermesLocale.current
     val batch = page?.batch ?: library?.batch ?: inbox?.reviewBatch(showFirstQuestion)
     if (batch == null || !state.logged || !state.queueRestoreReady) {
@@ -232,7 +258,7 @@ internal fun SharedContentDestination(
         when {
             page != null -> page.notice
             library != null -> library.notice
-            else -> inbox?.notice?.localized(locale)
+            else -> inbox?.notice?.localized(context, locale)
         }
     val current = state.current
     val currentId = "current:${current.botProfile}:${current.key}:${current.hostedRoomKey.orEmpty()}"
@@ -255,7 +281,7 @@ internal fun SharedContentDestination(
                     currentRoom?.name ?: current.displayTitle.ifBlank { stringResource(R.string.parity_chat_new) }
                 val id = ShareRecipient(currentId, currentOwner, editor = currentEditor, group = currentRoom)
                 add(
-                    ShareChoice(id, "${ShareText.CURRENT.localized(locale)} · ${locale.isolateTitle(label)}") {
+                    ShareChoice(id, "${ShareText.CURRENT.localized(context, locale)} · ${locale.isolateTitle(label)}") {
                         if (state.current ===
                             current
                         ) {
@@ -268,7 +294,7 @@ internal fun SharedContentDestination(
                 val profile = draft.owner.profile
                 if (current === state.composer && current.botProfile == profile && currentRoom == null) continue
                 val id = ShareRecipient("new:$profile", draft.owner, slot = draft)
-                add(ShareChoice(id, ShareText.PRIVATE.localized(locale)) { onNew(draft, batch) })
+                add(ShareChoice(id, ShareText.PRIVATE.localized(context, locale)) { onNew(draft, batch) })
             }
             for (row in recent) {
                 if (row.selected || row.key == "local:${state.composer.key}" || row.cloudArchived) continue
@@ -360,8 +386,8 @@ internal fun SharedContentDestination(
     val selected = if (revoked) null else matches.singleOrNull { it.recipient == chosen }
     val existing = selected?.recipient?.let { target -> (target.editor?.session ?: target.slot?.editor)?.draftAttachments }
     val versionNotice =
-        remember(batch, existing, store, locale) {
-            existing?.let { batch.versionNotice(it, locale, store::hasFile) }
+        remember(batch, existing, store, context, locale) {
+            existing?.let { shareVersionNoticeLocalized(batch, it, context, locale, store::hasFile) }
         }
 
     fun confirm() {
@@ -398,7 +424,7 @@ internal fun SharedContentDestination(
             batch.attachments.isEmpty() -> ShareText.TEXT
             batch.attachments.all { it.isImage } -> ShareText.IMAGES
             else -> ShareText.PDF
-        }.localized(locale)
+        }.localized(context, locale)
     ModalBottomSheet(
         onDismissRequest = dismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -416,19 +442,19 @@ internal fun SharedContentDestination(
                     } else if (versionNotice != null) {
                         Text(versionNotice, style = MaterialTheme.typography.bodySmall)
                     }
-                    if (revoked) Text(ShareText.STALE.localized(locale), color = MaterialTheme.colorScheme.error)
+                    if (revoked) Text(ShareText.STALE.localized(context, locale), color = MaterialTheme.colorScheme.error)
                     if (choices.size > 6 || query.isNotEmpty()) {
                         OutlinedTextField(
                             value = query,
                             onValueChange = { query = it },
                             singleLine = true,
-                            label = { Text(ShareText.SEARCH.localized(locale)) },
+                            label = { Text(ShareText.SEARCH.localized(context, locale)) },
                             modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                         )
                     }
                     if (matches.isEmpty()) {
                         Text(
-                            (if (query.isBlank()) ShareText.UNAVAILABLE else ShareText.NO_MATCH).localized(locale),
+                            (if (query.isBlank()) ShareText.UNAVAILABLE else ShareText.NO_MATCH).localized(context, locale),
                             modifier = Modifier.padding(vertical = 12.dp),
                         )
                     }
@@ -451,14 +477,14 @@ internal fun SharedContentDestination(
                 TextButton(onClick = dismiss) {
                     Text(
                         if (batch.isFirstQuestion) {
-                            ShareText.LATER.localized(locale)
+                            ShareText.LATER.localized(context, locale)
                         } else {
                             stringResource(R.string.parity_action_cancel)
                         },
                     )
                 }
                 HermesButton(
-                    text = (if (library?.busy == true) ShareText.READING else ShareText.ADD).localized(locale),
+                    text = (if (library?.busy == true) ShareText.READING else ShareText.ADD).localized(context, locale),
                     onClick = ::confirm,
                     maxLines = 3,
                     enabled = selected != null && library?.busy != true,
@@ -470,24 +496,66 @@ internal fun SharedContentDestination(
     }
 }
 
+private fun shareVersionNoticeLocalized(
+    batch: SharedContentBatch,
+    draft: List<ComposerAttachment>,
+    context: Context,
+    locale: HermesLocale,
+    readable: (ComposerAttachment) -> Boolean,
+): String? {
+    var repeated = false
+    for (file in batch.attachments) {
+        if (draft.any { it.sameImport(file, readable) }) {
+            repeated = true
+        } else if (draft.any { it.name == file.name || file.sourceUri != null && it.sourceUri == file.sourceUri }) {
+            return ShareText.VERSIONS.localized(context, locale)
+        }
+    }
+    return if (repeated) ShareText.DUPLICATE.localized(context, locale) else null
+}
+
+private fun processedPhotoNoticeLocalized(
+    context: Context,
+    items: Collection<ComposerAttachment>,
+    locale: HermesLocale,
+): String {
+    val processed = items.filter { it.processedCopy && it.isImage }
+    if (processed.isEmpty()) return ShareText.ORIGINAL_KEPT.localized(context, locale)
+    val states = processed.map { classifyProcessedPhotoOriginal(it.sourceUri) }.toSet()
+    val copy =
+        when {
+            states == setOf(ProcessedPhotoOriginalState.EXTERNAL_SOURCE) -> ShareText.ORIGINAL_KEPT
+            states == setOf(ProcessedPhotoOriginalState.IN_APP_DELETED) -> ShareText.ORIGINAL_REMOVED
+            ProcessedPhotoOriginalState.IN_APP_DELETED in states -> ShareText.SOME_REMOVED
+            else -> ShareText.UNKNOWN_ORIGINAL
+        }
+    return copy.localized(context, locale)
+}
+
 @Composable
 private fun SharedContentPreviews(
     batch: SharedContentBatch,
     store: ComposerAttachmentStore,
 ) {
     val p = LocalPalette.current
+    val context = LocalContext.current
     val locale = LocalHermesLocale.current
-    batch.importMessage(locale)?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+    val importMessage =
+        batch.skipped?.localized(context, locale) ?: batch.importNotice?.let {
+            if (locale == HermesLocale.ZH_CN || locale == HermesLocale.SYSTEM) it else ShareText.MISSING.localized(context, locale)
+        }
+    importMessage?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
     val processed = batch.attachments.filter { it.isImage && it.processedCopy }
     if (processed.isNotEmpty()) {
         val count =
-            when (locale) {
-                HermesLocale.ZH_CN, HermesLocale.SYSTEM -> "${processed.size} 张图片"
-                HermesLocale.AR -> "عدد الصور ${processed.size}. "
-                else -> if (processed.size == 1) "One image. " else "${processed.size} images. "
-            }
+            context
+                .forHermesLocale(locale)
+                .resources
+                .getQuantityString(R.plurals.sys_misc_share_processed_count, processed.size, processed.size)
+        val notice = processedPhotoNoticeLocalized(context, processed, locale)
+        val separator = if (locale == HermesLocale.ZH_CN || locale == HermesLocale.JA) "" else " "
         Text(
-            count + processedPhotoNoticeFor(processed, locale),
+            count + separator + notice,
             color = p.ink,
             style = MaterialTheme.typography.bodySmall,
         )
@@ -503,7 +571,7 @@ private fun SharedContentPreviews(
                     ComposerPicture(uri, 128, p, Modifier.size(54.dp).clip(RoundedCornerShape(8.dp)), ContentScale.Crop, item.name)
                     if (item.processedCopy) {
                         Text(
-                            ShareText.COPY.localized(locale),
+                            ShareText.COPY.localized(context, locale),
                             color = p.ink,
                             style = MaterialTheme.typography.labelSmall,
                         )

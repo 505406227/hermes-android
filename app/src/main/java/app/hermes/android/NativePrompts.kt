@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import android.content.Context
+import android.content.res.Resources
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import org.json.JSONArray
@@ -686,20 +688,62 @@ private fun JSONArray.toApprovalJobs(onIssue: () -> Unit = {}): List<ApprovalJob
         }
     }
 
-internal fun buildEditApprovalSafeSummary(
+private data class EditApprovalSummaryTemplates(
+    val incomplete: String,
+    val pathHidden: String,
+    val singleFile: (String) -> String,
+    val listJoin: (String, String) -> String,
+    val filesMore: (String) -> String,
+    val filesSummary: (Int, String) -> String,
+) {
+    companion object {
+        fun fromResources(resources: Resources): EditApprovalSummaryTemplates =
+            EditApprovalSummaryTemplates(
+                incomplete = resources.getString(R.string.approval_edit_preview_incomplete),
+                pathHidden = resources.getString(R.string.approval_edit_path_hidden),
+                singleFile = { target -> resources.getString(R.string.approval_edit_single_file, target) },
+                listJoin = { acc, item -> resources.getString(R.string.approval_list_join, acc, item) },
+                filesMore = { head -> resources.getString(R.string.approval_edit_files_more, head) },
+                filesSummary = { count, files ->
+                    resources.getQuantityString(R.plurals.approval_edit_files_summary, count, count, files)
+                },
+            )
+
+        val ZH =
+            EditApprovalSummaryTemplates(
+                incomplete = "文件修改预览不完整（仅允许拒绝）",
+                pathHidden = "文件修改审批（路径已隐藏）",
+                singleFile = { target -> "修改文件 $target" },
+                listJoin = { acc, item -> "$acc、$item" },
+                filesMore = { head -> "$head 等" },
+                filesSummary = { count, files -> "修改 $count 个文件：$files" },
+            )
+
+        val EN =
+            EditApprovalSummaryTemplates(
+                incomplete = "Edit preview incomplete (deny only)",
+                pathHidden = "Edit approval (path hidden)",
+                singleFile = { target -> "Edit $target" },
+                listJoin = { acc, item -> "$acc, $item" },
+                filesMore = { head -> "$head and more" },
+                filesSummary = { count, files -> "Edit $count files: $files" },
+            )
+    }
+}
+
+private fun buildEditApprovalSafeSummaryCore(
     edit: ApprovalEditPreview?,
     editUnavailable: Boolean,
-    locale: HermesLocale = HermesLocale.ZH_CN,
+    templates: EditApprovalSummaryTemplates,
 ): String {
-    val zh = locale == HermesLocale.ZH_CN
     if (editUnavailable || edit == null) {
-        return if (zh) "文件修改预览不完整（仅允许拒绝）" else "Edit preview incomplete (deny only)"
+        return templates.incomplete
     }
     val targets =
         if (edit.isPatch) {
             val checked = sanitizePatchHeadersDetailed(edit.newText)
             if (!checked.allHeadersSafe || checked.verifiedTargets.isEmpty()) {
-                return if (zh) "文件修改预览不完整（仅允许拒绝）" else "Edit preview incomplete (deny only)"
+                return templates.incomplete
             }
             checked.verifiedTargets
         } else {
@@ -715,20 +759,61 @@ internal fun buildEditApprovalSafeSummary(
             rawTargets.mapNotNull(::sanitizeApprovalPath).distinct()
         }
     return when {
-        targets.isEmpty() -> if (zh) "文件修改审批（路径已隐藏）" else "Edit approval (path hidden)"
-        targets.size == 1 -> if (zh) "修改文件 ${targets.first()}" else "Edit ${targets.first()}"
+        targets.isEmpty() -> templates.pathHidden
+        targets.size == 1 -> templates.singleFile(targets.first())
         else -> {
-            val head = targets.take(2).joinToString(if (zh) "、" else ", ")
-            val suffix =
-                if (targets.size > 2) {
-                    if (zh) " 等" else " and more"
-                } else {
-                    ""
-                }
-            if (zh) "修改 ${targets.size} 个文件：$head$suffix" else "Edit ${targets.size} files: $head$suffix"
+            val head = targets.take(2).reduce(templates.listJoin)
+            val display = if (targets.size > 2) templates.filesMore(head) else head
+            templates.filesSummary(targets.size, display)
         }
     }
 }
+
+internal fun buildEditApprovalSafeSummary(
+    edit: ApprovalEditPreview?,
+    editUnavailable: Boolean,
+    resources: Resources,
+): String = buildEditApprovalSafeSummaryCore(edit, editUnavailable, EditApprovalSummaryTemplates.fromResources(resources))
+
+internal fun buildEditApprovalSafeSummary(
+    edit: ApprovalEditPreview?,
+    editUnavailable: Boolean,
+    context: Context,
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): String = buildEditApprovalSafeSummary(edit, editUnavailable, context.forHermesLocale(locale).resources)
+
+internal fun buildEditApprovalSafeSummary(
+    edit: ApprovalEditPreview?,
+    editUnavailable: Boolean,
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): String =
+    buildEditApprovalSafeSummaryCore(
+        edit,
+        editUnavailable,
+        if (locale == HermesLocale.ZH_CN) EditApprovalSummaryTemplates.ZH else EditApprovalSummaryTemplates.EN,
+    )
+
+internal fun approvalSafeSummary(
+    command: String,
+    description: String,
+    edit: ApprovalEditPreview?,
+    editUnavailable: Boolean,
+    resources: Resources,
+): String =
+    if (edit != null || editUnavailable) {
+        buildEditApprovalSafeSummary(edit, editUnavailable, resources)
+    } else {
+        sanitizeApprovalFreeText(description).ifBlank { sanitizeApprovalFreeText(command) }
+    }
+
+internal fun approvalSafeSummary(
+    command: String,
+    description: String,
+    edit: ApprovalEditPreview?,
+    editUnavailable: Boolean,
+    context: Context,
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): String = approvalSafeSummary(command, description, edit, editUnavailable, context.forHermesLocale(locale).resources)
 
 internal fun approvalSafeSummary(
     command: String,
@@ -743,8 +828,21 @@ internal fun approvalSafeSummary(
         sanitizeApprovalFreeText(description).ifBlank { sanitizeApprovalFreeText(command) }
     }
 
+internal fun Part.Approval.safeSummary(resources: Resources): String =
+    approvalSafeSummary(command, description, edit, editUnavailable, resources)
+
+internal fun Part.Approval.safeSummary(
+    context: Context,
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): String = approvalSafeSummary(command, description, edit, editUnavailable, context, locale)
+
 internal fun Part.Approval.safeSummary(locale: HermesLocale = HermesLocale.ZH_CN): String =
     approvalSafeSummary(command, description, edit, editUnavailable, locale)
+
+internal fun ApprovalInfo.safeSummary(
+    context: Context,
+    locale: HermesLocale = HermesLocale.ZH_CN,
+): String = approvalSafeSummary(command, description, edit, editUnavailable, context, locale)
 
 internal fun ApprovalInfo.safeSummary(): String = approvalSafeSummary(command, description, edit, editUnavailable)
 

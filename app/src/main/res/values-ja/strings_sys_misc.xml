@@ -1,0 +1,151 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Share content messages -->
+    <string name="sys_misc_share_title">共有された内容</string>
+    <string name="sys_misc_share_unsupported">テキスト、リンク、画像、または PDF を共有できます。</string>
+    <string name="sys_misc_share_no_text">テキストやリンクが含まれていません。</string>
+    <string name="sys_misc_share_one_pdf">PDF は一度に 1 件ずつ共有してください。</string>
+    <string name="sys_misc_share_no_file">添付ファイルが含まれていません。</string>
+    <string name="sys_misc_share_too_many">画像は一度に最大 %1$d 枚まで共有できます。</string>
+    <string name="sys_misc_share_file_count">添付ファイルの数が変わりました。もう一度共有してください。</string>
+    <string name="sys_misc_share_invalid_source">添付ファイルの参照元が無効です。</string>
+    <string name="sys_misc_share_invalid">この内容を開けませんでした。もう一度共有してください。</string>
+    <string name="sys_misc_share_read">保留中の共有を読み取れませんでした。</string>
+    <string name="sys_misc_share_save">共有の保存を確認できませんでした。もう一度お試しください。</string>
+    <string name="sys_misc_share_import_save">保存を確認できませんでした。端末の空き容量を確認し、元のアプリからもう一度共有してください。</string>
+    <string name="sys_misc_share_bind">共有は保留中です。端末の空き容量を確認し、アプリを開き直してアカウントを確認してください。</string>
+    <string name="sys_misc_share_cleanup">共有を受信しましたが、保留記録の削除を確認できませんでした。端末の空き容量を確認してください。</string>
+    <string name="sys_misc_share_sign_in">ログインして編集可能なチャットを選択してください。</string>
+    <string name="sys_misc_share_changed">内容が変更されました。もう一度選択してください。</string>
+    <string name="sys_misc_share_photos">この下書きには最大 %1$d 枚まで添付できます。減らすか別のチャットを選んでください。</string>
+    <string name="sys_misc_share_group">グループメッセージは最大 %1$d 個の添付ファイル、合計 25 MB までです。</string>
+    <string name="sys_misc_share_invalid_file">添付ファイルを確認して選び直してください。</string>
+    <string name="sys_misc_share_destination">このチャットには保存できませんでした。選び直してください。</string>
+    <string name="sys_misc_share_file_size">より小さいファイルを選択してください。</string>
+    <string name="sys_misc_share_image_read">画像をすべて読み取れませんでした。元の画像を選ぶか PNG で保存してお試しください。</string>
+    <string name="sys_misc_share_animation">アニメーションを保つため、より小さい画像を選択してください。</string>
+    <string name="sys_misc_share_file_permission">添付ファイルを読み取る権限がありません。元のアプリからもう一度共有してください。</string>
+    <string name="sys_misc_share_space">端末の空き容量を増やしてからお試しください。</string>
+    <string name="sys_misc_share_file_read">添付ファイルを読み取れませんでした。元のアプリからもう一度共有してください。</string>
+    <string name="sys_misc_share_missing">一部の添付ファイルを追加できませんでした。元のアプリからもう一度共有してください。</string>
+    <string name="sys_misc_share_versions">両方のバージョンを保持します。下書きで確認または削除できます。</string>
+    <string name="sys_misc_share_duplicate">下書きにすでにある同じ添付ファイルは重複追加されません。</string>
+    <string name="sys_misc_share_local">この端末</string>
+    <string name="sys_misc_share_account">アカウント</string>
+    <string name="sys_misc_share_bot">Bot</string>
+    <string name="sys_misc_share_unverified">未確認アカウント</string>
+    <string name="sys_misc_share_write">質問を書く</string>
+    <string name="sys_misc_share_question">何を確認しますか？</string>
+    <string name="sys_misc_share_choose_later">接続後にチャットを選択できます。自動送信はされません。</string>
+    <string name="sys_misc_share_save_here">この端末に保存</string>
+    <string name="sys_misc_share_saved">質問をこの端末に保存しました</string>
+    <string name="sys_misc_share_update">質問を更新できませんでした。もう一度お試しください。</string>
+    <string name="sys_misc_share_change">変更</string>
+    <string name="sys_misc_share_choose">チャットを選択</string>
+    <string name="sys_misc_share_add">下書きに追加</string>
+    <string name="sys_misc_share_current">現在</string>
+    <string name="sys_misc_share_private">新しい個別チャット</string>
+    <string name="sys_misc_share_page">ページ抜粋を個別チャットに追加</string>
+    <string name="sys_misc_share_ask_where">どのチャットに質問を追加しますか？</string>
+    <string name="sys_misc_share_text">テキストを下書きに追加</string>
+    <string name="sys_misc_share_images">画像を下書きに追加</string>
+    <string name="sys_misc_share_pdf">PDF を下書きに追加</string>
+    <string name="sys_misc_share_attachment">添付ファイルを下書きに追加</string>
+    <string name="sys_misc_share_stale">保存先が変更されました。選び直してください。</string>
+    <string name="sys_misc_share_search">チャットまたは Bot を検索</string>
+    <string name="sys_misc_share_unavailable">利用できるチャットがありません。接続と Bot の権限を確認してください。</string>
+    <string name="sys_misc_share_no_match">一致するチャットはありません</string>
+    <string name="sys_misc_share_later">後で</string>
+    <string name="sys_misc_share_reading">元ファイルを読み込み中</string>
+    <string name="sys_misc_share_copy">処理済みコピー</string>
+    <string name="sys_misc_share_original_kept">処理済みコピーを送信します。元画像は変更されません。</string>
+    <string name="sys_misc_share_original_removed">圧縮コピーを送信します。元画像は保持されていません。</string>
+    <string name="sys_misc_share_some_removed">処理済みコピーを送信します。一部の元画像は保持されていません。</string>
+    <string name="sys_misc_share_unknown_original">処理済みコピーを送信します。</string>
+    <string name="sys_misc_share_account_name_email">%1$s（%2$s）</string>
+    <plurals name="sys_misc_share_skipped_prefix">
+        <item quantity="other">%1$d 件の添付ファイルを追加できませんでした。</item>
+    </plurals>
+    <plurals name="sys_misc_share_processed_count">
+        <item quantity="other">%1$d 枚の画像。</item>
+    </plurals>
+
+    <!-- Login browser tabs -->
+    <string name="sys_misc_login_tab_invalid_url">認証 URL が無効です。もう一度お試しください。</string>
+    <string name="sys_misc_login_tab_already_open">すでに認証ページが開いています。先に完了またはキャンセルしてください。</string>
+    <string name="sys_misc_login_tab_interrupted">ログインが中断されました。もう一度お試しください。</string>
+    <string name="sys_misc_login_tab_choose_browser">ブラウザを選択</string>
+    <string name="sys_misc_login_tab_no_custom_tabs_toast">このブラウザはアプリ内タブに対応していません。認証後に Hermes に戻ってください。</string>
+    <string name="sys_misc_login_tab_no_browser_found">システムブラウザが見つかりません。インストールまたは有効にしてお試しください。</string>
+    <string name="sys_misc_login_tab_browser_blocked">システムによりブラウザを開けませんでした。ブラウザ設定を確認してください。</string>
+
+    <!-- Service provider templates and choice -->
+    <string name="sys_misc_service_bailian_global">Alibaba Cloud Bailian (グローバル)</string>
+    <string name="sys_misc_service_bailian_china">Alibaba Cloud Bailian (中国)</string>
+    <string name="sys_misc_service_zhipu_global">Zhipu Z.AI (グローバル)</string>
+    <string name="sys_misc_service_zhipu_china">Zhipu GLM (中国)</string>
+    <string name="sys_misc_service_kimi_global">Kimi / Moonshot (グローバル)</string>
+    <string name="sys_misc_service_kimi_china">Kimi / Moonshot (中国)</string>
+    <string name="sys_misc_service_minimax_global">MiniMax (グローバル)</string>
+    <string name="sys_misc_service_minimax_china">MiniMax (中国)</string>
+    <string name="sys_misc_service_siliconflow_global">SiliconFlow (グローバル)</string>
+    <string name="sys_misc_service_siliconflow_china">SiliconFlow (中国)</string>
+    <string name="sys_misc_service_volcengine_china">Volcengine Ark (中国)</string>
+    <string name="sys_misc_service_baidu_qianfan">Baidu Qianfan</string>
+    <string name="sys_misc_service_custom_endpoint">カスタムエンドポイント</string>
+    <string name="sys_misc_service_customize_label">名前とアドレス</string>
+
+    <!-- Tool locations and device badges -->
+    <string name="sys_misc_tool_device_phone">この端末</string>
+    <string name="sys_misc_tool_device_phone_mixed">この端末の操作を含む</string>
+    <string name="sys_misc_tool_device_user">お使いの端末</string>
+    <string name="sys_misc_tool_device_user_mixed">端末操作を含む</string>
+    <string name="sys_misc_tool_header_with_device">ツール %1$s、%2$s、%3$s</string>
+    <string name="sys_misc_tool_header_without_device">ツール %1$s、%2$s</string>
+
+    <!-- Local weekly reminders -->
+    <string name="sys_misc_weekly_refusal_invalid">時刻、曜日、または祝日ルールを確認できませんでした。</string>
+    <string name="sys_misc_weekly_refusal_grant">Bot に繰り返しリマインダーの作成権限が必要です。</string>
+    <string name="sys_misc_weekly_refusal_revoked">端末へのアクセス権限または登録が変更されました。</string>
+    <string name="sys_misc_weekly_refusal_permission">アプリの通知と正確なアラームの権限を確認してください。</string>
+    <string name="sys_misc_weekly_refusal_capacity">この Bot のリマインダーが上限に達しました。通知を待つか不要なものをキャンセルしてください。</string>
+    <string name="sys_misc_weekly_refusal_stale">初回リマインダーの時刻を過ぎたかタイムゾーンが変更されました。作成されませんでした。</string>
+    <string name="sys_misc_weekly_refusal_check">端末内のリマインダーを確認できませんでした。作成されませんでした。</string>
+    <string name="sys_misc_weekly_refusal_foreground">端末のロックを解除し、元の会話に戻ってください。</string>
+    <string name="sys_misc_weekly_refusal_timeout">確認がタイムアウトしました。作成されませんでした。</string>
+    <string name="sys_misc_weekly_refusal_declined">ユーザーがリマインダーの作成をキャンセルしました。</string>
+    <string name="sys_misc_weekly_refusal_stopped">タスクが停止しました。</string>
+    <string name="sys_misc_weekly_refusal_failed">リマインダーを準備できませんでした。</string>
+    <string name="sys_misc_weekly_refusal_unknown">作成を確認できませんでした。端末のリマインダー一覧を確認してください。</string>
+    <string name="sys_misc_weekly_review_title">毎週のリマインダーを設定しますか？</string>
+    <string name="sys_misc_weekly_review_schedule">毎週 · %1$s · %2$s</string>
+    <string name="sys_misc_weekly_review_first">初回 · %1$s</string>
+    <string name="sys_misc_weekly_review_skip_holidays">祝日をスキップ · %1$s</string>
+    <string name="sys_misc_weekly_review_holiday_pause">カレンダー更新まで %1$d 年以降一時停止します。</string>
+    <string name="sys_misc_weekly_review_delivery">アプリ通知。システムアラームは変更されません。</string>
+    <string name="sys_misc_weekly_confirm_setting">設定により、このリマインダーには確認が必要です。</string>
+    <string name="sys_misc_weekly_confirm_dst_repeat">現地時刻が 2 回発生します。初回時刻を確認してください。その日は 1 回のみ通知されます。</string>
+    <string name="sys_misc_weekly_confirm_dst_skip">指定した時刻は夏時間切り替えでスキップされます。初回時刻を確認してください。</string>
+    <string name="sys_misc_weekly_session_confirm">この会話では操作ごとに確認が必要です。</string>
+    <string name="sys_misc_weekly_scope_summary">毎週のアプリ内リマインダーを作成</string>
+    <string name="sys_misc_weekly_created">毎週のアプリ内リマインダーを作成しました。</string>
+    <string name="sys_misc_weekly_created_stopped">毎週のリマインダーを作成しました。端末のリマインダー一覧から取り消せます。</string>
+
+    <!-- Mobile reminders -->
+    <string name="sys_misc_reminder_cancel_warning">取り消しが保存されず、以前の通知が届く場合があります。再起動後に確認し、残っていれば番号で取り消せます。</string>
+
+    <!-- Subscription account login -->
+    <string name="sys_misc_phone_account_menu_title">サブスクリプションアカウント連携</string>
+    <string name="sys_misc_phone_account_choose">アカウントを選択</string>
+    <string name="sys_misc_phone_account_signed_in_badge">ログイン済み</string>
+    <string name="sys_misc_phone_account_reauthorize">再認証</string>
+    <string name="sys_misc_phone_account_authorized_badge">認証済み</string>
+    <string name="sys_misc_phone_account_authorize">認証</string>
+    <string name="sys_misc_phone_account_browser_open_error">認証ページを開けませんでした。もう一度お試しください。</string>
+    <string name="sys_misc_phone_account_requesting_code">認証コードをリクエスト中…</string>
+    <string name="sys_misc_phone_account_verify_code_hint">認証ページでアカウントとコードを確認してください。</string>
+    <string name="sys_misc_phone_account_copy_code">認証コードをコピー</string>
+    <string name="sys_misc_phone_account_code_label">認証コード</string>
+    <string name="sys_misc_phone_account_open_auth_page">認証ページを開く</string>
+    <string name="sys_misc_phone_account_cancel">キャンセル</string>
+</resources>

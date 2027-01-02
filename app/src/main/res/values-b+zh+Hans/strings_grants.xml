@@ -1,0 +1,329 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- PhoneGatewaySheet -->
+    <string name="grants_phone_entry_port_help">冒号后输入端口号，或删除主机名后的冒号。</string>
+    <string name="grants_phone_running_title">本地服务运行中</string>
+    <string name="grants_phone_running_message">修改模型服务或停止运行会中断当前任务，会话和配置会保留。</string>
+    <string name="grants_phone_running_manage">管理模型服务</string>
+    <string name="grants_phone_running_cancel">取消</string>
+    <string name="grants_phone_running_stop">停止运行</string>
+    <string name="grants_phone_first_run_note">首次运行需准备环境</string>
+    <string name="grants_phone_local_ready">本机已就绪</string>
+
+    <!-- MobileGrantPermissionRequests: Health Connect multi-locale -->
+    <string name="grants_health_check_sdk_error">无法检测 Health Connect 状态，请稍后重试或前往系统设置查看。</string>
+    <string name="grants_health_check_perms_error">读取 Health Connect 权限状态失败，请返回重试或前往 Health Connect 查看。</string>
+    <string name="grants_health_bg_choose_action">请先选择操作。</string>
+    <string name="grants_health_bg_check_error">暂时无法核对健康权限。</string>
+    <string name="grants_health_bg_checking">正在核对健康权限。</string>
+    <string name="grants_health_bg_unavailable">Health Connect 暂不可用。</string>
+    <string name="grants_health_bg_write_only">仅限写入已授权的指标。</string>
+    <string name="grants_health_bg_write_and_fg_read">可在后台记录。读取仅限前台。</string>
+    <string name="grants_health_bg_fg_read_only">本机只支持前台读取。</string>
+    <string name="grants_health_bg_unverified">尚未核实后台读取支持。</string>
+    <string name="grants_health_bg_needs_permission">后台读取还需单独授权。</string>
+    <string name="grants_health_bg_permitted_only">仅限已授权的健康指标。</string>
+    <string name="grants_health_status_checking">正在检查</string>
+    <string name="grants_health_status_check_failed">读取失败</string>
+    <string name="grants_health_source_retry">请在 Health Connect 中核对权限，返回后会重新检查。</string>
+    <string name="grants_health_source_no_metrics">未选择读取指标</string>
+    <string name="grants_health_source_no_metrics_detail">选择要读取的指标后，可查看近期记录来源。</string>
+    <string name="grants_health_source_checking_read">正在核对所选指标的读取权限。</string>
+    <string name="grants_health_source_cannot_read">暂不可读取</string>
+    <string name="grants_health_source_check_support">请查看所选指标的设备支持状态。</string>
+    <string name="grants_health_source_no_read">未授权读取</string>
+    <string name="grants_health_source_allow_read_first">请先授予所选指标的读取权限。</string>
+    <string name="grants_health_source_checking_records">正在检查所选指标近 30 天的记录。</string>
+    <string name="grants_health_source_partial">部分可见</string>
+    <string name="grants_health_source_no_records">暂无记录</string>
+    <plurals name="grants_health_sources_count">
+        <item quantity="other">%1$d 个来源</item>
+    </plurals>
+    <string name="grants_health_source_partial_scope">仅 %1$s 项指标可读。</string>
+    <string name="grants_health_source_scope_join">%1$s%2$s</string>
+    <string name="grants_health_source_no_records_detail">近 30 天未查到所选可读指标的记录。</string>
+    <string name="grants_health_source_records_detail">近 30 天 · %1$s。来源仅在本机显示，不会发给 Bot。</string>
+    <string name="grants_health_source_title">健康记录来源</string>
+    <string name="grants_health_source_action">连接健康应用</string>
+    <string name="grants_health_support_unverified_status">待核实</string>
+    <string name="grants_health_support_partial_status">部分不可用</string>
+    <string name="grants_health_support_unavailable_status">设备未提供</string>
+    <string name="grants_health_support_unverified_detail">暂时无法核实这台设备是否支持这些项目。</string>
+    <string name="grants_health_support_unavailable_detail">当前设备上的 Health Connect 不提供这些项目。已保留选择，无需重复授权。</string>
+    <string name="grants_health_action_check_again">重新检查</string>
+    <string name="grants_health_sdk_title">Health Connect 服务</string>
+    <string name="grants_health_sdk_unavailable_status">系统不可用</string>
+    <string name="grants_health_sdk_unavailable_detail">当前设备不支持 Health Connect，无法读写系统健康数据。</string>
+    <string name="grants_health_sdk_unavailable_fallback">也可在对话中手动提供健康记录。</string>
+    <string name="grants_health_sdk_update_status">需要更新</string>
+    <string name="grants_health_sdk_update_detail">请先更新 Health Connect，再申请健康权限。</string>
+    <string name="grants_health_sdk_update_action">打开 Health Connect</string>
+    <string name="grants_health_sdk_update_fallback">更新前也可在对话中手动提供健康记录。</string>
+    <string name="grants_health_checking_detail">正在核对设备支持的健康指标和已授权项目。</string>
+    <string name="grants_health_bg_title">Health Connect 后台读取权限</string>
+    <string name="grants_health_bg_status_allowed">已授予</string>
+    <string name="grants_health_bg_status_settings">需在系统页开启</string>
+    <string name="grants_health_bg_status_denied">未授予</string>
+    <string name="grants_health_bg_detail_allowed">仅可读取已授权的指标。</string>
+    <string name="grants_health_bg_detail_denied">授权后才能在后台读取健康汇总。</string>
+    <string name="grants_health_bg_action_settings">前往 Health Connect 开启</string>
+    <string name="grants_health_bg_action_request">申请后台健康读取权限</string>
+    <string name="grants_health_bg_fallback">也可在应用前台读取已授权的指标。</string>
+
+    <!-- MobileGrantPermissionRequests: controller and section -->
+    <string name="grants_folder_private_rejected">不允许选择应用私有目录，请选择外部共享文件夹。</string>
+    <string name="grants_folder_persist_failed">无法持久化该文件夹权限，请重新选择。</string>
+    <string name="grants_folder_mode_read_write">可读写</string>
+    <string name="grants_folder_mode_read_only">只读</string>
+    <string name="grants_folder_staged">已暂存文件夹「%1$s」（%2$s），保存授权后生效。</string>
+    <string name="grants_folder_granted">已授权文件夹「%1$s」（%2$s）。</string>
+    <string name="grants_folder_selected">已选择文件夹「%1$s」。</string>
+    <string name="grants_location_settings_unavailable">设备未提供系统定位设置入口，请在手机系统设置中手动开启位置信息。</string>
+    <string name="grants_folder_picker_unavailable">无法打开系统文件夹选择器。</string>
+    <string name="grants_action_cd">%1$s：%2$s</string>
+
+    <!-- MobileGrantPolicyLabels: quick actions and routes -->
+    <string name="grants_open_partner_quick_actions">打开伙伴快捷操作</string>
+    <string name="grants_screen_title">手机能力授权与执行账本</string>
+    <string name="grants_calendar_migration_error">旧的本机日历授权未能自动合并，请检查授权记录后再试。</string>
+    <string name="grants_hide_pairing_panel">收起本机配对与共享配置</string>
+    <string name="grants_manage_pairing_panel">管理本机配对与手机共享</string>
+    <string name="grants_refresh_pairing_status">刷新配对状态</string>
+    <string name="grants_pair_this_phone_now">立即配对本机手机</string>
+    <string name="grants_pairing_done_manage">已完成配对，进入自主授权管理</string>
+    <string name="grants_unpaired_with_local_calendar_notice">当前 Bot（%1$s）尚未完成手机配对；本机日历无需配对即可直接使用。完成本机配对后，还可管理提醒、通讯录、健康、定位等自主授权策略。</string>
+    <string name="grants_unpaired_notice">当前 Bot（%1$s）尚未完成手机配对。完成本机配对后，还可管理日历、提醒、通讯录、健康、定位等自主授权策略。</string>
+
+    <!-- MobileGrantPolicyLabels: overview banners and badges -->
+    <string name="grants_store_corrupted_banner">当前 Bot 的手机授权记录已损坏，所有授权已自动停用。请前往「手机共享」页手动重置并重新配对（权限将从空开始）。</string>
+    <string name="grants_server_read_only_banner">当前服务端仅支持只读日历与位置；手机文件与屏幕操控不受影响。</string>
+    <string name="grants_server_no_sync_banner">当前服务端未开启手机同步服务；手机文件与屏幕操控仍可独立使用。</string>
+    <string name="grants_available_section_header">可授权能力</string>
+    <string name="grants_active_section_header">已授权（%1$d）</string>
+    <string name="grants_badge_blocked">已禁止</string>
+    <string name="grants_badge_legacy">旧规则</string>
+    <string name="grants_badge_enable_accessibility">开启无障碍</string>
+    <string name="grants_badge_grant">去授权</string>
+    <string name="grants_badge_enabled">已开启</string>
+    <string name="grants_badge_ask_every_time">按需确认</string>
+    <string name="grants_not_authorized">未授权</string>
+    <string name="grants_denied">已拒绝</string>
+    <string name="grants_revoked">已撤销</string>
+    <string name="grants_consumed_once">单次已使用</string>
+    <string name="grants_expired">已过期</string>
+    <string name="grants_legacy_revoke_hint">旧规则 · 点此撤销</string>
+    <string name="grants_auto_execute_short">自动执行</string>
+    <string name="grants_confirm_execute_short">确认执行</string>
+    <string name="grants_folder_sync_failed">共享文件夹状态同步失败，请重新核对。</string>
+    <string name="grants_auto_rollback_failed">未能自动撤回刚才保存的授权规则，请前往能力列表核对或撤销。</string>
+    <string name="grants_saved_but_folder_sync_failed">授权规则已保存，但文件夹同步失败，请前往能力列表核对或重试。</string>
+    <string name="grants_confirm_revoke_all">确定撤销全部？</string>
+    <string name="grants_revoke_all">撤销全部授权</string>
+    <string name="grants_revoke_all_calendar">撤销全部日历授权</string>
+    <string name="grants_local_calendar_corrupted">本机日历授权记录已损坏，当前已停用修改。请前往「手机共享」页手动重置后再重新授权。</string>
+    <string name="grants_save_calendar_failed">保存日历授权失败，请重试。</string>
+    <string name="grants_revoke_corrupted">手机授权记录已损坏，未能持久化撤销；本机进行中的请求已尝试停止，请前往「手机共享」页手动重置并重新配对。</string>
+    <string name="grants_revoke_failed_fallback">撤销未完成，请检查存储状态后重试。</string>
+    <string name="grants_revoke_failed_with_reason">撤销未完成：%1$s</string>
+    <string name="grants_local_calendar_section_header_count">本机日历授权（%1$d）</string>
+    <string name="grants_local_calendar_section_header">本机日历授权</string>
+
+    <!-- MobileGrantPolicyLabels: durations and time -->
+    <string name="grants_duration_deny">拒绝</string>
+    <string name="grants_duration_once">仅本次</string>
+    <string name="grants_duration_during_task">任务期间</string>
+    <string name="grants_duration_timed_custom">自定义限时</string>
+    <string name="grants_duration_persistent">持续至主动撤销</string>
+    <string name="grants_duration_current_task">当前任务期间</string>
+    <string name="grants_duration_timed_summary">限时 · %1$s</string>
+    <string name="grants_remaining_days">剩 %1$d 天</string>
+    <string name="grants_remaining_hours">剩 %1$d 小时</string>
+    <string name="grants_remaining_minutes">剩 %1$d 分钟</string>
+    <string name="grants_remaining_seconds">剩 %1$d 秒</string>
+    <string name="grants_preset_days">%1$d 天</string>
+    <string name="grants_preset_hours">%1$d 小时</string>
+    <string name="grants_preset_minutes">%1$d 分钟</string>
+
+    <!-- MobileGrantPolicyLabels: confirmation and operations -->
+    <string name="grants_confirmation_always_ask">每次确认</string>
+    <string name="grants_confirmation_auto_in_scope">范围内自动执行</string>
+    <string name="grants_op_read">读取</string>
+    <string name="grants_op_create">创建</string>
+    <string name="grants_op_update">修改</string>
+    <string name="grants_op_delete">删除</string>
+    <string name="grants_op_send">发送</string>
+    <string name="grants_op_execute">执行</string>
+    <string name="grants_op_reminders_cancel">取消应用闹钟或倒计时</string>
+    <string name="grants_no_operation_selected">未选择操作</string>
+    <string name="grants_list_pair">%1$s、%2$s</string>
+
+    <!-- MobileGrantPolicyLabels: capability hints and scope enums -->
+    <string name="grants_capability_hint_calendar_full">查看、新建、修改与删除日程</string>
+    <string name="grants_capability_hint_calendar_basic">查看与新建日程</string>
+    <string name="grants_capability_hint_reminders">提醒事项与倒计时</string>
+    <string name="grants_capability_hint_location">城市或精确位置</string>
+    <string name="grants_capability_hint_contacts">按字段查找联系人</string>
+    <string name="grants_capability_hint_health">步数、睡眠与体征</string>
+    <string name="grants_capability_hint_files">共享文件夹与命令执行</string>
+    <string name="grants_capability_hint_device">查看屏幕与操作应用</string>
+    <string name="grants_calendar_detail_busy_only">仅忙闲时间</string>
+    <string name="grants_calendar_detail_full">完整日程详情</string>
+    <string name="grants_location_none">不共享</string>
+    <string name="grants_location_approximate">城市 / 大约位置</string>
+    <string name="grants_location_precise">精确位置</string>
+    <string name="grants_file_tier_denied">不允许访问</string>
+    <string name="grants_file_tier_specific">指定文件夹</string>
+    <string name="grants_file_tier_all">所有文件</string>
+    <string name="grants_contact_field_phone">电话</string>
+    <string name="grants_contact_field_email">邮箱</string>
+    <string name="grants_contact_field_birthday">生日</string>
+    <string name="grants_contact_field_address">地址</string>
+
+    <!-- MobileGrantPolicyLabels: health metrics -->
+    <string name="grants_health_metric_steps">步数</string>
+    <string name="grants_health_metric_walking_running_distance">步行/跑步距离</string>
+    <string name="grants_health_metric_cycling_distance">骑行距离</string>
+    <string name="grants_health_metric_flights_climbed">已爬楼层</string>
+    <string name="grants_health_metric_active_energy">活动能量</string>
+    <string name="grants_health_metric_resting_energy">静息能量</string>
+    <string name="grants_health_metric_exercise_minutes">锻炼时长</string>
+    <string name="grants_health_metric_stand_minutes">站立分钟</string>
+    <string name="grants_health_metric_heart_rate">心率</string>
+    <string name="grants_health_metric_resting_heart_rate">静息心率</string>
+    <string name="grants_health_metric_walking_heart_rate">步行心率</string>
+    <string name="grants_health_metric_hrv">心率变异性 (HRV)</string>
+    <string name="grants_health_metric_vo2_max">最大摄氧量</string>
+    <string name="grants_health_metric_respiratory_rate">呼吸频率</string>
+    <string name="grants_health_metric_blood_oxygen">血氧饱和度</string>
+    <string name="grants_health_metric_blood_pressure">血压</string>
+    <string name="grants_health_metric_blood_glucose">血糖</string>
+    <string name="grants_health_metric_wrist_temperature">手腕皮肤温度</string>
+    <string name="grants_health_metric_weight">体重</string>
+    <string name="grants_health_metric_body_fat">体脂率</string>
+    <string name="grants_health_metric_lean_body_mass">去脂体重</string>
+    <string name="grants_health_metric_bmi">身体质量指数 (BMI)</string>
+    <string name="grants_health_metric_height">身高</string>
+    <string name="grants_health_metric_sleep">睡眠</string>
+    <string name="grants_health_metric_mindful_minutes">正念冥想</string>
+    <string name="grants_health_metric_workouts">运动记录</string>
+    <string name="grants_health_metric_dietary_energy">膳食热量</string>
+    <string name="grants_health_metric_protein">蛋白质</string>
+    <string name="grants_health_metric_carbohydrates">碳水化合物</string>
+    <string name="grants_health_metric_fat">脂肪</string>
+    <string name="grants_health_metric_sugar">糖分</string>
+    <string name="grants_health_metric_fiber">膳食纤维</string>
+    <string name="grants_health_metric_sodium">钠</string>
+    <string name="grants_health_metric_caffeine">咖啡因</string>
+    <string name="grants_health_metric_water">饮水量</string>
+
+    <!-- MobileGrantPolicyLabels: calendar target and scope summary -->
+    <string name="grants_calendar_unnamed">未命名日历</string>
+    <string name="grants_calendar_local_account">本机日历</string>
+    <string name="grants_calendar_primary_label">主日历</string>
+    <string name="grants_calendar_target_format">%1$s（%2$s）</string>
+    <string name="grants_read_only_suffix">%1$s（只读）</string>
+    <string name="grants_scope_all_calendars">全部日历</string>
+    <string name="grants_scope_no_calendar">未选日历</string>
+    <plurals name="grants_scope_calendar_count">
+        <item quantity="other">%1$d 个日历</item>
+    </plurals>
+    <string name="grants_scope_calendar_window_days">≤%1$d天</string>
+    <string name="grants_scope_calendar_window_any">不限跨度</string>
+    <string name="grants_scope_all_reminders">本应用全部提醒</string>
+    <plurals name="grants_scope_reminder_list_count">
+        <item quantity="other">%1$d 个清单</item>
+    </plurals>
+    <string name="grants_scope_recurring">含重复</string>
+    <string name="grants_scope_no_fields">未选字段</string>
+    <string name="grants_scope_health_summary">读 %1$d 项 / 写 %2$d 项</string>
+    <string name="grants_scope_selected_folders">指定文件夹（%1$d 个）</string>
+    <string name="grants_scope_all_apps">全部应用</string>
+    <plurals name="grants_scope_app_count">
+        <item quantity="other">%1$d 个应用</item>
+    </plurals>
+    <string name="grants_scope_incl_this_app">含本应用</string>
+    <string name="grants_scope_incl_system_ui">含系统界面</string>
+    <string name="grants_scope_empty">未选范围</string>
+    <string name="grants_scope_unavailable">未开放</string>
+
+    <!-- MobileGrantPolicyLabels: execution ledger -->
+    <string name="grants_ledger_filter_all">全部</string>
+    <string name="grants_ledger_filter_active">进行中</string>
+    <string name="grants_ledger_filter_succeeded">已完成</string>
+    <string name="grants_ledger_filter_issues">已拦截与失败</string>
+    <string name="grants_ledger_header_partial">执行记录（显示 %1$d / %2$d）</string>
+    <string name="grants_ledger_header_total">执行记录（%1$d）</string>
+    <string name="grants_ledger_empty">暂无匹配记录。</string>
+    <string name="grants_ledger_stop">停止</string>
+    <string name="grants_ledger_revoke">撤权</string>
+    <string name="grants_ledger_stop_desc">停止 %1$s %2$s</string>
+    <string name="grants_ledger_revoke_desc">撤权 %1$s %2$s</string>
+    <string name="grants_ledger_load_more">显示更多（剩余 %1$d 条）</string>
+    <string name="grants_done">完成</string>
+
+    <!-- MobileGrantPolicyLabels: grant editor sheet -->
+    <string name="grants_configure_title">配置「%1$s」授权</string>
+    <string name="grants_unavailable_capability_notice">当前版本暂未开放此能力。如有旧规则，请点击下方「撤销」清理。</string>
+    <string name="grants_server_read_only_sync_notice">当前服务器仅支持只读手机同步，写入将在升级后生效。</string>
+    <string name="grants_server_no_sync_save_local_notice">当前服务端未开启手机同步服务，此处规则将先保存在本机。</string>
+    <string name="grants_duration_heading">有效期</string>
+    <string name="grants_device_no_once_notice">屏幕与界面操控不支持「仅本次」，请改选任务期间、限时或持续至主动撤销。</string>
+    <string name="grants_during_task_unavailable_notice">原规则选择了「任务期间」，当前通道不支持任务绑定，请改选其他有效期（不会自动改为永久授权）。</string>
+    <string name="grants_deny_all_requests_notice">保存后将拒绝此伙伴的全部「%1$s」请求。</string>
+    <string name="grants_custom_duration_label">自定义时长（分钟）</string>
+    <string name="grants_confirmation_heading">确认方式</string>
+    <string name="grants_allowed_operations_heading">允许的操作</string>
+    <string name="grants_legacy_ops_only_notice">当前规则仅包含已移除的旧操作，不会继续接收请求；可重新勾选操作或点击下方「撤销」。</string>
+    <string name="grants_confirm_reminder_cancel_separately">取消应用闹钟或倒计时单独确认</string>
+    <string name="grants_confirm_delete_separately">删除操作单独确认</string>
+    <string name="grants_auto_reminder_cancel_notice">已开启自动取消应用闹钟或倒计时：范围内取消将直接执行，随时可撤权停止。</string>
+    <string name="grants_auto_delete_notice">已开启自动删除：范围内删除将直接执行，随时可撤权停止。</string>
+    <string name="grants_scope_heading">作用范围</string>
+    <string name="grants_allow_all_visible_calendars">允许访问全部可见日历</string>
+    <string name="grants_grant_calendar_read_first_hint">请先在下方授予日历读取权限，或开启「全部可见日历」。</string>
+    <string name="grants_selected_calendars_read_only_notice">当前所选日历均为只读，无法创建日程。</string>
+    <string name="grants_switch_to_writable_calendar">改选可写日历「%1$s」</string>
+    <string name="grants_no_writable_calendar_notice">当前设备没有可写日历；可仅保留「读取」权限，或在系统日历中添加可写账号后返回。</string>
+    <string name="grants_allow_recurring_reminders">允许重复提醒</string>
+    <string name="grants_health_read_header">读取指标（%1$d/%2$d）</string>
+    <string name="grants_health_write_header">写入指标（%1$d/%2$d）</string>
+    <string name="grants_clear_all">清空</string>
+    <string name="grants_select_all">全选</string>
+    <string name="grants_add_or_change_folder">添加 / 更换共享文件夹</string>
+    <string name="grants_pick_folder_title">指定共享文件夹</string>
+    <string name="grants_pick_folder_status">选择目录</string>
+    <string name="grants_pick_folder_detail">选择要共享给此 Bot 的外部文件夹。</string>
+    <string name="grants_system_permissions_heading">系统权限</string>
+    <string name="grants_background_heading">后台与锁屏</string>
+    <string name="grants_allow_background">允许在后台继续执行</string>
+    <string name="grants_allow_screen_locked">允许锁屏时继续执行</string>
+    <string name="grants_require_background_first">需先开启「允许在后台继续执行」</string>
+    <string name="grants_revoke">撤销</string>
+    <string name="grants_cancel">取消</string>
+    <string name="grants_save_grant">保存授权</string>
+
+    <!-- MobileGrantPolicyLabels: runtime status and calendar OS items -->
+    <string name="grants_runtime_granted">已授予</string>
+    <string name="grants_runtime_not_requested">未授予</string>
+    <string name="grants_runtime_denied_retryable">上次未允许</string>
+    <string name="grants_runtime_permanently_denied">已永久拒绝</string>
+    <string name="grants_runtime_unavailable">系统不可用</string>
+    <string name="grants_calendar_read_title">日历读取权限</string>
+    <string name="grants_calendar_write_title">日历写入权限</string>
+    <string name="grants_calendar_read_detail_granted">已获系统许可，可列出设备日历并按授权范围读取。</string>
+    <string name="grants_calendar_read_detail_perm_denied">系统不再弹出日历授权提示，请前往应用系统设置中手动开启日历权限，返回后将自动刷新。</string>
+    <string name="grants_calendar_read_detail_retryable">上次未允许日历读取，可重新按需申请。</string>
+    <string name="grants_calendar_read_detail_default">读取日历列表与日程需要 Android 日历读取权限。</string>
+    <string name="grants_calendar_read_action_settings">前往系统设置恢复</string>
+    <string name="grants_calendar_read_action_retryable">重新申请日历读取</string>
+    <string name="grants_calendar_read_action_default">申请日历读取权限</string>
+    <string name="grants_calendar_read_fallback">替代方式：也可在对话中手动说明日程安排，或通过日程卡片打开系统日历查看。</string>
+    <string name="grants_calendar_write_detail_granted">已获系统许可，可修改所选可写日历中的日程。</string>
+    <string name="grants_calendar_write_detail_perm_denied">日历写入权限已被永久拒绝，请在应用系统设置中手动开启日历权限后返回。</string>
+    <string name="grants_calendar_write_detail_retryable">上次未允许日历写入，可重新按需申请。</string>
+    <string name="grants_calendar_write_detail_default">新建、修改或删除日程需要 Android 日历读写权限。</string>
+    <string name="grants_calendar_write_action_settings">前往系统设置恢复</string>
+    <string name="grants_calendar_write_action_retryable">重新申请日历写入</string>
+    <string name="grants_calendar_write_action_default">申请日历读写权限</string>
+    <string name="grants_calendar_write_fallback">替代方式：可仅保留日历读取授权，或通过聊天日程卡片拉起系统日历编辑器手动保存。</string>
+</resources>

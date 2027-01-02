@@ -41,6 +41,11 @@ internal class ReminderScheduleRefused(
     val reason: ReminderRefusal,
 ) : PreWriteRefusalException(reason.detail)
 
+internal fun reminderCancellationWarning(
+    context: Context,
+    locale: HermesLocale,
+): String = context.forHermesLocale(locale).resources.getString(R.string.sys_misc_reminder_cancel_warning)
+
 internal fun reminderCancellationWarning(locale: HermesLocale): String =
     when (locale) {
         HermesLocale.ZH_CN -> "取消可能未保存，旧提醒仍可能响起。重启后请核对，仍列出的可按编号取消。"
@@ -732,7 +737,7 @@ internal class MobileReminders(
             MobileReminderRoster(app, exit.owner).retire(exit, prefs, ::cancelPending)
         } catch (failure: ReminderCancellationNotSaved) {
             app.mainExecutor.execute {
-                PhoneAssist.notice(app, reminderCancellationWarning(resolveTakeoverLocale(app)))
+                PhoneAssist.notice(app, reminderCancellationWarning(app, resolveTakeoverLocale(app)))
             }
             throw failure
         }

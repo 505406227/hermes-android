@@ -36,6 +36,19 @@ enum class ToolDevice(
     ;
 
     internal fun label(
+        context: Context,
+        locale: HermesLocale,
+        mixed: Boolean = false,
+    ): String {
+        val resId =
+            when (this) {
+                Phone -> if (mixed) R.string.sys_misc_tool_device_phone_mixed else R.string.sys_misc_tool_device_phone
+                User -> if (mixed) R.string.sys_misc_tool_device_user_mixed else R.string.sys_misc_tool_device_user
+            }
+        return context.forHermesLocale(locale).resources.getString(resId)
+    }
+
+    internal fun label(
         locale: HermesLocale,
         mixed: Boolean = false,
     ): String =
@@ -397,6 +410,22 @@ internal fun rememberToolLocations(
 }
 
 internal fun toolHeaderDescription(
+    context: Context,
+    locale: HermesLocale,
+    name: String,
+    target: ToolDevice?,
+    state: String,
+): String {
+    val resources = context.forHermesLocale(locale).resources
+    val label = locale.isolateTitle(name)
+    return if (target != null) {
+        resources.getString(R.string.sys_misc_tool_header_with_device, label, target.label(context, locale), state)
+    } else {
+        resources.getString(R.string.sys_misc_tool_header_without_device, label, state)
+    }
+}
+
+internal fun toolHeaderDescription(
     locale: HermesLocale,
     name: String,
     target: ToolDevice?,
@@ -419,7 +448,7 @@ internal fun DeviceBadge(
     locale: HermesLocale = LocalHermesLocale.current,
 ) {
     if (device == null) return
-    val text = device.label(locale, mixed)
+    val text = device.label(LocalContext.current, locale, mixed)
     Box(
         modifier =
             Modifier

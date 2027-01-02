@@ -1,0 +1,333 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- PhoneGatewaySheet -->
+    <string name="grants_phone_entry_port_help">Enter a port number after the colon, or remove the trailing colon.</string>
+    <string name="grants_phone_running_title">Local service is running</string>
+    <string name="grants_phone_running_message">Changing the model service or stopping will interrupt the current task. Chats and settings are kept.</string>
+    <string name="grants_phone_running_manage">Manage model service</string>
+    <string name="grants_phone_running_cancel">Cancel</string>
+    <string name="grants_phone_running_stop">Stop</string>
+    <string name="grants_phone_first_run_note">First run takes a moment</string>
+    <string name="grants_phone_local_ready">Local service ready</string>
+
+    <!-- MobileGrantPermissionRequests: Health Connect multi-locale -->
+    <string name="grants_health_check_sdk_error">Could not check Health Connect availability. Try again.</string>
+    <string name="grants_health_check_perms_error">Could not read Health Connect permissions. Try again.</string>
+    <string name="grants_health_bg_choose_action">Choose an action first.</string>
+    <string name="grants_health_bg_check_error">Could not check health access.</string>
+    <string name="grants_health_bg_checking">Checking health access.</string>
+    <string name="grants_health_bg_unavailable">Health Connect is unavailable.</string>
+    <string name="grants_health_bg_write_only">Applies only to metrics you can write.</string>
+    <string name="grants_health_bg_write_and_fg_read">You can record data in the background. Reading requires the app to be open.</string>
+    <string name="grants_health_bg_fg_read_only">Keep the app open to read on this device.</string>
+    <string name="grants_health_bg_unverified">Could not check background reading.</string>
+    <string name="grants_health_bg_needs_permission">Background reading needs separate access.</string>
+    <string name="grants_health_bg_permitted_only">Only permitted health metrics.</string>
+    <string name="grants_health_status_checking">Checking</string>
+    <string name="grants_health_status_check_failed">Check failed</string>
+    <string name="grants_health_source_retry">Check access in Health Connect and return to refresh.</string>
+    <string name="grants_health_source_no_metrics">No metrics selected</string>
+    <string name="grants_health_source_no_metrics_detail">Select metrics to see recent record sources.</string>
+    <string name="grants_health_source_checking_read">Checking read access for the selected metrics.</string>
+    <string name="grants_health_source_cannot_read">Cannot read yet</string>
+    <string name="grants_health_source_check_support">Check device support for the selected metrics.</string>
+    <string name="grants_health_source_no_read">No read access</string>
+    <string name="grants_health_source_allow_read_first">Allow read access to the selected metrics first.</string>
+    <string name="grants_health_source_checking_records">Checking the last 30 days of selected records.</string>
+    <string name="grants_health_source_partial">Partial access</string>
+    <string name="grants_health_source_no_records">No records</string>
+    <plurals name="grants_health_sources_count">
+        <item quantity="one">1 source</item>
+        <item quantity="other">%1$d sources</item>
+    </plurals>
+    <string name="grants_health_source_partial_scope">Read access for %1$s metrics.</string>
+    <string name="grants_health_source_scope_join">%1$s %2$s</string>
+    <string name="grants_health_source_no_records_detail">No records found for these metrics in the last 30 days.</string>
+    <string name="grants_health_source_records_detail">Last 30 days · %1$s. Source names stay on this phone.</string>
+    <string name="grants_health_source_title">Health record sources</string>
+    <string name="grants_health_source_action">Connect health apps</string>
+    <string name="grants_health_support_unverified_status">Not checked</string>
+    <string name="grants_health_support_partial_status">Partly unavailable</string>
+    <string name="grants_health_support_unavailable_status">Unavailable</string>
+    <string name="grants_health_support_unverified_detail">Could not check whether this device supports these items.</string>
+    <string name="grants_health_support_unavailable_detail">Health Connect does not offer these items on this device. Your selection is unchanged.</string>
+    <string name="grants_health_action_check_again">Check again</string>
+    <string name="grants_health_sdk_title">Health Connect</string>
+    <string name="grants_health_sdk_unavailable_status">Unavailable</string>
+    <string name="grants_health_sdk_unavailable_detail">Health Connect isn’t available on this device.</string>
+    <string name="grants_health_sdk_unavailable_fallback">You can also enter records in the chat.</string>
+    <string name="grants_health_sdk_update_status">Update needed</string>
+    <string name="grants_health_sdk_update_detail">Update Health Connect before requesting access.</string>
+    <string name="grants_health_sdk_update_action">Open Health Connect</string>
+    <string name="grants_health_sdk_update_fallback">Until then, you can enter records in the chat.</string>
+    <string name="grants_health_checking_detail">Checking supported metrics and permissions.</string>
+    <string name="grants_health_bg_title">Health Connect background reads</string>
+    <string name="grants_health_bg_status_allowed">Allowed</string>
+    <string name="grants_health_bg_status_settings">Allow in settings</string>
+    <string name="grants_health_bg_status_denied">Not allowed</string>
+    <string name="grants_health_bg_detail_allowed">Only permitted metrics can be read.</string>
+    <string name="grants_health_bg_detail_denied">Allow access to read health summaries in the background.</string>
+    <string name="grants_health_bg_action_settings">Open Health Connect</string>
+    <string name="grants_health_bg_action_request">Allow background reads</string>
+    <string name="grants_health_bg_fallback">You can still read permitted metrics with the app open.</string>
+
+    <!-- MobileGrantPermissionRequests: controller and section -->
+    <string name="grants_folder_private_rejected">App private folders cannot be selected. Choose an external shared folder.</string>
+    <string name="grants_folder_persist_failed">Could not keep access to this folder. Please select it again.</string>
+    <string name="grants_folder_mode_read_write">read/write</string>
+    <string name="grants_folder_mode_read_only">read-only</string>
+    <string name="grants_folder_staged">Staged folder “%1$s” (%2$s). It takes effect after saving.</string>
+    <string name="grants_folder_granted">Granted folder “%1$s” (%2$s).</string>
+    <string name="grants_folder_selected">Selected folder “%1$s”.</string>
+    <string name="grants_location_settings_unavailable">Location settings are unavailable on this device. Enable Location manually in system settings.</string>
+    <string name="grants_folder_picker_unavailable">Could not open the system folder picker.</string>
+    <string name="grants_action_cd">%1$s: %2$s</string>
+
+    <!-- MobileGrantPolicyLabels: quick actions and routes -->
+    <string name="grants_open_partner_quick_actions">Open partner quick actions</string>
+    <string name="grants_screen_title">Phone capabilities &amp; execution log</string>
+    <string name="grants_calendar_migration_error">Older local calendar permissions couldn\'t be merged automatically. Review the entries and try again.</string>
+    <string name="grants_hide_pairing_panel">Hide pairing &amp; sharing setup</string>
+    <string name="grants_manage_pairing_panel">Manage pairing &amp; phone sharing</string>
+    <string name="grants_refresh_pairing_status">Refresh pairing status</string>
+    <string name="grants_pair_this_phone_now">Pair this phone</string>
+    <string name="grants_pairing_done_manage">Pairing done — open permission controls</string>
+    <string name="grants_unpaired_with_local_calendar_notice">%1$s isn\'t paired with this phone yet. Local calendar works without pairing; pair to manage reminders, contacts, health, and location.</string>
+    <string name="grants_unpaired_notice">%1$s isn\'t paired with this phone yet. Pair this phone to manage calendar, reminders, contacts, health, and location permissions.</string>
+
+    <!-- MobileGrantPolicyLabels: overview banners and badges -->
+    <string name="grants_store_corrupted_banner">Phone permission records for this bot are corrupted, so all grants are disabled. Reset and pair again under Phone Sharing (permissions start empty).</string>
+    <string name="grants_server_read_only_banner">This server only supports read-only calendar and location. Phone files and screen control are unaffected.</string>
+    <string name="grants_server_no_sync_banner">Phone sync isn\'t enabled on this server. Phone files and screen control can still be used independently.</string>
+    <string name="grants_available_section_header">Available capabilities</string>
+    <string name="grants_active_section_header">Granted (%1$d)</string>
+    <string name="grants_badge_blocked">Blocked</string>
+    <string name="grants_badge_legacy">Legacy</string>
+    <string name="grants_badge_enable_accessibility">Turn on Accessibility</string>
+    <string name="grants_badge_grant">Grant access</string>
+    <string name="grants_badge_enabled">Active</string>
+    <string name="grants_badge_ask_every_time">Ask each time</string>
+    <string name="grants_not_authorized">Not granted</string>
+    <string name="grants_denied">Denied</string>
+    <string name="grants_revoked">Revoked</string>
+    <string name="grants_consumed_once">Used once</string>
+    <string name="grants_expired">Expired</string>
+    <string name="grants_legacy_revoke_hint">Legacy rule · Tap to revoke</string>
+    <string name="grants_auto_execute_short">Auto</string>
+    <string name="grants_confirm_execute_short">Confirm</string>
+    <string name="grants_folder_sync_failed">Failed to sync shared folder status. Check again.</string>
+    <string name="grants_auto_rollback_failed">Couldn\'t roll back the saved rule automatically. Review or revoke it in the list.</string>
+    <string name="grants_saved_but_folder_sync_failed">Rule saved, but folder sync failed. Review or retry from the list.</string>
+    <string name="grants_confirm_revoke_all">Confirm revoke all?</string>
+    <string name="grants_revoke_all">Revoke all permissions</string>
+    <string name="grants_revoke_all_calendar">Revoke all calendar access</string>
+    <string name="grants_local_calendar_corrupted">Local calendar permission records are corrupted and locked. Reset in Phone Sharing before granting again.</string>
+    <string name="grants_save_calendar_failed">Couldn\'t save calendar permission. Try again.</string>
+    <string name="grants_revoke_corrupted">Permission records are corrupted so revocation couldn\'t be saved. Active requests were signaled to stop; reset and pair again in Phone Sharing.</string>
+    <string name="grants_revoke_failed_fallback">Revocation didn\'t finish. Check storage and try again.</string>
+    <string name="grants_revoke_failed_with_reason">Revocation incomplete: %1$s</string>
+    <string name="grants_local_calendar_section_header_count">Local calendar access (%1$d)</string>
+    <string name="grants_local_calendar_section_header">Local calendar access</string>
+
+    <!-- MobileGrantPolicyLabels: durations and time -->
+    <string name="grants_duration_deny">Deny</string>
+    <string name="grants_duration_once">Once</string>
+    <string name="grants_duration_during_task">During task</string>
+    <string name="grants_duration_timed_custom">Time-limited</string>
+    <string name="grants_duration_persistent">Until revoked</string>
+    <string name="grants_duration_current_task">During current task</string>
+    <string name="grants_duration_timed_summary">Timed · %1$s</string>
+    <string name="grants_remaining_days">%1$dd left</string>
+    <string name="grants_remaining_hours">%1$dh left</string>
+    <string name="grants_remaining_minutes">%1$dm left</string>
+    <string name="grants_remaining_seconds">%1$ds left</string>
+    <string name="grants_preset_days">%1$dd</string>
+    <string name="grants_preset_hours">%1$dh</string>
+    <string name="grants_preset_minutes">%1$dm</string>
+
+    <!-- MobileGrantPolicyLabels: confirmation and operations -->
+    <string name="grants_confirmation_always_ask">Ask every time</string>
+    <string name="grants_confirmation_auto_in_scope">Auto in scope</string>
+    <string name="grants_op_read">Read</string>
+    <string name="grants_op_create">Create</string>
+    <string name="grants_op_update">Update</string>
+    <string name="grants_op_delete">Delete</string>
+    <string name="grants_op_send">Send</string>
+    <string name="grants_op_execute">Execute</string>
+    <string name="grants_op_reminders_cancel">Cancel alarms or timers</string>
+    <string name="grants_no_operation_selected">No actions selected</string>
+    <string name="grants_list_pair">%1$s, %2$s</string>
+
+    <!-- MobileGrantPolicyLabels: capability hints and scope enums -->
+    <string name="grants_capability_hint_calendar_full">View, create, edit, and delete events</string>
+    <string name="grants_capability_hint_calendar_basic">View and create events</string>
+    <string name="grants_capability_hint_reminders">Reminders and timers</string>
+    <string name="grants_capability_hint_location">City or precise location</string>
+    <string name="grants_capability_hint_contacts">Search selected contact fields</string>
+    <string name="grants_capability_hint_health">Steps, sleep, and vitals</string>
+    <string name="grants_capability_hint_files">Shared folders and commands</string>
+    <string name="grants_capability_hint_device">View screen and interact with apps</string>
+    <string name="grants_calendar_detail_busy_only">Busy/free only</string>
+    <string name="grants_calendar_detail_full">Full event details</string>
+    <string name="grants_location_none">Off</string>
+    <string name="grants_location_approximate">City / approximate</string>
+    <string name="grants_location_precise">Precise location</string>
+    <string name="grants_file_tier_denied">No access</string>
+    <string name="grants_file_tier_specific">Selected folders</string>
+    <string name="grants_file_tier_all">All files</string>
+    <string name="grants_contact_field_phone">Phone</string>
+    <string name="grants_contact_field_email">Email</string>
+    <string name="grants_contact_field_birthday">Birthday</string>
+    <string name="grants_contact_field_address">Address</string>
+
+    <!-- MobileGrantPolicyLabels: health metrics -->
+    <string name="grants_health_metric_steps">Steps</string>
+    <string name="grants_health_metric_walking_running_distance">Walking/running distance</string>
+    <string name="grants_health_metric_cycling_distance">Cycling distance</string>
+    <string name="grants_health_metric_flights_climbed">Flights climbed</string>
+    <string name="grants_health_metric_active_energy">Active energy</string>
+    <string name="grants_health_metric_resting_energy">Resting energy</string>
+    <string name="grants_health_metric_exercise_minutes">Exercise minutes</string>
+    <string name="grants_health_metric_stand_minutes">Stand minutes</string>
+    <string name="grants_health_metric_heart_rate">Heart rate</string>
+    <string name="grants_health_metric_resting_heart_rate">Resting heart rate</string>
+    <string name="grants_health_metric_walking_heart_rate">Walking heart rate</string>
+    <string name="grants_health_metric_hrv">Heart rate variability (HRV)</string>
+    <string name="grants_health_metric_vo2_max">VO2 max</string>
+    <string name="grants_health_metric_respiratory_rate">Respiratory rate</string>
+    <string name="grants_health_metric_blood_oxygen">Blood oxygen</string>
+    <string name="grants_health_metric_blood_pressure">Blood pressure</string>
+    <string name="grants_health_metric_blood_glucose">Blood glucose</string>
+    <string name="grants_health_metric_wrist_temperature">Wrist temperature</string>
+    <string name="grants_health_metric_weight">Weight</string>
+    <string name="grants_health_metric_body_fat">Body fat</string>
+    <string name="grants_health_metric_lean_body_mass">Lean body mass</string>
+    <string name="grants_health_metric_bmi">Body mass index (BMI)</string>
+    <string name="grants_health_metric_height">Height</string>
+    <string name="grants_health_metric_sleep">Sleep</string>
+    <string name="grants_health_metric_mindful_minutes">Mindful minutes</string>
+    <string name="grants_health_metric_workouts">Workouts</string>
+    <string name="grants_health_metric_dietary_energy">Dietary energy</string>
+    <string name="grants_health_metric_protein">Protein</string>
+    <string name="grants_health_metric_carbohydrates">Carbohydrates</string>
+    <string name="grants_health_metric_fat">Fat</string>
+    <string name="grants_health_metric_sugar">Sugar</string>
+    <string name="grants_health_metric_fiber">Fiber</string>
+    <string name="grants_health_metric_sodium">Sodium</string>
+    <string name="grants_health_metric_caffeine">Caffeine</string>
+    <string name="grants_health_metric_water">Water</string>
+
+    <!-- MobileGrantPolicyLabels: calendar target and scope summary -->
+    <string name="grants_calendar_unnamed">Untitled calendar</string>
+    <string name="grants_calendar_local_account">Local calendar</string>
+    <string name="grants_calendar_primary_label">Primary</string>
+    <string name="grants_calendar_target_format">%1$s (%2$s)</string>
+    <string name="grants_read_only_suffix">%1$s (read-only)</string>
+    <string name="grants_scope_all_calendars">All calendars</string>
+    <string name="grants_scope_no_calendar">No calendar</string>
+    <plurals name="grants_scope_calendar_count">
+        <item quantity="one">%1$d calendar</item>
+        <item quantity="other">%1$d calendars</item>
+    </plurals>
+    <string name="grants_scope_calendar_window_days">≤%1$dd</string>
+    <string name="grants_scope_calendar_window_any">Any range</string>
+    <string name="grants_scope_all_reminders">All app reminders</string>
+    <plurals name="grants_scope_reminder_list_count">
+        <item quantity="one">%1$d list</item>
+        <item quantity="other">%1$d lists</item>
+    </plurals>
+    <string name="grants_scope_recurring">Recurring</string>
+    <string name="grants_scope_no_fields">No fields</string>
+    <string name="grants_scope_health_summary">Read %1$d / Write %2$d</string>
+    <string name="grants_scope_selected_folders">Selected folders (%1$d)</string>
+    <string name="grants_scope_all_apps">All apps</string>
+    <plurals name="grants_scope_app_count">
+        <item quantity="one">%1$d app</item>
+        <item quantity="other">%1$d apps</item>
+    </plurals>
+    <string name="grants_scope_incl_this_app">Incl. this app</string>
+    <string name="grants_scope_incl_system_ui">Incl. system UI</string>
+    <string name="grants_scope_empty">No scope</string>
+    <string name="grants_scope_unavailable">Unavailable</string>
+
+    <!-- MobileGrantPolicyLabels: execution ledger -->
+    <string name="grants_ledger_filter_all">All</string>
+    <string name="grants_ledger_filter_active">Active</string>
+    <string name="grants_ledger_filter_succeeded">Completed</string>
+    <string name="grants_ledger_filter_issues">Blocked &amp; failed</string>
+    <string name="grants_ledger_header_partial">Execution log (%1$d / %2$d)</string>
+    <string name="grants_ledger_header_total">Execution log (%1$d)</string>
+    <string name="grants_ledger_empty">No matching entries.</string>
+    <string name="grants_ledger_stop">Stop</string>
+    <string name="grants_ledger_revoke">Revoke</string>
+    <string name="grants_ledger_stop_desc">Stop %1$s %2$s</string>
+    <string name="grants_ledger_revoke_desc">Revoke %1$s %2$s</string>
+    <string name="grants_ledger_load_more">Show more (%1$d left)</string>
+    <string name="grants_done">Done</string>
+
+    <!-- MobileGrantPolicyLabels: grant editor sheet -->
+    <string name="grants_configure_title">Configure %1$s</string>
+    <string name="grants_unavailable_capability_notice">This capability isn\'t available in this version. Tap Revoke below to remove an old rule.</string>
+    <string name="grants_server_read_only_sync_notice">This server only supports read-only sync. Write actions require a newer server.</string>
+    <string name="grants_server_no_sync_save_local_notice">Phone sync isn\'t enabled on this server. This rule will be saved locally for now.</string>
+    <string name="grants_duration_heading">Duration</string>
+    <string name="grants_device_no_once_notice">Screen control doesn\'t support Once. Choose During task, Time-limited, or Until revoked.</string>
+    <string name="grants_during_task_unavailable_notice">This rule used During task, which isn\'t supported on this channel. Choose another duration (it won\'t become permanent automatically).</string>
+    <string name="grants_deny_all_requests_notice">Saving will deny all %1$s requests from this bot.</string>
+    <string name="grants_custom_duration_label">Custom duration (minutes)</string>
+    <string name="grants_confirmation_heading">Confirmation</string>
+    <string name="grants_allowed_operations_heading">Allowed actions</string>
+    <string name="grants_legacy_ops_only_notice">This rule only contains removed legacy actions and won\'t match requests. Pick actions again or tap Revoke below.</string>
+    <string name="grants_confirm_reminder_cancel_separately">Confirm alarm or timer cancellation</string>
+    <string name="grants_confirm_delete_separately">Confirm deletions separately</string>
+    <string name="grants_auto_reminder_cancel_notice">Auto-cancel is on for alarms and timers. In-scope cancellations run immediately; revoke anytime.</string>
+    <string name="grants_auto_delete_notice">Auto-delete is on. In-scope deletions run immediately; revoke anytime.</string>
+    <string name="grants_scope_heading">Scope</string>
+    <string name="grants_allow_all_visible_calendars">Allow all visible calendars</string>
+    <string name="grants_grant_calendar_read_first_hint">Grant calendar read permission below, or turn on all visible calendars.</string>
+    <string name="grants_selected_calendars_read_only_notice">All selected calendars are read-only and cannot create events.</string>
+    <string name="grants_switch_to_writable_calendar">Switch to writable calendar (%1$s)</string>
+    <string name="grants_no_writable_calendar_notice">No writable calendar found on this device. Keep Read only, or add a writable calendar account and return.</string>
+    <string name="grants_allow_recurring_reminders">Allow recurring reminders</string>
+    <string name="grants_health_read_header">Read metrics (%1$d/%2$d)</string>
+    <string name="grants_health_write_header">Write metrics (%1$d/%2$d)</string>
+    <string name="grants_clear_all">Clear</string>
+    <string name="grants_select_all">Select all</string>
+    <string name="grants_add_or_change_folder">Add / change shared folder</string>
+    <string name="grants_pick_folder_title">Choose shared folder</string>
+    <string name="grants_pick_folder_status">Choose folder</string>
+    <string name="grants_pick_folder_detail">Choose an external folder to share with this bot.</string>
+    <string name="grants_system_permissions_heading">System permissions</string>
+    <string name="grants_background_heading">Background and lock screen</string>
+    <string name="grants_allow_background">Allow in the background</string>
+    <string name="grants_allow_screen_locked">Allow while locked</string>
+    <string name="grants_require_background_first">Turn on background access first.</string>
+    <string name="grants_revoke">Revoke</string>
+    <string name="grants_cancel">Cancel</string>
+    <string name="grants_save_grant">Save permission</string>
+
+    <!-- MobileGrantPolicyLabels: runtime status and calendar OS items -->
+    <string name="grants_runtime_granted">Granted</string>
+    <string name="grants_runtime_not_requested">Not granted</string>
+    <string name="grants_runtime_denied_retryable">Denied last time</string>
+    <string name="grants_runtime_permanently_denied">Permanently denied</string>
+    <string name="grants_runtime_unavailable">Unavailable</string>
+    <string name="grants_calendar_read_title">Calendar read permission</string>
+    <string name="grants_calendar_write_title">Calendar write permission</string>
+    <string name="grants_calendar_read_detail_granted">Granted. Can list calendars and read within your selected scope.</string>
+    <string name="grants_calendar_read_detail_perm_denied">System won\'t prompt again. Enable Calendar in app settings, then return to refresh.</string>
+    <string name="grants_calendar_read_detail_retryable">Denied last time. You can request calendar read permission again.</string>
+    <string name="grants_calendar_read_detail_default">Listing calendars and reading events requires Android calendar read permission.</string>
+    <string name="grants_calendar_read_action_settings">Open system settings</string>
+    <string name="grants_calendar_read_action_retryable">Request read again</string>
+    <string name="grants_calendar_read_action_default">Request calendar read</string>
+    <string name="grants_calendar_read_fallback">Alternative: describe your schedule in chat or open the system calendar from an event card.</string>
+    <string name="grants_calendar_write_detail_granted">Granted. Can update events in selected writable calendars.</string>
+    <string name="grants_calendar_write_detail_perm_denied">Calendar write permission is permanently denied. Enable it in app settings and return.</string>
+    <string name="grants_calendar_write_detail_retryable">Denied last time. You can request calendar write permission again.</string>
+    <string name="grants_calendar_write_detail_default">Creating, editing, or deleting events requires Android calendar read/write permission.</string>
+    <string name="grants_calendar_write_action_settings">Open system settings</string>
+    <string name="grants_calendar_write_action_retryable">Request write again</string>
+    <string name="grants_calendar_write_action_default">Request read/write</string>
+    <string name="grants_calendar_write_fallback">Alternative: keep Read only, or open the system calendar editor from a chat event card.</string>
+</resources>

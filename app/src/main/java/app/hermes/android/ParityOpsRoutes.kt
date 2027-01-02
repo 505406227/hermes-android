@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -557,7 +558,12 @@ internal fun ParityMobileGrantsRoute(
         refreshLocalTargets()
     }
 
-    val grantLabels = LocalHermesLocale.current.mobileGrantLabels
+    val locale = LocalHermesLocale.current
+    val configuration = LocalConfiguration.current
+    val grantLabels =
+        remember(context, locale, configuration) {
+            locale.mobileGrantLabels(context)
+        }
     ProfileSettingsLayout(grantLabels.screenTitle, onBack) {
         if (subject != null) {
             if (calendarMigrationError) {

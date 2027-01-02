@@ -25,6 +25,8 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -83,6 +85,10 @@ internal fun AssistantSvgCard(
 ) {
     val typography = MaterialTheme.typography
     val locale = LocalHermesLocale.current
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val localizedResources = remember(context, locale, configuration) { context.forHermesLocale(locale).resources }
+    val svgLabel = localizedResources.getString(R.string.transcript_doc_svg_label)
     var showSource by remember(code) { mutableStateOf(false) }
     val shape = RoundedCornerShape(16.dp)
     Column(
@@ -99,18 +105,26 @@ internal fun AssistantSvgCard(
                 .padding(start = 14.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("SVG 图", Modifier.weight(1f), color = p.ink2, style = typography.labelMedium)
+            Text(svgLabel, Modifier.weight(1f), color = p.ink2, style = typography.labelMedium)
             if (showSaveAction) SvgSaveAction(code)
             Box(
                 Modifier
                     .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable(role = Role.Button, onClickLabel = if (showSource) "查看图" else "查看源码") { showSource = !showSource }
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel =
+                            localizedResources.getString(
+                                if (showSource) R.string.chat_misc_svg_view_graphic else R.string.chat_misc_svg_view_source,
+                            ),
+                    ) { showSource = !showSource }
                     .padding(horizontal = 12.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    if (showSource) "看图" else "源码",
+                    localizedResources.getString(
+                        if (showSource) R.string.chat_misc_svg_graphic_short else R.string.chat_misc_svg_source_short,
+                    ),
                     color = p.accent,
                     style = typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
@@ -121,11 +135,7 @@ internal fun AssistantSvgCard(
             AssistantFencedCode(p, "svg", code)
         } else {
             val ratio = remember(svg) { svg.aspectRatio() }
-            val svgFallbackLabel =
-                TranscriptInk.documentFallbackLabel(
-                    androidx.compose.ui.platform.LocalResources.current,
-                    WebFormat.SVG,
-                )
+            val svgFallbackLabel = TranscriptInk.documentFallbackLabel(localizedResources, WebFormat.SVG)
             Canvas(
                 Modifier
                     .fillMaxWidth()
@@ -133,7 +143,7 @@ internal fun AssistantSvgCard(
                     .aspectRatio(ratio)
                     .padding(8.dp)
                     .clipToBounds()
-                    .semantics { contentDescription = "SVG 图" },
+                    .semantics { contentDescription = svgLabel },
             ) {
                 drawIntoCanvas { canvas ->
                     val native = canvas.nativeCanvas
@@ -168,7 +178,11 @@ internal fun AssistantSvgCard(
 
 @Composable
 internal fun SvgSaveAction(code: String) {
-    DeliveryTextAction("保存 SVG", "图.svg", "image/svg+xml") { code }
+    val locale = LocalHermesLocale.current
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val localizedResources = remember(context, locale, configuration) { context.forHermesLocale(locale).resources }
+    DeliveryTextAction(localizedResources.getString(R.string.chat_misc_svg_save), "图.svg", "image/svg+xml") { code }
 }
 
 private val svgRoot = Regex("""<svg\b""", RegexOption.IGNORE_CASE)

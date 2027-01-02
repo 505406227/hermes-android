@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="progress_channel_name">실시간 작업 진행 상황</string>
+    <string name="progress_channel_description">실행 중인 Hermes Agent 단계, 도구 호출 횟수 및 확인 필요 항목을 표시합니다</string>
+    <string name="progress_stage_thinking">생각 중</string>
+    <string name="progress_stage_tool">도구 실행 중</string>
+    <string name="progress_stage_writing">답변 작성 중</string>
+    <string name="progress_stage_waiting">확인 대기 중</string>
+    <string name="progress_stage_idle">유휴</string>
+    <string name="progress_chip_thinking">생각 중</string>
+    <string name="progress_chip_tool">도구 실행</string>
+    <string name="progress_chip_writing">작성 중</string>
+    <string name="progress_chip_waiting">대기 중</string>
+    <string name="progress_chip_idle">유휴</string>
+    <string name="progress_short_one_approval">확인 1건</string>
+    <string name="progress_short_one_clarification">질문 1건</string>
+    <string name="progress_short_one_generic">대기 1건</string>
+    <string name="progress_short_tools_count">도구 ×%1$d</string>
+    <string name="progress_title_confirm">Hermes · 확인이 필요합니다</string>
+    <string name="progress_title_answer">Hermes · 답변을 기다리는 중</string>
+    <string name="progress_title_attention">Hermes · 조치가 필요합니다</string>
+    <string name="progress_title_attention_and_running">Hermes · %1$s · %2$s</string>
+    <string name="progress_title_single">Hermes · %1$s</string>
+    <string name="progress_title_single_bot">Hermes · %1$s %2$s</string>
+    <string name="progress_text_tap_answer">눌러서 원래 대화에서 답변하기</string>
+    <string name="progress_text_tap_review">눌러서 원래 대화에서 확인하기</string>
+    <string name="progress_text_custom_attention">%1$s · %2$s</string>
+    <string name="progress_text_lead_approval">%1$s 확인 필요</string>
+    <string name="progress_text_lead_clarification">%1$s 답변 대기 중</string>
+    <string name="progress_text_lead_attention">%1$s 조치 필요</string>
+    <string name="progress_text_tap_live_progress">눌러서 실시간 진행 상황 보기</string>
+    <string name="progress_stale_jump_no_account">이 작업 알림은 더 이상 유효하지 않거나 다른 계정에 속합니다.</string>
+    <string name="progress_stale_jump_denied">이 작업 알림이 만료되었거나 더 이상 접근 권한이 없습니다.</string>
+    <string name="progress_stale_jump_finish_edit">원래 대화를 열기 전에 현재 편집을 마쳐 주세요.</string>
+    <string name="progress_stale_jump_open_failed">원래 대화를 열지 못했습니다. 목록을 새로 고친 뒤 다시 시도해 주세요.</string>
+    <plurals name="progress_tool_calls">
+        <item quantity="other">도구 %1$d회 호출</item>
+    </plurals>
+    <plurals name="progress_short_attention">
+        <item quantity="other">%1$d건 대기</item>
+    </plurals>
+    <plurals name="progress_short_running">
+        <item quantity="other">%1$d건 실행 중</item>
+    </plurals>
+    <plurals name="progress_attention_count_part">
+        <item quantity="other">확인 필요 %1$d건</item>
+    </plurals>
+    <plurals name="progress_running_count_part">
+        <item quantity="other">실행 중 %1$d건</item>
+    </plurals>
+    <plurals name="progress_title_attention_items">
+        <item quantity="other">Hermes · 확인 필요 %1$d건</item>
+    </plurals>
+    <plurals name="progress_title_running_tasks">
+        <item quantity="other">Hermes · 작업 %1$d건 실행 중</item>
+    </plurals>
+    <plurals name="progress_active_chats">
+        <item quantity="other">활성 대화 %1$d개</item>
+    </plurals>
+</resources>

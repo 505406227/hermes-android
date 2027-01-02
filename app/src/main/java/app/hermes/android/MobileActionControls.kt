@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
@@ -26,8 +27,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -72,16 +73,21 @@ internal class MobileActionConsent {
     ) {
         val request = pending ?: return
         SelfAppControlGuard.ProtectScreen()
+        val context = LocalContext.current
+        val locale = LocalHermesLocale.current
+        val config = LocalConfiguration.current
+        val localized = remember(context, locale, config) { context.forHermesLocale(locale) }
         val seconds = secondsRemaining(request.review.deadline)
         SettingsConfirmDialog(
             title = request.review.title,
-            confirmLabel = "仅允许这次 · $seconds 秒",
-            cancelLabel = "拒绝",
+            confirmLabel = localized.getString(R.string.sharing_action_allow_once_countdown, seconds),
+            cancelLabel = localized.getString(R.string.sharing_action_deny),
             confirmEnabled = seconds > 0L,
             properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
             body = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text("$host · $profile\n此 Bot 的其他会话也可能申请。\n${request.review.details}")
+                    val otherChats = localized.getString(R.string.sharing_action_other_chats_notice)
+                    Text("$host · $profile\n$otherChats\n${request.review.details}")
                 }
             },
             onConfirm = { request.decision.complete(true) },
@@ -97,6 +103,9 @@ internal fun MobileActionControls(
     select: (MobileActionScope) -> Unit,
 ) {
     val context = LocalContext.current
+    val locale = LocalHermesLocale.current
+    val config = LocalConfiguration.current
+    val localized = remember(context, locale, config) { context.forHermesLocale(locale) }
     val resume = rememberProfileResumeRevision()
     val scope = rememberCoroutineScope()
     val reminders = remember(context) { MobileReminders(context) }
@@ -119,11 +128,16 @@ internal fun MobileActionControls(
         scope.launch {
             try {
                 calendars = withContext(Dispatchers.IO) { context.writableMobileCalendars() }
-                message = if (calendars.isEmpty()) "没有可写入的日历。也可以从聊天日程卡打开系统编辑器。" else null
+                message =
+                    if (calendars.isEmpty()) {
+                        localized.getString(R.string.sharing_writable_calendar_none)
+                    } else {
+                        null
+                    }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
-                message = "无法核实可写日历。也可以从聊天日程卡打开系统编辑器。"
+                message = localized.getString(R.string.sharing_writable_calendar_check_failed)
             } finally {
                 reading = false
             }
@@ -134,8 +148,7 @@ internal fun MobileActionControls(
             if (context.canWriteMobileCalendar()) {
                 readAfterGrant = true
             } else {
-                message =
-                    "未允许日历读写。聊天日程卡仍可打开系统编辑器。"
+                message = localized.getString(R.string.sharing_writable_calendar_permission_denied)
             }
         }
     LaunchedEffect(readAfterGrant, enabled, checking) {
@@ -147,11 +160,21 @@ internal fun MobileActionControls(
     val notificationRequest =
         rememberNotificationRequest(MOBILE_REMINDER_CHANNEL) {
             permissionsChanged++
-            message = if (it) "已允许通知，请再核对定时权限。" else "没有通知权限，不能接收应用计时请求。"
+            message =
+                localized.getString(
+                    if (it) {
+                        R.string.sharing_reminder_notification_allowed
+                    } else {
+                        R.string.sharing_reminder_notification_denied
+                    },
+                )
         }
-    SettingsSectionHeader("逐次确认的手机操作")
+    SettingsSectionHeader(localized.getString(R.string.sharing_per_action_section_title))
     if (enabled) {
-        Text("选择范围后前往此 Bot 的私聊接收请求，每次操作单独确认。", style = MaterialTheme.typography.bodySmall)
+        Text(
+            localized.getString(R.string.sharing_per_action_section_hint),
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
     OutlinedButton(enabled = enabled && !reading, onClick = {
         if (context.canWriteMobileCalendar()) {
@@ -161,25 +184,25 @@ internal fun MobileActionControls(
                 arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR),
             )
         }
-    }) { Text("选择可写日历 · 仅新增日程") }
+    }) { Text(localized.getString(R.string.sharing_select_writable_calendar)) }
     for (calendar in calendars) {
         OutlinedButton(enabled = enabled, onClick = {
             select(MobileActionScope(calendar))
         }) { Text(calendar.label) }
     }
     Text(
-        "应用提醒（单次或按星期重复）与倒计时使用本应用的通知，不更改系统闹钟。静音、关机、重启或撤销权限可能影响提醒。",
+        localized.getString(R.string.sharing_reminder_app_notice),
         style = MaterialTheme.typography.bodySmall,
     )
     Text(
-        "切换或退出账号会收起已显示的提醒。到期时若原账号未在使用，手机不发通知。返回原账号核对 Bot 后可查看最近 24 小时的记录。",
+        localized.getString(R.string.sharing_reminder_account_notice),
         style = MaterialTheme.typography.bodySmall,
     )
     if (enabled && !notifications) {
         TextButton(onClick = {
             reminders.prepareChannel()
             notificationRequest()
-        }) { Text("允许本应用发送提醒通知") }
+        }) { Text(localized.getString(R.string.sharing_reminder_allow_notifications)) }
     } else if (enabled && !precise) {
         TextButton(onClick = {
             try {
@@ -190,22 +213,26 @@ internal fun MobileActionControls(
                     ),
                 )
             } catch (_: Exception) {
-                message = "无法打开系统定时授权页，请在系统设置中检查闹钟和提醒。"
+                message = localized.getString(R.string.sharing_exact_alarm_settings_unavailable)
             }
-        }) { Text("检查系统的闹钟和提醒权限") }
+        }) { Text(localized.getString(R.string.sharing_reminder_check_exact_alarm)) }
     }
     OutlinedButton(enabled = enabled && notifications && precise, onClick = {
         reminders.prepareChannel()
-        if (reminders.permitted()) select(MobileActionScope()) else message = "暂时无法设置提醒，请稍后重试。"
-    }) { Text("接收应用提醒与倒计时请求") }
+        if (reminders.permitted()) {
+            select(MobileActionScope())
+        } else {
+            message = localized.getString(R.string.sharing_reminder_unavailable_retry)
+        }
+    }) { Text(localized.getString(R.string.sharing_receive_reminders_and_timers)) }
     if (enabled && (!notifications || !precise)) {
         TextButton(onClick = {
             try {
                 context.startActivity(Intent(AlarmClock.ACTION_SHOW_TIMERS))
             } catch (_: Exception) {
-                message = "没有可用的系统计时器，可直接打开手机时钟。"
+                message = localized.getString(R.string.sharing_system_timer_unavailable)
             }
-        }) { Text("自己在系统时钟里设置") }
+        }) { Text(localized.getString(R.string.sharing_set_in_system_clock)) }
     }
     message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
 }
@@ -227,39 +254,20 @@ internal fun retryReminderCancellation(
         saved && verified && current() && !needsReview() && current()
     } == true
 
-internal fun reminderRetryFailed(locale: HermesLocale): String =
-    when (locale) {
-        HermesLocale.ZH_CN -> "仍未确认取消。请检查存储空间，回到原账号核对剩余提醒。"
-        HermesLocale.JA -> "取り消しを確認できません。空き容量を確認し、元のアカウントで残りの通知を確認してください。"
-        HermesLocale.KO -> "취소를 확인하지 못했습니다. 저장 공간과 원래 계정에 남은 알림을 확인하세요."
-        HermesLocale.DE -> "Stornierung weiterhin unbestätigt. Prüfe den Speicherplatz und die Erinnerungen im ursprünglichen Konto."
-        HermesLocale.FR -> "Annulation non confirmée. Vérifiez le stockage et les rappels du compte d’origine."
-        HermesLocale.ES -> "Cancelación sin confirmar. Revisa el espacio libre y los avisos de la cuenta original."
-        HermesLocale.PT_BR -> "Cancelamento não confirmado. Confira o espaço livre e os lembretes da conta original."
-        HermesLocale.AR -> "لم يتم تأكيد الإلغاء. تحقّق من مساحة التخزين والتذكيرات المتبقية في الحساب الأصلي."
-        HermesLocale.EN, HermesLocale.SYSTEM ->
-            "Cancellation is still unconfirmed. Check storage space and review remaining reminders in the original account."
-    }
+internal fun reminderRetryFailed(
+    context: Context,
+    locale: HermesLocale,
+): String = context.forHermesLocale(locale).getString(R.string.sharing_reminder_retry_failed)
 
-internal fun otherAccountReminderWarning(locale: HermesLocale): String =
-    when (locale) {
-        HermesLocale.ZH_CN -> "其他账号有提醒待核对。请回到原账号查看。"
-        HermesLocale.JA -> "別のアカウントに確認が必要なリマインダーがあります。元のアカウントでご確認ください。"
-        HermesLocale.KO -> "다른 계정에 확인이 필요한 알림이 있습니다. 원래 계정에서 확인하세요."
-        HermesLocale.DE -> "In einem anderen Konto sind Erinnerungen zu prüfen. Wechsle dafür zum ursprünglichen Konto."
-        HermesLocale.FR -> "Des rappels sont à vérifier dans un autre compte. Revenez au compte d’origine."
-        HermesLocale.ES -> "Hay avisos pendientes de revisión en otra cuenta. Vuelve a la cuenta original para revisarlos."
-        HermesLocale.PT_BR -> "Há lembretes para conferir em outra conta. Volte à conta original para revisá-los."
-        HermesLocale.AR -> "ثمة تذكيرات تحتاج إلى مراجعة في حساب آخر. ارجع إلى الحساب الأصلي لمراجعتها."
-        HermesLocale.EN, HermesLocale.SYSTEM -> "Some reminders need review in another account. Return to that account to check them."
-    }
+internal fun otherAccountReminderWarning(
+    context: Context,
+    locale: HermesLocale,
+): String = context.forHermesLocale(locale).getString(R.string.sharing_other_account_reminder_warning)
 
-private fun reminderReviewUnavailable(locale: HermesLocale) =
-    when (locale) {
-        HermesLocale.ZH_CN -> REMINDER_CHECK_UNAVAILABLE
-        HermesLocale.AR -> "تعذّر التحقق من التذكيرات على هذا الجهاز. أعد المحاولة لاحقًا."
-        else -> "Couldn’t check reminders on this device. Try again later."
-    }
+private fun reminderReviewUnavailable(
+    context: Context,
+    locale: HermesLocale,
+): String = context.forHermesLocale(locale).getString(R.string.sharing_reminder_review_unavailable)
 
 @Composable
 private fun ReminderReviewNotice(text: String) {
@@ -281,12 +289,14 @@ internal fun MobileReminderCancellationReview(
     val exit = exits?.forOwner(identity)
     val other = exits?.hasOther(identity) == true
     val locale = LocalHermesLocale.current
+    val context = LocalContext.current
+    val config = LocalConfiguration.current
+    val localized = remember(context, locale, config) { context.forHermesLocale(locale) }
     val owner = identity ?: exit?.identity
     if (owner == null) {
-        if (other) ReminderReviewNotice(otherAccountReminderWarning(locale))
+        if (other) ReminderReviewNotice(otherAccountReminderWarning(context, locale))
         return
     }
-    val context = LocalContext.current
     val dashboard = remember(context) { DashboardSessions.get(context) }
     val phone = remember(context) { AndroidPhoneLock(context) }
     val resume = rememberProfileResumeRevision()
@@ -316,8 +326,8 @@ internal fun MobileReminderCancellationReview(
         if (current() && review) {
             ReminderReviewNotice(
                 when {
-                    failed -> reminderRetryFailed(locale)
-                    roster == null && exit == null -> reminderReviewUnavailable(locale)
+                    failed -> reminderRetryFailed(context, locale)
+                    roster == null && exit == null -> reminderReviewUnavailable(context, locale)
                     else -> reminderCancellationWarning(locale)
                 },
             )
@@ -349,9 +359,9 @@ internal fun MobileReminderCancellationReview(
                         }
                     }
                 },
-            ) { Text(stringResource(R.string.parity_action_retry)) }
+            ) { Text(localized.getString(R.string.parity_action_retry)) }
         } else if (other && current()) {
-            ReminderReviewNotice(otherAccountReminderWarning(locale))
+            ReminderReviewNotice(otherAccountReminderWarning(context, locale))
         }
     }
 }
@@ -364,6 +374,9 @@ internal fun MobileReminderList(
     verified: PhoneProfileAccess?,
 ) {
     val context = LocalContext.current
+    val locale = LocalHermesLocale.current
+    val config = LocalConfiguration.current
+    val localized = remember(context, locale, config) { context.forHermesLocale(locale) }
     val owner = remember(account, profile) { mobileReminderOwner(account, profile) }
     val reminders = remember(context) { MobileReminders(context) }
     val scope = rememberCoroutineScope()
@@ -428,17 +441,17 @@ internal fun MobileReminderList(
     }
     if (!current()) return
     if (readFailed) {
-        Text(reminderReviewUnavailable(LocalHermesLocale.current), style = MaterialTheme.typography.bodySmall)
-        TextButton(onClick = { revision++ }) { Text(stringResource(R.string.parity_action_retry)) }
+        Text(reminderReviewUnavailable(context, locale), style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = { revision++ }) { Text(localized.getString(R.string.parity_action_retry)) }
         return
     }
     problem?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     if (snapshot.cancellable.isEmpty() && snapshot.recent.isEmpty()) return
-    SettingsSectionHeader("本机提醒 · $profile")
+    SettingsSectionHeader(localized.getString(R.string.sharing_local_reminders_header, profile))
     Text(account.api.origin.toString(), style = MaterialTheme.typography.bodySmall)
     val reveal = access?.current == true && phone.unlocked()
     if (!reveal) {
-        Text("请核对原账号和 Bot 后查看事项。仍待处理的提醒可按编号取消。")
+        Text(localized.getString(R.string.sharing_reminder_verify_hint))
         TextButton(enabled = !checking, onClick = {
             checking = true
             scope.launch {
@@ -451,12 +464,22 @@ internal fun MobileReminderList(
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (_: Exception) {
-                    problem = "无法核对原 Bot，请检查权限与网络。"
+                    problem = localized.getString(R.string.sharing_reminder_verify_failed)
                 } finally {
                     checking = false
                 }
             }
-        }) { Text(if (checking) "正在核对…" else "核对原账号和 Bot") }
+        }) {
+            Text(
+                localized.getString(
+                    if (checking) {
+                        R.string.sharing_reminder_verifying
+                    } else {
+                        R.string.sharing_reminder_verify_button
+                    },
+                ),
+            )
+        }
     }
     for (item in snapshot.cancellable) {
         val presentation =
@@ -473,8 +496,8 @@ internal fun MobileReminderList(
             SettingsConfirmDialog(
                 title = presentation.dialogTitle,
                 impact = presentation.dialogImpact,
-                confirmLabel = "确认取消",
-                cancelLabel = "保留",
+                confirmLabel = localized.getString(R.string.sharing_reminder_confirm_cancel),
+                cancelLabel = localized.getString(R.string.sharing_reminder_keep),
                 destructive = true,
                 properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
                 onConfirm = {
@@ -495,7 +518,12 @@ internal fun MobileReminderList(
                             } catch (_: Exception) {
                                 false
                             }
-                        problem = if (cancelled) null else "未能确认取消，提醒可能已经处理。"
+                        problem =
+                            if (cancelled) {
+                                null
+                            } else {
+                                localized.getString(R.string.sharing_reminder_cancel_unconfirmed)
+                            }
                         revision++
                     }
                 },
@@ -504,7 +532,7 @@ internal fun MobileReminderList(
         }
     }
     if (reveal && snapshot.recent.isNotEmpty()) {
-        SettingsSectionHeader("最近 24 小时 · 最多 32 条")
+        SettingsSectionHeader(localized.getString(R.string.sharing_reminder_recent_header))
         for (row in snapshot.recent) {
             if (row.recent(System.currentTimeMillis())) Text(row.summary(ZoneId.systemDefault()))
         }

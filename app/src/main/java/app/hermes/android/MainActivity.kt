@@ -546,7 +546,7 @@ class MainActivity : ComponentActivity() {
         if (matchesActiveAccount) {
             pendingAgentProgressJump = route
         } else {
-            val message = AgentProgressCopy.staleJumpNoAccount(localeManager.effectiveLocale.value)
+            val message = AgentProgressCopy.staleJumpNoAccount(localeManager.effectiveLocale.value, this)
             Toast.makeText(this, message, Toast.LENGTH_LONG).show()
         }
     }

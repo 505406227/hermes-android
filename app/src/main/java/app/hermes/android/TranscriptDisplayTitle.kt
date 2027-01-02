@@ -1,5 +1,8 @@
 package app.hermes.android
 
+import android.content.Context
+import android.content.res.Resources
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,8 +11,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -20,6 +26,24 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.ensureMinimumContrast
+
+@StringRes
+internal fun SessionDisplayStatus.localizedLabelRes(): Int? =
+    when (this) {
+        SessionDisplayStatus.Thinking -> R.string.chat_misc_status_thinking
+        SessionDisplayStatus.NeedsConfirmation -> R.string.chat_misc_status_needs_confirmation
+        SessionDisplayStatus.Unsent -> R.string.chat_misc_status_unsent
+        SessionDisplayStatus.Unconfirmed -> R.string.chat_misc_status_unconfirmed
+        SessionDisplayStatus.Failed -> R.string.chat_misc_status_failed
+        SessionDisplayStatus.Syncing, SessionDisplayStatus.Idle, SessionDisplayStatus.ReadOnly -> null
+    }
+
+internal fun SessionDisplayStatus.localizedLabel(resources: Resources): String? = localizedLabelRes()?.let(resources::getString)
+
+internal fun SessionDisplayStatus.localizedLabel(
+    context: Context,
+    locale: HermesLocale,
+): String? = localizedLabel(context.forHermesLocale(locale).resources)
 
 internal fun SessionDisplayStatus.localizedLabel(locale: HermesLocale): String? {
     fun translated(
@@ -55,7 +79,11 @@ internal fun TranscriptDisplayTitle(
 ) {
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
-    val status = execution?.localizedLabel(LocalHermesLocale.current)
+    val locale = LocalHermesLocale.current
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val localizedResources = remember(context, locale, configuration) { context.forHermesLocale(locale).resources }
+    val status = execution?.localizedLabel(localizedResources)
     val narrow = LocalDensity.current.fontScale > 1.45f
     Column(
         modifier

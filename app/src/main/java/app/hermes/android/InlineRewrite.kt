@@ -28,6 +28,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
@@ -153,12 +155,10 @@ internal fun InlineRewriteComposer(
     var commandBlockedNotice by remember(draft, text) { mutableStateOf<String?>(null) }
     var rewindChangedFor by remember(draft) { mutableStateOf<String?>(null) }
     val locale = LocalHermesLocale.current
-    val rewindChangedText =
-        when (locale) {
-            HermesLocale.ZH_CN, HermesLocale.SYSTEM -> "内容已变化，请核对后再回退。"
-            HermesLocale.AR -> "تغيّر النص. راجعه قبل التراجع."
-            else -> "Draft changed. Check it before rewinding."
-        }
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val localizedResources = remember(context, locale, configuration) { context.forHermesLocale(locale).resources }
+    val rewindChangedText = localizedResources.getString(R.string.chat_misc_inline_rewrite_changed)
     LaunchedEffect(draft) { focus.requestFocus() }
     BackHandler(enabled = LocalPaneBackEnabled.current && !draft.submitting) { onCancel() }
 

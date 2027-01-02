@@ -1,0 +1,151 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Share content messages -->
+    <string name="sys_misc_share_title">分享内容</string>
+    <string name="sys_misc_share_unsupported">可分享文字、网页、图片或 PDF</string>
+    <string name="sys_misc_share_no_text">分享内容里没有文字或网页地址</string>
+    <string name="sys_misc_share_one_pdf">请每次分享一份 PDF</string>
+    <string name="sys_misc_share_no_file">分享内容里没有附件</string>
+    <string name="sys_misc_share_too_many">一次最多分享 %1$d 张图片，请分批分享</string>
+    <string name="sys_misc_share_file_count">分享的附件数量不符，请重新分享</string>
+    <string name="sys_misc_share_invalid_source">分享的附件来源无效</string>
+    <string name="sys_misc_share_invalid">分享内容无效，请重新分享</string>
+    <string name="sys_misc_share_read">待处理的分享记录无法读取</string>
+    <string name="sys_misc_share_save">分享内容未能确认保存，请重试</string>
+    <string name="sys_misc_share_import_save">未能确认保存分享。请检查手机存储，再从原应用分享。</string>
+    <string name="sys_misc_share_bind">分享仍待领取，未能确认归属。请检查手机存储，重开后先核对登录账号。</string>
+    <string name="sys_misc_share_cleanup">内容已领取，未能确认清理待处理记录。请检查手机存储。</string>
+    <string name="sys_misc_share_sign_in">请先登录并选择可以编辑的会话</string>
+    <string name="sys_misc_share_changed">内容已变化，请重新选择。</string>
+    <string name="sys_misc_share_photos">目标草稿最多可附 %1$d 张图片，请选择其他会话或减少草稿中的图片</string>
+    <string name="sys_misc_share_group">每条群消息最多 %1$d 个附件，合计 25 MB</string>
+    <string name="sys_misc_share_invalid_file">附件无效，请重新选择</string>
+    <string name="sys_misc_share_destination">无法保存到该会话，请重新选择</string>
+    <string name="sys_misc_share_file_size">文件太大，请选择较小的文件</string>
+    <string name="sys_misc_share_image_read">图片无法完整读取，请重选原图或另存为 PNG 后重试</string>
+    <string name="sys_misc_share_animation">这张动图无法原样发送，请选择较小的动图</string>
+    <string name="sys_misc_share_file_permission">没有读取附件的授权，请从原应用重新分享</string>
+    <string name="sys_misc_share_space">手机存储空间不足，请释放空间再试</string>
+    <string name="sys_misc_share_file_read">分享附件读取失败，请从原应用重新分享</string>
+    <string name="sys_misc_share_missing">部分附件未加入。请从原应用重新分享。</string>
+    <string name="sys_misc_share_versions">将保留新旧附件。可在草稿中逐份预览或移除。</string>
+    <string name="sys_misc_share_duplicate">草稿中已有的相同附件不会重复加入。</string>
+    <string name="sys_misc_share_local">本机</string>
+    <string name="sys_misc_share_account">账号</string>
+    <string name="sys_misc_share_bot">Bot</string>
+    <string name="sys_misc_share_unverified">账号未确认</string>
+    <string name="sys_misc_share_write">先写问题</string>
+    <string name="sys_misc_share_question">想问什么？</string>
+    <string name="sys_misc_share_choose_later">连接后再选择会话。不会自动发送。</string>
+    <string name="sys_misc_share_save_here">保存到本机</string>
+    <string name="sys_misc_share_saved">问题已保存在本机</string>
+    <string name="sys_misc_share_update">未能更新。请重试。</string>
+    <string name="sys_misc_share_change">更换</string>
+    <string name="sys_misc_share_choose">选择会话</string>
+    <string name="sys_misc_share_add">加入草稿</string>
+    <string name="sys_misc_share_current">当前</string>
+    <string name="sys_misc_share_private">新建私聊</string>
+    <string name="sys_misc_share_page">将页面摘录加入私聊</string>
+    <string name="sys_misc_share_ask_where">把问题加入哪个会话？</string>
+    <string name="sys_misc_share_text">将文字加入草稿</string>
+    <string name="sys_misc_share_images">将图片加入草稿</string>
+    <string name="sys_misc_share_pdf">将 PDF 加入草稿</string>
+    <string name="sys_misc_share_attachment">将附件加入草稿</string>
+    <string name="sys_misc_share_stale">原目标已变化。请重新选择。</string>
+    <string name="sys_misc_share_search">搜索会话或 Bot</string>
+    <string name="sys_misc_share_unavailable">暂时没有可用的会话，请确认连接和 Bot 权限。</string>
+    <string name="sys_misc_share_no_match">没有匹配的会话</string>
+    <string name="sys_misc_share_later">稍后</string>
+    <string name="sys_misc_share_reading">正在读取原件</string>
+    <string name="sys_misc_share_copy">处理副本</string>
+    <string name="sys_misc_share_original_kept">将发送处理后的副本，原图不变</string>
+    <string name="sys_misc_share_original_removed">将发送处理后的压缩副本（未保留原图）</string>
+    <string name="sys_misc_share_some_removed">将发送处理后的图片副本（部分原图未保留）</string>
+    <string name="sys_misc_share_unknown_original">将发送处理后的图片副本</string>
+    <string name="sys_misc_share_account_name_email">%1$s（%2$s）</string>
+    <plurals name="sys_misc_share_skipped_prefix">
+        <item quantity="other">%1$d 个附件未加入。</item>
+    </plurals>
+    <plurals name="sys_misc_share_processed_count">
+        <item quantity="other">%1$d 张图片</item>
+    </plurals>
+
+    <!-- Login browser tabs -->
+    <string name="sys_misc_login_tab_invalid_url">授权地址无效，请重试。</string>
+    <string name="sys_misc_login_tab_already_open">已有授权页打开，请先完成或取消本次授权。</string>
+    <string name="sys_misc_login_tab_interrupted">登录已中断，请重试。</string>
+    <string name="sys_misc_login_tab_choose_browser">选择浏览器</string>
+    <string name="sys_misc_login_tab_no_custom_tabs_toast">浏览器不支持应用内标签页。授权后请返回 Hermes。</string>
+    <string name="sys_misc_login_tab_no_browser_found">未找到可用的系统浏览器，请安装或启用浏览器后重试。</string>
+    <string name="sys_misc_login_tab_browser_blocked">系统未允许打开浏览器，请检查浏览器设置后重试。</string>
+
+    <!-- Service provider templates and choice -->
+    <string name="sys_misc_service_bailian_global">阿里云百炼 (国际)</string>
+    <string name="sys_misc_service_bailian_china">阿里云百炼 (内地)</string>
+    <string name="sys_misc_service_zhipu_global">智谱 Z.AI (国际)</string>
+    <string name="sys_misc_service_zhipu_china">智谱 GLM (内地)</string>
+    <string name="sys_misc_service_kimi_global">Kimi / Moonshot (国际)</string>
+    <string name="sys_misc_service_kimi_china">Kimi / Moonshot (内地)</string>
+    <string name="sys_misc_service_minimax_global">MiniMax (国际)</string>
+    <string name="sys_misc_service_minimax_china">MiniMax (内地)</string>
+    <string name="sys_misc_service_siliconflow_global">硅基流动 (国际)</string>
+    <string name="sys_misc_service_siliconflow_china">硅基流动 (内地)</string>
+    <string name="sys_misc_service_volcengine_china">火山引擎 Ark (内地)</string>
+    <string name="sys_misc_service_baidu_qianfan">百度千帆</string>
+    <string name="sys_misc_service_custom_endpoint">自定义接口地址</string>
+    <string name="sys_misc_service_customize_label">名称和地址</string>
+
+    <!-- Tool locations and device badges -->
+    <string name="sys_misc_tool_device_phone">这台手机</string>
+    <string name="sys_misc_tool_device_phone_mixed">含手机操作</string>
+    <string name="sys_misc_tool_device_user">用户设备</string>
+    <string name="sys_misc_tool_device_user_mixed">含设备操作</string>
+    <string name="sys_misc_tool_header_with_device">工具 %1$s，%2$s，%3$s</string>
+    <string name="sys_misc_tool_header_without_device">工具 %1$s，%2$s</string>
+
+    <!-- Local weekly reminders -->
+    <string name="sys_misc_weekly_refusal_invalid">无法按指定的星期、时间和地区安排提醒。</string>
+    <string name="sys_misc_weekly_refusal_grant">请在手机数据权限中允许此 Bot 创建重复提醒。</string>
+    <string name="sys_misc_weekly_refusal_revoked">手机授权或登记已变更。</string>
+    <string name="sys_misc_weekly_refusal_permission">请检查本应用的通知和精确闹钟权限。</string>
+    <string name="sys_misc_weekly_refusal_capacity">此 Bot 的本机提醒已达 32 条。请等待到点通知处理完成，或取消不再需要的提醒。</string>
+    <string name="sys_misc_weekly_refusal_stale">首次提醒时间已过或时区已变更，未创建提醒。</string>
+    <string name="sys_misc_weekly_refusal_check">暂时无法核对本机提醒，未创建提醒。</string>
+    <string name="sys_misc_weekly_refusal_foreground">请解锁手机，回到发起请求的对话。</string>
+    <string name="sys_misc_weekly_refusal_timeout">确认已超时，未创建提醒。</string>
+    <string name="sys_misc_weekly_refusal_declined">已取消创建提醒。</string>
+    <string name="sys_misc_weekly_refusal_stopped">任务已停止。</string>
+    <string name="sys_misc_weekly_refusal_failed">未能准备提醒，请检查本机提醒设置。</string>
+    <string name="sys_misc_weekly_refusal_unknown">未能确认是否创建成功，请查看本机提醒列表。</string>
+    <string name="sys_misc_weekly_review_title">是否设置每周提醒？</string>
+    <string name="sys_misc_weekly_review_schedule">每周 · %1$s · %2$s</string>
+    <string name="sys_misc_weekly_review_first">首次提醒 · %1$s</string>
+    <string name="sys_misc_weekly_review_skip_holidays">跳过法定节假日 · %1$s</string>
+    <string name="sys_misc_weekly_review_holiday_pause">%1$d 年底后暂停，需更新节假日日历。</string>
+    <string name="sys_misc_weekly_review_delivery">本应用通知，不会修改系统闹钟。</string>
+    <string name="sys_misc_weekly_confirm_setting">已按你的设置为重复提醒启用每次确认。</string>
+    <string name="sys_misc_weekly_confirm_dst_repeat">当天的本地时间会重复，提醒只响一次。请核对首次提醒时刻。</string>
+    <string name="sys_misc_weekly_confirm_dst_skip">当天的本地时间会跳过所选时刻。请核对首次提醒时刻。</string>
+    <string name="sys_misc_weekly_session_confirm">当前会话要求每次确认。</string>
+    <string name="sys_misc_weekly_scope_summary">创建每周应用提醒</string>
+    <string name="sys_misc_weekly_created">已创建每周应用提醒</string>
+    <string name="sys_misc_weekly_created_stopped">每周提醒已创建，可在本机提醒列表中取消。</string>
+
+    <!-- Mobile reminders -->
+    <string name="sys_misc_reminder_cancel_warning">取消可能未保存，旧提醒仍可能响起。重启后请核对，仍列出的可按编号取消。</string>
+
+    <!-- Subscription account login -->
+    <string name="sys_misc_phone_account_menu_title">订阅账号授权</string>
+    <string name="sys_misc_phone_account_choose">选择订阅账号</string>
+    <string name="sys_misc_phone_account_signed_in_badge">已登录</string>
+    <string name="sys_misc_phone_account_reauthorize">重新授权</string>
+    <string name="sys_misc_phone_account_authorized_badge">已授权</string>
+    <string name="sys_misc_phone_account_authorize">授权</string>
+    <string name="sys_misc_phone_account_browser_open_error">无法打开授权页，请重试。</string>
+    <string name="sys_misc_phone_account_requesting_code">正在申请授权码…</string>
+    <string name="sys_misc_phone_account_verify_code_hint">请在授权页核对账号和授权码。</string>
+    <string name="sys_misc_phone_account_copy_code">复制授权码</string>
+    <string name="sys_misc_phone_account_code_label">授权码</string>
+    <string name="sys_misc_phone_account_open_auth_page">打开授权页</string>
+    <string name="sys_misc_phone_account_cancel">取消</string>
+</resources>

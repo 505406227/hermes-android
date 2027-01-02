@@ -116,13 +116,13 @@ internal fun RootAgentProgressJumpEffect(
         val route = activity.pendingAgentProgressJump ?: return@LaunchedEffect
         if (!state.logged) {
             if (activity.consumeAgentProgressJump(route)) {
-                Toast.makeText(ctx, AgentProgressCopy.staleJumpNoAccount(currentLocale), Toast.LENGTH_LONG).show()
+                Toast.makeText(ctx, AgentProgressCopy.staleJumpNoAccount(currentLocale, ctx), Toast.LENGTH_LONG).show()
             }
             return@LaunchedEffect
         }
         if (profiles.directoryDenied) {
             if (activity.consumeAgentProgressJump(route)) {
-                Toast.makeText(ctx, AgentProgressCopy.staleJumpDenied(currentLocale), Toast.LENGTH_LONG).show()
+                Toast.makeText(ctx, AgentProgressCopy.staleJumpDenied(currentLocale, ctx), Toast.LENGTH_LONG).show()
             }
             return@LaunchedEffect
         }
@@ -198,11 +198,11 @@ internal fun RootAgentProgressJumpEffect(
                 },
             )
         if (validation !is AgentProgressJumpValidation.Valid) {
-            Toast.makeText(ctx, AgentProgressCopy.staleJumpDenied(currentLocale), Toast.LENGTH_LONG).show()
+            Toast.makeText(ctx, AgentProgressCopy.staleJumpDenied(currentLocale, ctx), Toast.LENGTH_LONG).show()
             return@LaunchedEffect
         }
         if (!scheduleNavigation.canLeaveWorkspace() || !scheduleNavigation.canLeavePane()) {
-            Toast.makeText(ctx, AgentProgressCopy.staleJumpFinishEdit(currentLocale), Toast.LENGTH_LONG).show()
+            Toast.makeText(ctx, AgentProgressCopy.staleJumpFinishEdit(currentLocale, ctx), Toast.LENGTH_LONG).show()
             return@LaunchedEffect
         }
         val opened =
@@ -230,7 +230,7 @@ internal fun RootAgentProgressJumpEffect(
                 else -> false
             }
         if (!completeInboundNavigation(opened, noticeOpenings)) {
-            Toast.makeText(ctx, AgentProgressCopy.staleJumpOpenFailed(currentLocale), Toast.LENGTH_LONG).show()
+            Toast.makeText(ctx, AgentProgressCopy.staleJumpOpenFailed(currentLocale, ctx), Toast.LENGTH_LONG).show()
         }
     }
 }

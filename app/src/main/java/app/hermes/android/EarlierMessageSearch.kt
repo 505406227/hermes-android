@@ -26,7 +26,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -114,62 +115,37 @@ internal sealed interface EarlierSearchIssue {
         resources: Resources,
         locale: HermesLocale,
         now: Long = System.nanoTime() / 1_000_000L,
-    ): String? {
-        fun text(
-            zh: String,
-            en: String,
-            ar: String,
-        ) = when (locale) {
-            HermesLocale.ZH_CN, HermesLocale.SYSTEM -> zh
-            HermesLocale.AR -> ar
-            else -> en
-        }
-
-        return when (this) {
+    ): String? =
+        when (this) {
             // The panel shows the current network state once. Reconnecting leaves the manual retry in place.
             Network -> null
-            Denied ->
-                text(
-                    "没有查看权限。请刷新名单或联系管理员恢复权限，本机草稿与阅读位置已保留。",
-                    "You don't have access. Refresh the assistant list or contact an administrator. Your draft and reading position are saved.",
-                    "لا تملك صلاحية العرض. حدّث قائمة المساعدين أو تواصل مع المسؤول. تم الاحتفاظ بالمسودة وموضع القراءة.",
-                )
-            AccessChanged -> text("访问权限已变化，请重新选择。", "Access changed. Choose a chat again.", "تغيّرت صلاحيات الوصول. اختر محادثة من جديد.")
-            SignIn -> text("请重新登录后再查找更早消息。", "Sign in again to search older messages.", "سجّل الدخول مجددًا للبحث في الرسائل الأقدم.")
-            Unavailable ->
-                text(
-                    "暂时无法查看这段对话，可能已删除或权限已变更。",
-                    "This chat is unavailable. It may have been deleted or your access may have changed.",
-                    "هذه المحادثة غير متاحة. ربما حُذفت أو تغيّرت صلاحيات الوصول إليها.",
-                )
+            Denied -> resources.getString(R.string.chat_misc_earlier_denied)
+            AccessChanged -> resources.getString(R.string.chat_misc_earlier_access_changed)
+            SignIn -> resources.getString(R.string.chat_misc_earlier_sign_in)
+            Unavailable -> resources.getString(R.string.chat_misc_earlier_unavailable)
             is Deferred ->
                 serverRetryHint(resources, retryAtMs, now)?.let {
-                    text("暂缓读取。$it。", "Loading paused. $it.", "توقّف التحميل مؤقتًا. $it.")
+                    resources.getString(R.string.chat_misc_earlier_deferred_hint, it)
                 } ?: resources.getString(connectionProblemKey(issue))
             is History -> {
                 val wait = serverRetryHint(resources, retryAtMs, now)
                 val hint =
                     when {
                         renewingLogin -> {
-                            val retry = wait ?: text("请稍后重试", "Try again later", "أعِد المحاولة لاحقًا")
-                            text("暂时无法续期登录。$retry", "Couldn't refresh your sign-in. $retry", "تعذّر تجديد تسجيل الدخول. $retry")
+                            val retry = wait ?: resources.getString(R.string.chat_misc_earlier_retry_later)
+                            resources.getString(R.string.chat_misc_earlier_renew_login, retry)
                         }
-                        wait != null -> text("服务正忙。$wait", "The server is busy. $wait", "الخادم مشغول. $wait")
-                        httpCode == null -> text("暂时无法读取更早消息", "Couldn't load older messages", "تعذّر تحميل الرسائل الأقدم")
-                        httpCode == 401 -> text("请重新登录", "Sign in again", "سجّل الدخول مجددًا")
+                        wait != null -> resources.getString(R.string.chat_misc_earlier_server_busy_wait, wait)
+                        httpCode == null -> resources.getString(R.string.chat_misc_earlier_load_failed)
+                        httpCode == 401 -> resources.getString(R.string.chat_misc_earlier_relogin)
                         httpCode == 429 ->
                             rateLimitHint?.let(locale::isolateTitle)
-                                ?: text("服务正忙，稍后再试", "The server is busy. Try again later", "الخادم مشغول. أعِد المحاولة لاحقًا")
-                        else -> text("暂时无法读取历史消息", "Couldn't load chat history", "تعذّر تحميل سجلّ المحادثة")
+                                ?: resources.getString(R.string.chat_misc_earlier_server_busy)
+                        else -> resources.getString(R.string.chat_misc_earlier_history_failed)
                     }
-                text(
-                    "$hint，本机已加载结果和草稿不受影响。",
-                    "$hint. Your results on this device and your draft are unchanged.",
-                    "$hint. لم تتغيّر النتائج المحمّلة على الهاتف ولا مسودتك.",
-                )
+                resources.getString(R.string.chat_misc_earlier_history_wrapper, hint)
             }
         }
-    }
 }
 
 internal fun EarlierSearchIssue.panelMessage(
@@ -661,8 +637,10 @@ internal fun EarlierMessageSearchPanel(
     modifier: Modifier = Modifier,
 ) {
     val locale = LocalHermesLocale.current
-    val resources = LocalResources.current
-    val labels = locale.sidebarLabels
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val resources = remember(context, locale, configuration) { context.forHermesLocale(locale).resources }
+    val labels = remember(locale, resources) { locale.sidebarLabels(resources) }
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val scaled = HermesDesign.windowProfile.metrics.isFontScaled
@@ -888,8 +866,10 @@ private fun EarlierTargetRow(
     onClick: () -> Unit,
 ) {
     val locale = LocalHermesLocale.current
-    val resources = LocalResources.current
-    val labels = locale.sidebarLabels
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val resources = remember(context, locale, configuration) { context.forHermesLocale(locale).resources }
+    val labels = remember(locale, resources) { locale.sidebarLabels(resources) }
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val physicalTag = if (target.multiHistory) labels.history(target.storedSessionId.rawSessionId().takeLast(6)) else null

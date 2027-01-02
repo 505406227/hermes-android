@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Share content messages -->
+    <string name="sys_misc_share_title">المحتوى المشارَك</string>
+    <string name="sys_misc_share_unsupported">يمكنك مشاركة نص أو رابط أو صور أو ملف PDF.</string>
+    <string name="sys_misc_share_no_text">لا يوجد نص أو رابط في المحتوى المشارَك.</string>
+    <string name="sys_misc_share_one_pdf">شارك ملف PDF واحدًا في كل مرة.</string>
+    <string name="sys_misc_share_no_file">لا توجد مرفقات في المحتوى المشارَك.</string>
+    <string name="sys_misc_share_too_many">شارك حتى %1$d صور في كل مرة.</string>
+    <string name="sys_misc_share_file_count">تغيّر عدد المرفقات. أعد المشاركة.</string>
+    <string name="sys_misc_share_invalid_source">مصدر المرفق غير صالح.</string>
+    <string name="sys_misc_share_invalid">تعذّر فتح المحتوى. أعد مشاركته.</string>
+    <string name="sys_misc_share_read">تعذّرت قراءة المشاركات المعلّقة.</string>
+    <string name="sys_misc_share_save">تعذّر تأكيد حفظ المشاركة. حاول مجددًا.</string>
+    <string name="sys_misc_share_import_save">تعذّر تأكيد الحفظ. تحقّق من مساحة التخزين وأعد المشاركة من التطبيق الأصلي.</string>
+    <string name="sys_misc_share_bind">لا تزال المشاركة معلّقة. تحقّق من مساحة التخزين وأعد فتح التطبيق وتأكّد من حسابك.</string>
+    <string name="sys_misc_share_cleanup">تم استلام المشاركة. تعذّر تأكيد إزالتها من المشاركات المعلّقة. تحقّق من مساحة التخزين.</string>
+    <string name="sys_misc_share_sign_in">سجّل الدخول واختر محادثة يمكنك تعديلها.</string>
+    <string name="sys_misc_share_changed">تغيّر المحتوى. اختره مجددًا.</string>
+    <string name="sys_misc_share_photos">تتّسع المسودة لـ %1$d صور. أزل بعضها أو اختر محادثة أخرى.</string>
+    <string name="sys_misc_share_group">الحد الأقصى لكل رسالة جماعية هو %1$d مرفقات بمجموع 25 ميغابايت.</string>
+    <string name="sys_misc_share_invalid_file">تحقّق من المرفقات وأعد الاختيار.</string>
+    <string name="sys_misc_share_destination">تعذّر الحفظ في هذه المحادثة. أعد الاختيار.</string>
+    <string name="sys_misc_share_file_size">اختر ملفًا أصغر.</string>
+    <string name="sys_misc_share_image_read">تعذّرت قراءة الصورة كاملة. اختر الصورة الأصلية أو احفظها بصيغة PNG وحاول مجددًا.</string>
+    <string name="sys_misc_share_animation">اختر صورة متحركة أصغر للحفاظ على الحركة.</string>
+    <string name="sys_misc_share_file_permission">لا يوجد إذن لقراءة المرفق. أعد المشاركة من التطبيق الأصلي.</string>
+    <string name="sys_misc_share_space">حرّر مساحة على الجهاز وحاول مجددًا.</string>
+    <string name="sys_misc_share_file_read">تعذّرت قراءة المرفق. أعد المشاركة من التطبيق الأصلي.</string>
+    <string name="sys_misc_share_missing">لم تُضف بعض المرفقات. أعد مشاركتها من التطبيق الأصلي.</string>
+    <string name="sys_misc_share_versions">سيُحتفظ بالنسختين. يمكنك معاينتهما أو إزالتهما في المسودة.</string>
+    <string name="sys_misc_share_duplicate">لن تُضاف المرفقات المطابقة الموجودة في المسودة مرة أخرى.</string>
+    <string name="sys_misc_share_local">هذا الجهاز</string>
+    <string name="sys_misc_share_account">الحساب</string>
+    <string name="sys_misc_share_bot">الروبوت</string>
+    <string name="sys_misc_share_unverified">لم يتم التحقق من الحساب</string>
+    <string name="sys_misc_share_write">اكتب سؤالًا</string>
+    <string name="sys_misc_share_question">ما سؤالك؟</string>
+    <string name="sys_misc_share_choose_later">اختر محادثة بعد الاتصال. لن يُرسل شيء تلقائيًا.</string>
+    <string name="sys_misc_share_save_here">حفظ على هذا الجهاز</string>
+    <string name="sys_misc_share_saved">حُفظ السؤال على هذا الجهاز</string>
+    <string name="sys_misc_share_update">تعذّر تحديث السؤال. حاول مجددًا.</string>
+    <string name="sys_misc_share_change">تغيير</string>
+    <string name="sys_misc_share_choose">اختيار محادثة</string>
+    <string name="sys_misc_share_add">إضافة إلى المسودة</string>
+    <string name="sys_misc_share_current">الحالية</string>
+    <string name="sys_misc_share_private">محادثة خاصة جديدة</string>
+    <string name="sys_misc_share_page">إضافة مقتطف الصفحة إلى محادثة خاصة</string>
+    <string name="sys_misc_share_ask_where">إلى أي محادثة تريد إضافة السؤال؟</string>
+    <string name="sys_misc_share_text">إضافة نص إلى مسودة</string>
+    <string name="sys_misc_share_images">إضافة صور إلى مسودة</string>
+    <string name="sys_misc_share_pdf">إضافة ملف PDF إلى مسودة</string>
+    <string name="sys_misc_share_attachment">إضافة مرفق إلى مسودة</string>
+    <string name="sys_misc_share_stale">تغيّرت الوجهة. أعد الاختيار.</string>
+    <string name="sys_misc_share_search">البحث عن محادثة أو روبوت</string>
+    <string name="sys_misc_share_unavailable">لا توجد محادثات متاحة. تحقّق من الاتصال وأذونات الروبوت.</string>
+    <string name="sys_misc_share_no_match">لا توجد محادثات مطابقة</string>
+    <string name="sys_misc_share_later">لاحقًا</string>
+    <string name="sys_misc_share_reading">جارٍ قراءة الأصل</string>
+    <string name="sys_misc_share_copy">نسخة معدّلة</string>
+    <string name="sys_misc_share_original_kept">سيتم إرسال نسخ معدّلة دون تغيير الصور الأصلية.</string>
+    <string name="sys_misc_share_original_removed">سيتم إرسال نسخ مضغوطة. لم تُحفظ الصور الأصلية.</string>
+    <string name="sys_misc_share_some_removed">سيتم إرسال نسخ معدّلة. لم تُحفظ بعض الصور الأصلية.</string>
+    <string name="sys_misc_share_unknown_original">سيتم إرسال نسخ معدّلة.</string>
+    <string name="sys_misc_share_account_name_email">%1$s (%2$s)</string>
+    <plurals name="sys_misc_share_skipped_prefix">
+        <item quantity="zero">لم يُضف أي مرفق.</item>
+        <item quantity="one">مرفق واحد لم يُضف.</item>
+        <item quantity="two">مرفقان لم يُضافا.</item>
+        <item quantity="few">عدد المرفقات التي لم تُضف %1$d.</item>
+        <item quantity="many">عدد المرفقات التي لم تُضف %1$d.</item>
+        <item quantity="other">عدد المرفقات التي لم تُضف %1$d.</item>
+    </plurals>
+    <plurals name="sys_misc_share_processed_count">
+        <item quantity="zero">لا توجد صور.</item>
+        <item quantity="one">صورة واحدة.</item>
+        <item quantity="two">صورتان.</item>
+        <item quantity="few">عدد الصور %1$d.</item>
+        <item quantity="many">عدد الصور %1$d.</item>
+        <item quantity="other">عدد الصور %1$d.</item>
+    </plurals>
+
+    <!-- Login browser tabs -->
+    <string name="sys_misc_login_tab_invalid_url">عنوان التفويض غير صالح. يُرجى إعادة المحاولة.</string>
+    <string name="sys_misc_login_tab_already_open">هناك صفحة تفويض مفتوحة بالفعل. أكملها أو ألغها أولًا.</string>
+    <string name="sys_misc_login_tab_interrupted">تمت مقاطعة تسجيل الدخول. يُرجى إعادة المحاولة.</string>
+    <string name="sys_misc_login_tab_choose_browser">اختر متصفحًا</string>
+    <string name="sys_misc_login_tab_no_custom_tabs_toast">لا يدعم هذا المتصفح علامات التبويب داخل التطبيق. ارجع إلى Hermes بعد التفويض.</string>
+    <string name="sys_misc_login_tab_no_browser_found">لم يُعثر على متصفح نظام متاح. ثبّت متصفحًا أو فعّله ثم أعد المحاولة.</string>
+    <string name="sys_misc_login_tab_browser_blocked">لم يسمح النظام بفتح المتصفح. تحقّق من إعدادات المتصفح ثم أعد المحاولة.</string>
+
+    <!-- Service provider templates and choice -->
+    <string name="sys_misc_service_bailian_global">Alibaba Cloud Bailian (عالمي)</string>
+    <string name="sys_misc_service_bailian_china">Alibaba Cloud Bailian (الصين)</string>
+    <string name="sys_misc_service_zhipu_global">Zhipu Z.AI (عالمي)</string>
+    <string name="sys_misc_service_zhipu_china">Zhipu GLM (الصين)</string>
+    <string name="sys_misc_service_kimi_global">Kimi / Moonshot (عالمي)</string>
+    <string name="sys_misc_service_kimi_china">Kimi / Moonshot (الصين)</string>
+    <string name="sys_misc_service_minimax_global">MiniMax (عالمي)</string>
+    <string name="sys_misc_service_minimax_china">MiniMax (الصين)</string>
+    <string name="sys_misc_service_siliconflow_global">SiliconFlow (عالمي)</string>
+    <string name="sys_misc_service_siliconflow_china">SiliconFlow (الصين)</string>
+    <string name="sys_misc_service_volcengine_china">Volcengine Ark (الصين)</string>
+    <string name="sys_misc_service_baidu_qianfan">Baidu Qianfan</string>
+    <string name="sys_misc_service_custom_endpoint">عنوان مخصص</string>
+    <string name="sys_misc_service_customize_label">الاسم والعنوان</string>
+
+    <!-- Tool locations and device badges -->
+    <string name="sys_misc_tool_device_phone">هذا الهاتف</string>
+    <string name="sys_misc_tool_device_phone_mixed">يشمل هذا الهاتف</string>
+    <string name="sys_misc_tool_device_user">جهازك</string>
+    <string name="sys_misc_tool_device_user_mixed">يشمل جهازك</string>
+    <string name="sys_misc_tool_header_with_device">%1$s، %2$s، %3$s</string>
+    <string name="sys_misc_tool_header_without_device">%1$s، %2$s</string>
+
+    <!-- Local weekly reminders -->
+    <string name="sys_misc_weekly_refusal_invalid">تعذّر التحقّق من الوقت أو أيام الأسبوع أو قاعدة العطلات.</string>
+    <string name="sys_misc_weekly_refusal_grant">يحتاج هذا المساعد إلى إذن لإنشاء تذكيرات متكررة.</string>
+    <string name="sys_misc_weekly_refusal_revoked">تغيّرت أذونات الهاتف أو تسجيله.</string>
+    <string name="sys_misc_weekly_refusal_permission">تحقّق من إذن الإشعارات والمنبّهات الدقيقة للتطبيق.</string>
+    <string name="sys_misc_weekly_refusal_capacity">بلغت تذكيرات هذا المساعد الحد الأقصى. انتظر موعد تذكير أو ألغِ ما لم تعد بحاجة إليه.</string>
+    <string name="sys_misc_weekly_refusal_stale">انقضى موعد التذكير الأول أو تغيّرت المنطقة الزمنية. لم يُنشأ التذكير.</string>
+    <string name="sys_misc_weekly_refusal_check">تعذّر التحقّق من التذكيرات على الهاتف. لم يُنشأ التذكير.</string>
+    <string name="sys_misc_weekly_refusal_foreground">افتح قفل الهاتف وعُد إلى المحادثة الأصلية.</string>
+    <string name="sys_misc_weekly_refusal_timeout">انتهت مهلة التأكيد. لم يُنشأ التذكير.</string>
+    <string name="sys_misc_weekly_refusal_declined">أُلغي إنشاء التذكير.</string>
+    <string name="sys_misc_weekly_refusal_stopped">توقّفت المهمة.</string>
+    <string name="sys_misc_weekly_refusal_failed">تعذّر إعداد التذكير. تحقّق من إعدادات التذكيرات على الهاتف.</string>
+    <string name="sys_misc_weekly_refusal_unknown">تعذّر تأكيد إنشاء التذكير. تحقّق من قائمة التذكيرات على الهاتف.</string>
+    <string name="sys_misc_weekly_review_title">هل تريد إعداد تذكير أسبوعي؟</string>
+    <string name="sys_misc_weekly_review_schedule">أسبوعيًا · %1$s · %2$s</string>
+    <string name="sys_misc_weekly_review_first">التذكير الأول · %1$s</string>
+    <string name="sys_misc_weekly_review_skip_holidays">تخطّي العطلات الرسمية · %1$s</string>
+    <string name="sys_misc_weekly_review_holiday_pause">يتوقّف التذكير مؤقتًا بعد نهاية %1$d لحين تحديث التقويم.</string>
+    <string name="sys_misc_weekly_review_delivery">إشعار من التطبيق. لن تتغيّر منبّهات النظام.</string>
+    <string name="sys_misc_weekly_confirm_setting">تتطلّب إعداداتك تأكيد هذا التذكير.</string>
+    <string name="sys_misc_weekly_confirm_dst_repeat">يتكرّر هذا الوقت المحلي. تحقّق من موعد التذكير الأول. سيصلك تذكير واحد فقط في ذلك اليوم.</string>
+    <string name="sys_misc_weekly_confirm_dst_skip">ستتخطّى الساعة الوقت المطلوب. تحقّق من موعد التذكير الأول.</string>
+    <string name="sys_misc_weekly_session_confirm">تتطلّب هذه المحادثة تأكيد كل إجراء.</string>
+    <string name="sys_misc_weekly_scope_summary">إنشاء تذكير أسبوعي في التطبيق</string>
+    <string name="sys_misc_weekly_created">تم إنشاء تذكير أسبوعي في التطبيق.</string>
+    <string name="sys_misc_weekly_created_stopped">تم إنشاء التذكير الأسبوعي. يمكنك إلغاؤه من قائمة التذكيرات على الهاتف.</string>
+
+    <!-- Mobile reminders -->
+    <string name="sys_misc_reminder_cancel_warning">الإلغاء غير مؤكد. قد تستمر التنبيهات. بعد إعادة التشغيل، راجع القائمة وألغِ ما تبقى حسب المعرّف.</string>
+
+    <!-- Subscription account login -->
+    <string name="sys_misc_phone_account_menu_title">تسجيل دخول حساب الاشتراك</string>
+    <string name="sys_misc_phone_account_choose">اختر حسابًا</string>
+    <string name="sys_misc_phone_account_signed_in_badge">تم تسجيل الدخول</string>
+    <string name="sys_misc_phone_account_reauthorize">إعادة التفويض</string>
+    <string name="sys_misc_phone_account_authorized_badge">مفوّض</string>
+    <string name="sys_misc_phone_account_authorize">تفويض</string>
+    <string name="sys_misc_phone_account_browser_open_error">تعذّر فتح صفحة التفويض. يُرجى إعادة المحاولة.</string>
+    <string name="sys_misc_phone_account_requesting_code">جارٍ طلب رمز التفويض...</string>
+    <string name="sys_misc_phone_account_verify_code_hint">تحقّق من الحساب والرمز في صفحة التفويض.</string>
+    <string name="sys_misc_phone_account_copy_code">نسخ رمز التفويض</string>
+    <string name="sys_misc_phone_account_code_label">رمز التفويض</string>
+    <string name="sys_misc_phone_account_open_auth_page">فتح صفحة التفويض</string>
+    <string name="sys_misc_phone_account_cancel">إلغاء</string>
+</resources>

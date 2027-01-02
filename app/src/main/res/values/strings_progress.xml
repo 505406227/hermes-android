@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="progress_channel_name">Live task progress</string>
+    <string name="progress_channel_description">Shows active Hermes Agent stages, tool call counts, and items needing your attention</string>
+    <string name="progress_stage_thinking">Thinking</string>
+    <string name="progress_stage_tool">Running tools</string>
+    <string name="progress_stage_writing">Writing reply</string>
+    <string name="progress_stage_waiting">Waiting</string>
+    <string name="progress_stage_idle">Idle</string>
+    <string name="progress_chip_thinking">Thinking</string>
+    <string name="progress_chip_tool">Running tools</string>
+    <string name="progress_chip_writing">Writing</string>
+    <string name="progress_chip_waiting">Pending</string>
+    <string name="progress_chip_idle">Idle</string>
+    <string name="progress_short_one_approval">1 to confirm</string>
+    <string name="progress_short_one_clarification">1 question</string>
+    <string name="progress_short_one_generic">1 pending</string>
+    <string name="progress_short_tools_count">Tools ×%1$d</string>
+    <string name="progress_title_confirm">Hermes · Needs your confirmation</string>
+    <string name="progress_title_answer">Hermes · Waiting for your answer</string>
+    <string name="progress_title_attention">Hermes · Needs your attention</string>
+    <string name="progress_title_attention_and_running">Hermes · %1$s · %2$s</string>
+    <string name="progress_title_single">Hermes · %1$s</string>
+    <string name="progress_title_single_bot">Hermes · %1$s · %2$s</string>
+    <string name="progress_text_tap_answer">Tap to answer in the original chat</string>
+    <string name="progress_text_tap_review">Tap to review in the original chat</string>
+    <string name="progress_text_custom_attention">%1$s · %2$s</string>
+    <string name="progress_text_lead_approval">%1$s needs confirmation</string>
+    <string name="progress_text_lead_clarification">%1$s waiting for your answer</string>
+    <string name="progress_text_lead_attention">%1$s needs attention</string>
+    <string name="progress_text_tap_live_progress">Tap to view live progress</string>
+    <string name="progress_stale_jump_no_account">This task notification is no longer valid or belongs to another account.</string>
+    <string name="progress_stale_jump_denied">This task notification has expired or you no longer have access.</string>
+    <string name="progress_stale_jump_finish_edit">Finish your current edit before opening the original chat.</string>
+    <string name="progress_stale_jump_open_failed">Could not open the original chat. Refresh the list and try again.</string>
+    <plurals name="progress_tool_calls">
+        <item quantity="one">%1$d tool call</item>
+        <item quantity="other">%1$d tool calls</item>
+    </plurals>
+    <plurals name="progress_short_attention">
+        <item quantity="one">%1$d pending</item>
+        <item quantity="other">%1$d pending</item>
+    </plurals>
+    <plurals name="progress_short_running">
+        <item quantity="one">%1$d running</item>
+        <item quantity="other">%1$d running</item>
+    </plurals>
+    <plurals name="progress_attention_count_part">
+        <item quantity="one">%1$d needs attention</item>
+        <item quantity="other">%1$d need attention</item>
+    </plurals>
+    <plurals name="progress_running_count_part">
+        <item quantity="one">%1$d running</item>
+        <item quantity="other">%1$d running</item>
+    </plurals>
+    <plurals name="progress_title_attention_items">
+        <item quantity="one">Hermes · %1$d item needs attention</item>
+        <item quantity="other">Hermes · %1$d items need attention</item>
+    </plurals>
+    <plurals name="progress_title_running_tasks">
+        <item quantity="one">Hermes · %1$d task running</item>
+        <item quantity="other">Hermes · %1$d tasks running</item>
+    </plurals>
+    <plurals name="progress_active_chats">
+        <item quantity="one">%1$d active chat</item>
+        <item quantity="other">%1$d active chats</item>
+    </plurals>
+</resources>

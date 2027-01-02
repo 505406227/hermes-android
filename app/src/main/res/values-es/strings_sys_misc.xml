@@ -1,0 +1,155 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Share content messages -->
+    <string name="sys_misc_share_title">Contenido compartido</string>
+    <string name="sys_misc_share_unsupported">Comparte texto, un enlace, imágenes o un PDF.</string>
+    <string name="sys_misc_share_no_text">No se compartió texto ni enlace.</string>
+    <string name="sys_misc_share_one_pdf">Comparte un PDF a la vez.</string>
+    <string name="sys_misc_share_no_file">No se compartió ningún archivo adjunto.</string>
+    <string name="sys_misc_share_too_many">Comparte hasta %1$d imágenes a la vez.</string>
+    <string name="sys_misc_share_file_count">Cambió el número de adjuntos. Vuelve a compartir.</string>
+    <string name="sys_misc_share_invalid_source">El origen del archivo adjunto no es válido.</string>
+    <string name="sys_misc_share_invalid">No se pudo abrir este contenido. Vuelve a compartirlo.</string>
+    <string name="sys_misc_share_read">No se pudieron leer los elementos compartidos pendientes.</string>
+    <string name="sys_misc_share_save">No se pudo confirmar que se guardó el contenido compartido. Inténtalo de nuevo.</string>
+    <string name="sys_misc_share_import_save">No se pudo confirmar el guardado. Revisa el almacenamiento del dispositivo y vuelve a compartir desde la app original.</string>
+    <string name="sys_misc_share_bind">El contenido compartido está pendiente. Revisa el almacenamiento, vuelve a abrir la app y verifica tu cuenta.</string>
+    <string name="sys_misc_share_cleanup">Contenido compartido recibido. No se pudo confirmar su eliminación de los pendientes. Revisa el almacenamiento.</string>
+    <string name="sys_misc_share_sign_in">Inicia sesión y elige un chat que puedas editar.</string>
+    <string name="sys_misc_share_changed">El contenido cambió. Elígelo de nuevo.</string>
+    <string name="sys_misc_share_photos">Este borrador admite hasta %1$d imágenes. Quita algunas o elige otro chat.</string>
+    <string name="sys_misc_share_group">Los mensajes de grupo permiten hasta %1$d adjuntos y 25 MB en total.</string>
+    <string name="sys_misc_share_invalid_file">Revisa los adjuntos y vuelve a elegir.</string>
+    <string name="sys_misc_share_destination">No se pudo guardar en este chat. Elige de nuevo.</string>
+    <string name="sys_misc_share_file_size">Elige un archivo más pequeño.</string>
+    <string name="sys_misc_share_image_read">No se pudo leer la imagen completa. Elige la original o guárdala como PNG e inténtalo de nuevo.</string>
+    <string name="sys_misc_share_animation">Elige una imagen animada más pequeña para conservar la animación.</string>
+    <string name="sys_misc_share_file_permission">No hay permiso para leer el adjunto. Vuelve a compartir desde la app original.</string>
+    <string name="sys_misc_share_space">Libera espacio en este dispositivo e inténtalo de nuevo.</string>
+    <string name="sys_misc_share_file_read">No se pudo leer el adjunto. Vuelve a compartir desde la app original.</string>
+    <string name="sys_misc_share_missing">No se añadieron algunos adjuntos. Vuelve a compartirlos desde la app original.</string>
+    <string name="sys_misc_share_versions">Se conservarán ambas versiones. Puedes verlas o quitarlas en el borrador.</string>
+    <string name="sys_misc_share_duplicate">Los adjuntos idénticos que ya están en el borrador no se añadirán de nuevo.</string>
+    <string name="sys_misc_share_local">Este dispositivo</string>
+    <string name="sys_misc_share_account">Cuenta</string>
+    <string name="sys_misc_share_bot">Bot</string>
+    <string name="sys_misc_share_unverified">Cuenta no verificada</string>
+    <string name="sys_misc_share_write">Escribir una pregunta</string>
+    <string name="sys_misc_share_question">¿Qué quieres preguntar?</string>
+    <string name="sys_misc_share_choose_later">Elige un chat después de conectar. No se envía nada automáticamente.</string>
+    <string name="sys_misc_share_save_here">Guardar en este dispositivo</string>
+    <string name="sys_misc_share_saved">Pregunta guardada en este dispositivo</string>
+    <string name="sys_misc_share_update">No se pudo actualizar la pregunta. Inténtalo de nuevo.</string>
+    <string name="sys_misc_share_change">Cambiar</string>
+    <string name="sys_misc_share_choose">Elegir chat</string>
+    <string name="sys_misc_share_add">Añadir al borrador</string>
+    <string name="sys_misc_share_current">Actual</string>
+    <string name="sys_misc_share_private">Nuevo chat privado</string>
+    <string name="sys_misc_share_page">Añadir extracto de página a un chat privado</string>
+    <string name="sys_misc_share_ask_where">¿Para qué chat es esta pregunta?</string>
+    <string name="sys_misc_share_text">Añadir texto a un borrador</string>
+    <string name="sys_misc_share_images">Añadir imágenes a un borrador</string>
+    <string name="sys_misc_share_pdf">Añadir PDF a un borrador</string>
+    <string name="sys_misc_share_attachment">Añadir adjunto a un borrador</string>
+    <string name="sys_misc_share_stale">El destino cambió. Elige de nuevo.</string>
+    <string name="sys_misc_share_search">Buscar chats o bots</string>
+    <string name="sys_misc_share_unavailable">No hay chats disponibles. Revisa la conexión y los permisos del bot.</string>
+    <string name="sys_misc_share_no_match">No hay chats coincidentes</string>
+    <string name="sys_misc_share_later">Más tarde</string>
+    <string name="sys_misc_share_reading">Leyendo original</string>
+    <string name="sys_misc_share_copy">Copia procesada</string>
+    <string name="sys_misc_share_original_kept">Se enviarán copias procesadas. Las originales no cambian.</string>
+    <string name="sys_misc_share_original_removed">Se enviarán copias comprimidas. No se conservaron las originales.</string>
+    <string name="sys_misc_share_some_removed">Se enviarán copias procesadas. Algunas originales no se conservaron.</string>
+    <string name="sys_misc_share_unknown_original">Se enviarán copias procesadas.</string>
+    <string name="sys_misc_share_account_name_email">%1$s (%2$s)</string>
+    <plurals name="sys_misc_share_skipped_prefix">
+        <item quantity="one">No se añadió un archivo adjunto.</item>
+        <item quantity="many">No se añadieron %1$d archivos adjuntos.</item>
+        <item quantity="other">No se añadieron %1$d archivos adjuntos.</item>
+    </plurals>
+    <plurals name="sys_misc_share_processed_count">
+        <item quantity="one">Una imagen.</item>
+        <item quantity="many">%1$d imágenes.</item>
+        <item quantity="other">%1$d imágenes.</item>
+    </plurals>
+
+    <!-- Login browser tabs -->
+    <string name="sys_misc_login_tab_invalid_url">URL de autorización no válida. Inténtalo de nuevo.</string>
+    <string name="sys_misc_login_tab_already_open">Ya hay una página de autorización abierta. Termínala o cancélala primero.</string>
+    <string name="sys_misc_login_tab_interrupted">Se interrumpió el inicio de sesión. Inténtalo de nuevo.</string>
+    <string name="sys_misc_login_tab_choose_browser">Elegir un navegador</string>
+    <string name="sys_misc_login_tab_no_custom_tabs_toast">Este navegador no admite pestañas integradas. Vuelve a Hermes tras autorizar.</string>
+    <string name="sys_misc_login_tab_no_browser_found">No se encontró un navegador del sistema. Instala o activa uno e inténtalo de nuevo.</string>
+    <string name="sys_misc_login_tab_browser_blocked">El sistema impidió abrir el navegador. Revisa sus ajustes e inténtalo de nuevo.</string>
+
+    <!-- Service provider templates and choice -->
+    <string name="sys_misc_service_bailian_global">Alibaba Cloud Bailian (Global)</string>
+    <string name="sys_misc_service_bailian_china">Alibaba Cloud Bailian (China)</string>
+    <string name="sys_misc_service_zhipu_global">Zhipu Z.AI (Global)</string>
+    <string name="sys_misc_service_zhipu_china">Zhipu GLM (China)</string>
+    <string name="sys_misc_service_kimi_global">Kimi / Moonshot (Global)</string>
+    <string name="sys_misc_service_kimi_china">Kimi / Moonshot (China)</string>
+    <string name="sys_misc_service_minimax_global">MiniMax (Global)</string>
+    <string name="sys_misc_service_minimax_china">MiniMax (China)</string>
+    <string name="sys_misc_service_siliconflow_global">SiliconFlow (Global)</string>
+    <string name="sys_misc_service_siliconflow_china">SiliconFlow (China)</string>
+    <string name="sys_misc_service_volcengine_china">Volcengine Ark (China)</string>
+    <string name="sys_misc_service_baidu_qianfan">Baidu Qianfan</string>
+    <string name="sys_misc_service_custom_endpoint">Punto de conexión personalizado</string>
+    <string name="sys_misc_service_customize_label">Nombre y dirección</string>
+
+    <!-- Tool locations and device badges -->
+    <string name="sys_misc_tool_device_phone">Este teléfono</string>
+    <string name="sys_misc_tool_device_phone_mixed">Incluye este teléfono</string>
+    <string name="sys_misc_tool_device_user">Tu dispositivo</string>
+    <string name="sys_misc_tool_device_user_mixed">Incluye tu dispositivo</string>
+    <string name="sys_misc_tool_header_with_device">%1$s, %2$s, %3$s</string>
+    <string name="sys_misc_tool_header_without_device">%1$s, %2$s</string>
+
+    <!-- Local weekly reminders -->
+    <string name="sys_misc_weekly_refusal_invalid">No se pudieron verificar la hora, los días ni la regla de festivos.</string>
+    <string name="sys_misc_weekly_refusal_grant">El Bot necesita permiso para crear recordatorios recurrentes.</string>
+    <string name="sys_misc_weekly_refusal_revoked">Cambiaron el acceso del teléfono o el registro.</string>
+    <string name="sys_misc_weekly_refusal_permission">Revisa los permisos de notificaciones y alarmas exactas de la app.</string>
+    <string name="sys_misc_weekly_refusal_capacity">La lista de recordatorios del Bot está llena. Espera a un recordatorio o cancela alguno que no necesites.</string>
+    <string name="sys_misc_weekly_refusal_stale">Ya pasó la hora del primer recordatorio o cambió la zona horaria. No se creó el recordatorio.</string>
+    <string name="sys_misc_weekly_refusal_check">No se pudieron verificar los recordatorios locales. No se creó el recordatorio.</string>
+    <string name="sys_misc_weekly_refusal_foreground">Desbloquea el teléfono y vuelve a la conversación original.</string>
+    <string name="sys_misc_weekly_refusal_timeout">Se agotó el tiempo de confirmación. No se creó el recordatorio.</string>
+    <string name="sys_misc_weekly_refusal_declined">El usuario rechazó crear el recordatorio.</string>
+    <string name="sys_misc_weekly_refusal_stopped">La tarea se detuvo.</string>
+    <string name="sys_misc_weekly_refusal_failed">No se pudo preparar el recordatorio.</string>
+    <string name="sys_misc_weekly_refusal_unknown">No se pudo confirmar la creación. Revisa la lista de recordatorios del teléfono.</string>
+    <string name="sys_misc_weekly_review_title">¿Configurar un recordatorio semanal?</string>
+    <string name="sys_misc_weekly_review_schedule">Semanal · %1$s · %2$s</string>
+    <string name="sys_misc_weekly_review_first">Primer recordatorio · %1$s</string>
+    <string name="sys_misc_weekly_review_skip_holidays">Omitir festivos · %1$s</string>
+    <string name="sys_misc_weekly_review_holiday_pause">Se pausa después de %1$d hasta actualizar el calendario.</string>
+    <string name="sys_misc_weekly_review_delivery">Notificación de la app. Las alarmas del sistema no cambian.</string>
+    <string name="sys_misc_weekly_confirm_setting">Tus ajustes requieren confirmación para este recordatorio.</string>
+    <string name="sys_misc_weekly_confirm_dst_repeat">La hora local se repite. Revisa el primer recordatorio. Ese día solo sonará una vez.</string>
+    <string name="sys_misc_weekly_confirm_dst_skip">El reloj omite la hora solicitada. Revisa el primer recordatorio.</string>
+    <string name="sys_misc_weekly_session_confirm">Esta conversación requiere confirmar cada acción.</string>
+    <string name="sys_misc_weekly_scope_summary">Crear recordatorio semanal de la app</string>
+    <string name="sys_misc_weekly_created">Recordatorio semanal de la app creado.</string>
+    <string name="sys_misc_weekly_created_stopped">Recordatorio semanal creado. Puedes cancelarlo en la lista de recordatorios del teléfono.</string>
+
+    <!-- Mobile reminders -->
+    <string name="sys_misc_reminder_cancel_warning">Cancelación sin confirmar. Los avisos podrían sonar. Tras reiniciar, revisa la lista y cancélalos por ID.</string>
+
+    <!-- Subscription account login -->
+    <string name="sys_misc_phone_account_menu_title">Inicio de sesión de suscripción</string>
+    <string name="sys_misc_phone_account_choose">Elegir cuenta</string>
+    <string name="sys_misc_phone_account_signed_in_badge">Sesión iniciada</string>
+    <string name="sys_misc_phone_account_reauthorize">Volver a autorizar</string>
+    <string name="sys_misc_phone_account_authorized_badge">Autorizada</string>
+    <string name="sys_misc_phone_account_authorize">Autorizar</string>
+    <string name="sys_misc_phone_account_browser_open_error">No se pudo abrir la página de autorización. Inténtalo de nuevo.</string>
+    <string name="sys_misc_phone_account_requesting_code">Solicitando código de autorización…</string>
+    <string name="sys_misc_phone_account_verify_code_hint">Verifica tu cuenta y el código en la página de autorización.</string>
+    <string name="sys_misc_phone_account_copy_code">Copiar código de autorización</string>
+    <string name="sys_misc_phone_account_code_label">Código de autorización</string>
+    <string name="sys_misc_phone_account_open_auth_page">Abrir página de autorización</string>
+    <string name="sys_misc_phone_account_cancel">Cancelar</string>
+</resources>

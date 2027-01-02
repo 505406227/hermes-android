@@ -28,6 +28,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -60,6 +61,7 @@ internal fun rememberComposerAttachmentIntake(
     val editable by rememberUpdatedState(canEdit)
     val currentRoom by rememberUpdatedState(roomScope)
     val currentAccess by rememberUpdatedState(profileAccess)
+    val context = LocalContext.current
     val currentLocale by rememberUpdatedState(LocalHermesLocale.current)
     val intake =
         remember(state, store, state.authGeneration) {
@@ -70,6 +72,7 @@ internal fun rememberComposerAttachmentIntake(
                 { currentRoom(it) },
                 { currentAccess(it) },
                 locale = { currentLocale },
+                context = context,
             ) { session, files ->
                 append(session, files)
             }

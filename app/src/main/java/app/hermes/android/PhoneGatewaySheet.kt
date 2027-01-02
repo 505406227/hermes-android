@@ -219,6 +219,7 @@ internal fun phoneEntryAddressProblem(
     address: String,
     fallback: String,
     locale: HermesLocale = HermesLocale.ZH_CN,
+    context: Context? = null,
 ): String {
     val raw = address.trim()
     val authority = raw.substringAfter("://", "").substringBefore('/')
@@ -227,6 +228,9 @@ internal fun phoneEntryAddressProblem(
     if (':' in host && !host.endsWith(']')) return fallback
     val corrected = raw.replaceFirst("://$authority", "://$host")
     if (PhoneProtocol.endpoint(corrected) == null) return fallback
+    if (context != null) {
+        return context.forHermesLocale(locale).resources.getString(R.string.grants_phone_entry_port_help)
+    }
     return when (locale) {
         HermesLocale.EN -> "Enter a port number after the colon, or remove the trailing colon."
         HermesLocale.AR -> "أدخل رقم المنفذ بعد النقطتين، أو احذف النقطتين في نهاية اسم المضيف."
@@ -427,8 +431,21 @@ internal data class PhoneRunningDialogLabels(
     val stop: String,
 )
 
-internal fun phoneRunningDialogLabels(locale: HermesLocale): PhoneRunningDialogLabels =
-    when (locale) {
+internal fun phoneRunningDialogLabels(
+    locale: HermesLocale,
+    context: Context? = null,
+): PhoneRunningDialogLabels {
+    if (context != null) {
+        val res = context.forHermesLocale(locale).resources
+        return PhoneRunningDialogLabels(
+            title = res.getString(R.string.grants_phone_running_title),
+            message = res.getString(R.string.grants_phone_running_message),
+            manage = res.getString(R.string.grants_phone_running_manage),
+            cancel = res.getString(R.string.grants_phone_running_cancel),
+            stop = res.getString(R.string.grants_phone_running_stop),
+        )
+    }
+    return when (locale) {
         HermesLocale.EN ->
             PhoneRunningDialogLabels(
                 title = "Local service is running",
@@ -454,6 +471,7 @@ internal fun phoneRunningDialogLabels(locale: HermesLocale): PhoneRunningDialogL
                 stop = "停止运行",
             )
     }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -466,7 +484,7 @@ internal fun PhoneGatewaySheet(
     val source = remember { dashboard.account }
     if (source?.api?.phone != null) {
         val scheme = MaterialTheme.colorScheme
-        val running = phoneRunningDialogLabels(LocalHermesLocale.current)
+        val running = phoneRunningDialogLabels(LocalHermesLocale.current, LocalContext.current)
         val stackVertically = LocalDensity.current.fontScale >= 1.5f
         if (stackVertically) {
             Dialog(onDismissRequest = dashboard::dismissPhone) {
@@ -651,7 +669,7 @@ internal fun PhoneGatewaySheet(
     val missing = phoneAddressProblem(endpoint, key, reuse, locale)
     val addressProblem =
         if (account == null && details && endpoint == null && missing != null) {
-            phoneEntryAddressProblem(base, missing, locale)
+            phoneEntryAddressProblem(base, missing, locale, context)
         } else {
             null
         }
@@ -1428,13 +1446,15 @@ internal fun phoneStartupStatusNote(
     resuming: Boolean,
     readyForChat: Boolean,
     locale: HermesLocale = HermesLocale.ZH_CN,
+    context: Context? = null,
 ): String =
     if (!readyForChat && phase == PhoneStartupPhase.UNPACK && !resuming) {
-        when (locale) {
-            HermesLocale.EN -> "First run takes a moment"
-            HermesLocale.AR -> "يستغرق التشغيل الأول لحظة"
-            else -> "首次运行需准备环境"
-        }
+        context?.forHermesLocale(locale)?.resources?.getString(R.string.grants_phone_first_run_note)
+            ?: when (locale) {
+                HermesLocale.EN -> "First run takes a moment"
+                HermesLocale.AR -> "يستغرق التشغيل الأول لحظة"
+                else -> "首次运行需准备环境"
+            }
     } else {
         ""
     }
@@ -1452,20 +1472,17 @@ internal fun PhoneStartupStatus(
     val space = dimens.spacing
     val sizes = dimens.sizes
     val styles = HermesDesign.typography
+    val context = LocalContext.current
     val locale = LocalHermesLocale.current
     val headline =
         when {
             readyForChat ->
-                when (locale) {
-                    HermesLocale.EN -> "Local service ready"
-                    HermesLocale.AR -> "الخدمة المحلية جاهزة"
-                    else -> "本机已就绪"
-                }
+                context.forHermesLocale(locale).resources.getString(R.string.grants_phone_local_ready)
             resuming && phase != PhoneStartupPhase.UNPACK && phase != PhoneStartupPhase.CANCEL ->
                 stringResource(R.string.parity_start_opening_local_chat)
             else -> phase.label(locale)
         }
-    val note = phoneStartupStatusNote(phase, resuming, readyForChat, locale)
+    val note = phoneStartupStatusNote(phase, resuming, readyForChat, locale, context)
     val showCancel = phase.canCancel || readyForChat
     val showEnter = readyForChat && onEnterChat != null
 

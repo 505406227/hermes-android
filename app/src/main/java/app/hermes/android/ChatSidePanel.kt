@@ -57,6 +57,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -615,6 +616,7 @@ private fun ChatSidePanelContextCard(
 
     fun fmt(tokens: Long) = String.format(Locale.US, "%,d", tokens.coerceAtLeast(0))
     val locale = LocalHermesLocale.current
+    val context = LocalContext.current
     val showShimmer = loading && summary == null
     val fraction = summary?.usageFraction
     val percentLabel = summary?.contextPercentLabel(locale)
@@ -714,7 +716,7 @@ private fun ChatSidePanelContextCard(
                 } else if (summary != null) {
                     val usageDescription = summary.toolsUsageLabel(LocalResources.current, locale)
                     Text(
-                        text = summary.contextTokenCounts(locale),
+                        text = summary.contextTokenCounts(context, locale),
                         modifier = Modifier.semantics { contentDescription = usageDescription },
                         style = MaterialTheme.typography.bodySmall.tabular(),
                         fontWeight = FontWeight.Medium,

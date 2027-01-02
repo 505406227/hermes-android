@@ -15,6 +15,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -306,16 +308,20 @@ internal fun ColumnScope.ChatTopBarChromeHost(
                 val bot = titleUi.activeChatProfile
                 val openPanel = titleUi.onOpenBotQuickPanel
                 if (titleUi.showPrivateBotIdentity && bot != null && openPanel != null) {
+                    val context = LocalContext.current
+                    val locale = LocalHermesLocale.current
+                    val configuration = LocalConfiguration.current
+                    val grantLabels =
+                        remember(context, locale, configuration) {
+                            locale.mobileGrantLabels(context)
+                        }
                     AgentAvatarLongPressTarget(
                         profileId = bot,
                         size = 34.dp,
                         onClick = { openPanel(bot) },
                         onLongPress = { openPanel(bot) },
                         modifier = Modifier.size(48.dp).testTag("chat-bot-avatar"),
-                        contentDescription =
-                            LocalHermesLocale.current
-                                .mobileGrantLabels
-                                .openPartnerQuickActions,
+                        contentDescription = grantLabels.openPartnerQuickActions,
                         bitmap = titleUi.avatarBitmap,
                         working = titleUi.privateWorking,
                     )

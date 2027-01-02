@@ -100,6 +100,8 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -1834,7 +1836,7 @@ private fun SessionSidebar(
         if (showArchived && supportsCloudArchive) onLoadArchivedSessions?.invoke()
     }
 
-    val labels = LocalHermesLocale.current.sidebarLabels
+    val labels = rememberSidebarLabels()
     val destinations = LocalDrawerDestinations.current
     val showScopeTabs = destinations != null && !destinations.minimal
     LaunchedEffect(drawerVisible, showScopeTabs, sidebarScopeTab) {
@@ -2753,7 +2755,7 @@ private fun SidebarProjectList(
     onManageProjects: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
-    val labels = LocalHermesLocale.current.sidebarLabels
+    val labels = rememberSidebarLabels()
     val scheme = MaterialTheme.colorScheme
     val pull = rememberPullToRefreshState()
     var refreshing by remember { mutableStateOf(false) }
@@ -2939,7 +2941,7 @@ private fun SidebarProjectGroupCard(
     onToggleExpanded: () -> Unit,
 ) {
     val locale = LocalHermesLocale.current
-    val labels = locale.sidebarLabels
+    val labels = rememberSidebarLabels(locale)
     val scheme = MaterialTheme.colorScheme
     val reducedMotion = rememberReducedMotion()
     val cardShape = RoundedCornerShape(16.dp)
@@ -3083,7 +3085,7 @@ private fun ArchivedViewHeader(
     loading: Boolean,
     onBack: () -> Unit,
 ) {
-    val backToChats = LocalHermesLocale.current.sidebarLabels.backToChats
+    val backToChats = rememberSidebarLabels().backToChats
     val scheme = MaterialTheme.colorScheme
     Row(
         modifier =
@@ -3186,7 +3188,7 @@ private fun SidebarArchiveToggle(
     onToggle: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val labels = LocalHermesLocale.current.sidebarLabels
+    val labels = rememberSidebarLabels()
     val label =
         when {
             expanded -> labels.backToChats
@@ -3234,7 +3236,7 @@ private fun SessionHistoryList(
     footerItem: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val labels = LocalHermesLocale.current.sidebarLabels
+    val labels = rememberSidebarLabels()
     val pull = rememberPullToRefreshState()
     val rows = rememberSidebarRows(items, list, drawerOpen, headerCount = shortcuts.size)
     val trackEntry = drawerOpen && reportViewport && !multiSelectMode
@@ -3465,6 +3467,7 @@ internal fun SidebarSessionRow(
             listOfNotNull(item),
         )
     val sidebarLocale = LocalHermesLocale.current
+    val sidebarLabels = rememberSidebarLabels(sidebarLocale)
     val effectiveItem =
         remember(item, pendingApprovalSessionKeys, rowForkKeys) {
             item?.withActivityGuards(pendingApprovalSessionKeys, forkChildKeys = rowForkKeys)
@@ -3912,10 +3915,10 @@ internal fun SidebarSessionRow(
                             )
                         }
                         if (showLocalOnlyPill) {
-                            HermesTonalBadge(text = sidebarLocale.sidebarLabels.localOnly, tone = HermesBadgeTone.Neutral, tabular = false)
+                            HermesTonalBadge(text = sidebarLabels.localOnly, tone = HermesBadgeTone.Neutral, tabular = false)
                         }
                         if (showArchivedTag) {
-                            HermesTonalBadge(text = sidebarLocale.sidebarLabels.archived, tone = HermesBadgeTone.Neutral, tabular = false)
+                            HermesTonalBadge(text = sidebarLabels.archived, tone = HermesBadgeTone.Neutral, tabular = false)
                         }
                     }
                 }
@@ -4040,6 +4043,7 @@ private fun SidebarSessionStatusLabel(
     selected: Boolean,
     palette: Palette,
 ) {
+    val labels = rememberSidebarLabels()
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
     val reducedMotion = rememberReducedMotion()
@@ -4081,7 +4085,7 @@ private fun SidebarSessionStatusLabel(
             )
         }
         Text(
-            text = LocalHermesLocale.current.sidebarLabels.rowStatus(status),
+            text = labels.rowStatus(status),
             color = textColor,
             fontSize = 11.sp,
             lineHeight = 14.sp,
@@ -4089,4 +4093,12 @@ private fun SidebarSessionStatusLabel(
             maxLines = 1,
         )
     }
+}
+
+@Composable
+private fun rememberSidebarLabels(locale: HermesLocale = LocalHermesLocale.current): SessionSidebarLabels {
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val resources = remember(context, locale, configuration) { context.forHermesLocale(locale).resources }
+    return remember(locale, resources) { locale.sidebarLabels(resources) }
 }

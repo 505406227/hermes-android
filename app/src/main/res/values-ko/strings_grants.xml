@@ -1,0 +1,329 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- PhoneGatewaySheet -->
+    <string name="grants_phone_entry_port_help">콜론 뒤에 포트 번호를 입력하거나 끝의 콜론을 제거하세요.</string>
+    <string name="grants_phone_running_title">로컬 서비스 실행 중</string>
+    <string name="grants_phone_running_message">모델 서비스를 변경하거나 중지하면 현재 작업이 중단됩니다. 대화와 설정은 유지됩니다.</string>
+    <string name="grants_phone_running_manage">모델 서비스 관리</string>
+    <string name="grants_phone_running_cancel">취소</string>
+    <string name="grants_phone_running_stop">중지</string>
+    <string name="grants_phone_first_run_note">첫 실행에는 잠시 시간이 걸립니다</string>
+    <string name="grants_phone_local_ready">로컬 서비스 준비 완료</string>
+
+    <!-- MobileGrantPermissionRequests: Health Connect multi-locale -->
+    <string name="grants_health_check_sdk_error">Health Connect 사용 가능 여부를 확인하지 못했습니다. 다시 시도하세요.</string>
+    <string name="grants_health_check_perms_error">Health Connect 권한을 읽지 못했습니다. 다시 시도하세요.</string>
+    <string name="grants_health_bg_choose_action">먼저 작업을 선택하세요.</string>
+    <string name="grants_health_bg_check_error">건강 데이터 접근 권한을 확인하지 못했습니다.</string>
+    <string name="grants_health_bg_checking">건강 데이터 접근 권한을 확인 중입니다.</string>
+    <string name="grants_health_bg_unavailable">Health Connect를 사용할 수 없습니다.</string>
+    <string name="grants_health_bg_write_only">쓰기 권한이 있는 항목에만 적용됩니다.</string>
+    <string name="grants_health_bg_write_and_fg_read">백그라운드에서 기록할 수 있습니다. 읽기는 앱이 열려 있어야 합니다.</string>
+    <string name="grants_health_bg_fg_read_only">이 기기에서는 앱을 열어 둔 상태에서만 읽을 수 있습니다.</string>
+    <string name="grants_health_bg_unverified">백그라운드 읽기 지원 여부를 확인하지 못했습니다.</string>
+    <string name="grants_health_bg_needs_permission">백그라운드 읽기에는 별도 권한이 필요합니다.</string>
+    <string name="grants_health_bg_permitted_only">허용된 건강 항목에만 적용됩니다.</string>
+    <string name="grants_health_status_checking">확인 중</string>
+    <string name="grants_health_status_check_failed">확인 실패</string>
+    <string name="grants_health_source_retry">Health Connect에서 권한을 확인한 뒤 돌아와 새로고침하세요.</string>
+    <string name="grants_health_source_no_metrics">선택된 항목 없음</string>
+    <string name="grants_health_source_no_metrics_detail">최근 기록 출처를 보려면 항목을 선택하세요.</string>
+    <string name="grants_health_source_checking_read">선택한 항목의 읽기 권한을 확인 중입니다.</string>
+    <string name="grants_health_source_cannot_read">아직 읽을 수 없음</string>
+    <string name="grants_health_source_check_support">선택한 항목의 기기 지원 여부를 확인하세요.</string>
+    <string name="grants_health_source_no_read">읽기 권한 없음</string>
+    <string name="grants_health_source_allow_read_first">먼저 선택한 항목의 읽기 권한을 허용하세요.</string>
+    <string name="grants_health_source_checking_records">최근 30일간의 선택한 기록을 확인 중입니다.</string>
+    <string name="grants_health_source_partial">일부 접근 가능</string>
+    <string name="grants_health_source_no_records">기록 없음</string>
+    <plurals name="grants_health_sources_count">
+        <item quantity="other">출처 %1$d개</item>
+    </plurals>
+    <string name="grants_health_source_partial_scope">%1$s개 항목을 읽을 수 있습니다.</string>
+    <string name="grants_health_source_scope_join">%1$s %2$s</string>
+    <string name="grants_health_source_no_records_detail">최근 30일간 이 항목들의 기록을 찾지 못했습니다.</string>
+    <string name="grants_health_source_records_detail">최근 30일 · %1$s. 출처 이름은 이 휴대전화에만 표시됩니다.</string>
+    <string name="grants_health_source_title">건강 기록 출처</string>
+    <string name="grants_health_source_action">건강 앱 연결</string>
+    <string name="grants_health_support_unverified_status">미확인</string>
+    <string name="grants_health_support_partial_status">일부 사용 불가</string>
+    <string name="grants_health_support_unavailable_status">사용 불가</string>
+    <string name="grants_health_support_unverified_detail">이 기기가 해당 항목을 지원하는지 확인하지 못했습니다.</string>
+    <string name="grants_health_support_unavailable_detail">이 기기의 Health Connect에서는 해당 항목을 제공하지 않습니다. 선택은 변경되지 않았습니다.</string>
+    <string name="grants_health_action_check_again">다시 확인</string>
+    <string name="grants_health_sdk_title">Health Connect</string>
+    <string name="grants_health_sdk_unavailable_status">사용 불가</string>
+    <string name="grants_health_sdk_unavailable_detail">이 기기에서는 Health Connect를 사용할 수 없습니다.</string>
+    <string name="grants_health_sdk_unavailable_fallback">대화에서 기록을 직접 입력할 수도 있습니다.</string>
+    <string name="grants_health_sdk_update_status">업데이트 필요</string>
+    <string name="grants_health_sdk_update_detail">권한을 요청하기 전에 Health Connect를 업데이트하세요.</string>
+    <string name="grants_health_sdk_update_action">Health Connect 열기</string>
+    <string name="grants_health_sdk_update_fallback">업데이트 전에도 대화에서 기록을 직접 입력할 수 있습니다.</string>
+    <string name="grants_health_checking_detail">지원 항목과 허용된 권한을 확인 중입니다.</string>
+    <string name="grants_health_bg_title">Health Connect 백그라운드 읽기</string>
+    <string name="grants_health_bg_status_allowed">허용됨</string>
+    <string name="grants_health_bg_status_settings">설정에서 허용</string>
+    <string name="grants_health_bg_status_denied">허용되지 않음</string>
+    <string name="grants_health_bg_detail_allowed">허용된 항목만 읽을 수 있습니다.</string>
+    <string name="grants_health_bg_detail_denied">백그라운드에서 건강 요약을 읽으려면 접근을 허용하세요.</string>
+    <string name="grants_health_bg_action_settings">Health Connect 열기</string>
+    <string name="grants_health_bg_action_request">백그라운드 읽기 허용</string>
+    <string name="grants_health_bg_fallback">앱을 열어 두면 허용된 항목을 계속 읽을 수 있습니다.</string>
+
+    <!-- MobileGrantPermissionRequests: controller and section -->
+    <string name="grants_folder_private_rejected">앱 전용 폴더는 선택할 수 없습니다. 외부 공유 폴더를 선택하세요.</string>
+    <string name="grants_folder_persist_failed">이 폴더 권한을 유지하지 못했습니다. 다시 선택하세요.</string>
+    <string name="grants_folder_mode_read_write">읽기/쓰기</string>
+    <string name="grants_folder_mode_read_only">읽기 전용</string>
+    <string name="grants_folder_staged">폴더 「%1$s」(%2$s) 임시 선택됨. 저장 후 적용됩니다.</string>
+    <string name="grants_folder_granted">폴더 「%1$s」(%2$s) 허용됨.</string>
+    <string name="grants_folder_selected">폴더 「%1$s」 선택됨.</string>
+    <string name="grants_location_settings_unavailable">이 기기에서 위치 설정을 열 수 없습니다. 시스템 설정에서 직접 위치를 켜세요.</string>
+    <string name="grants_folder_picker_unavailable">시스템 폴더 선택기를 열지 못했습니다.</string>
+    <string name="grants_action_cd">%1$s: %2$s</string>
+
+    <!-- MobileGrantPolicyLabels: quick actions and routes -->
+    <string name="grants_open_partner_quick_actions">파트너 빠른 작업 열기</string>
+    <string name="grants_screen_title">휴대전화 기능 및 실행 기록</string>
+    <string name="grants_calendar_migration_error">이전 로컬 캘린더 권한을 자동으로 병합하지 못했습니다. 항목을 확인하고 다시 시도하세요.</string>
+    <string name="grants_hide_pairing_panel">페어링 및 공유 설정 숨기기</string>
+    <string name="grants_manage_pairing_panel">페어링 및 휴대전화 공유 관리</string>
+    <string name="grants_refresh_pairing_status">페어링 상태 새로고침</string>
+    <string name="grants_pair_this_phone_now">이 휴대전화 페어링</string>
+    <string name="grants_pairing_done_manage">페어링 완료 — 권한 관리 열기</string>
+    <string name="grants_unpaired_with_local_calendar_notice">%1$s이(가) 아직 이 휴대전화와 페어링되지 않았습니다. 로컬 캘린더는 페어링 없이 작동합니다. 미리 알림, 연락처, 건강, 위치를 관리하려면 페어링하세요.</string>
+    <string name="grants_unpaired_notice">%1$s이(가) 아직 이 휴대전화와 페어링되지 않았습니다. 캘린더, 미리 알림, 연락처, 건강, 위치 권한을 관리하려면 페어링하세요.</string>
+
+    <!-- MobileGrantPolicyLabels: overview banners and badges -->
+    <string name="grants_store_corrupted_banner">이 봇의 휴대전화 권한 기록이 손상되어 모든 권한이 비활성화되었습니다. 휴대전화 공유에서 재설정하고 다시 페어링하세요(권한은 비어 있는 상태로 시작).</string>
+    <string name="grants_server_read_only_banner">이 서버는 읽기 전용 캘린더와 위치만 지원합니다. 휴대전화 파일과 화면 제어는 영향을 받지 않습니다.</string>
+    <string name="grants_server_no_sync_banner">이 서버에서는 휴대전화 동기화가 활성화되어 있지 않습니다. 휴대전화 파일과 화면 제어는 계속 별도로 사용할 수 있습니다.</string>
+    <string name="grants_available_section_header">사용 가능한 기능</string>
+    <string name="grants_active_section_header">허용됨 (%1$d)</string>
+    <string name="grants_badge_blocked">차단됨</string>
+    <string name="grants_badge_legacy">이전 규칙</string>
+    <string name="grants_badge_enable_accessibility">접근성 켜기</string>
+    <string name="grants_badge_grant">권한 허용</string>
+    <string name="grants_badge_enabled">활성</string>
+    <string name="grants_badge_ask_every_time">매번 확인</string>
+    <string name="grants_not_authorized">허용되지 않음</string>
+    <string name="grants_denied">거부됨</string>
+    <string name="grants_revoked">철회됨</string>
+    <string name="grants_consumed_once">1회 사용됨</string>
+    <string name="grants_expired">만료됨</string>
+    <string name="grants_legacy_revoke_hint">이전 규칙 · 탭하여 철회</string>
+    <string name="grants_auto_execute_short">자동</string>
+    <string name="grants_confirm_execute_short">확인</string>
+    <string name="grants_folder_sync_failed">공유 폴더 상태를 동기화하지 못했습니다. 다시 확인하세요.</string>
+    <string name="grants_auto_rollback_failed">저장한 규칙을 자동으로 되돌리지 못했습니다. 목록에서 확인하거나 철회하세요.</string>
+    <string name="grants_saved_but_folder_sync_failed">규칙은 저장되었지만 폴더 동기화에 실패했습니다. 목록에서 확인하거나 다시 시도하세요.</string>
+    <string name="grants_confirm_revoke_all">모두 철회할까요?</string>
+    <string name="grants_revoke_all">모든 권한 철회</string>
+    <string name="grants_revoke_all_calendar">모든 캘린더 권한 철회</string>
+    <string name="grants_local_calendar_corrupted">로컬 캘린더 권한 기록이 손상되어 잠겼습니다. 휴대전화 공유에서 재설정한 뒤 다시 허용하세요.</string>
+    <string name="grants_save_calendar_failed">캘린더 권한을 저장하지 못했습니다. 다시 시도하세요.</string>
+    <string name="grants_revoke_corrupted">권한 기록이 손상되어 철회를 저장하지 못했습니다. 진행 중인 요청 중지를 시도했습니다. 휴대전화 공유에서 재설정하고 다시 페어링하세요.</string>
+    <string name="grants_revoke_failed_fallback">철회를 완료하지 못했습니다. 저장 공간을 확인하고 다시 시도하세요.</string>
+    <string name="grants_revoke_failed_with_reason">철회 미완료: %1$s</string>
+    <string name="grants_local_calendar_section_header_count">로컬 캘린더 권한 (%1$d)</string>
+    <string name="grants_local_calendar_section_header">로컬 캘린더 권한</string>
+
+    <!-- MobileGrantPolicyLabels: durations and time -->
+    <string name="grants_duration_deny">거부</string>
+    <string name="grants_duration_once">한 번만</string>
+    <string name="grants_duration_during_task">작업 중</string>
+    <string name="grants_duration_timed_custom">기간 제한</string>
+    <string name="grants_duration_persistent">철회할 때까지</string>
+    <string name="grants_duration_current_task">현재 작업 중</string>
+    <string name="grants_duration_timed_summary">제한됨 · %1$s</string>
+    <string name="grants_remaining_days">%1$d일 남음</string>
+    <string name="grants_remaining_hours">%1$d시간 남음</string>
+    <string name="grants_remaining_minutes">%1$d분 남음</string>
+    <string name="grants_remaining_seconds">%1$d초 남음</string>
+    <string name="grants_preset_days">%1$d일</string>
+    <string name="grants_preset_hours">%1$d시간</string>
+    <string name="grants_preset_minutes">%1$d분</string>
+
+    <!-- MobileGrantPolicyLabels: confirmation and operations -->
+    <string name="grants_confirmation_always_ask">매번 확인</string>
+    <string name="grants_confirmation_auto_in_scope">범위 내 자동 실행</string>
+    <string name="grants_op_read">읽기</string>
+    <string name="grants_op_create">만들기</string>
+    <string name="grants_op_update">업데이트</string>
+    <string name="grants_op_delete">삭제</string>
+    <string name="grants_op_send">보내기</string>
+    <string name="grants_op_execute">실행</string>
+    <string name="grants_op_reminders_cancel">알람 또는 타이머 취소</string>
+    <string name="grants_no_operation_selected">선택된 작업 없음</string>
+    <string name="grants_list_pair">%1$s, %2$s</string>
+
+    <!-- MobileGrantPolicyLabels: capability hints and scope enums -->
+    <string name="grants_capability_hint_calendar_full">일정 보기, 만들기, 수정 및 삭제</string>
+    <string name="grants_capability_hint_calendar_basic">일정 보기 및 만들기</string>
+    <string name="grants_capability_hint_reminders">미리 알림 및 타이머</string>
+    <string name="grants_capability_hint_location">도시 또는 정확한 위치</string>
+    <string name="grants_capability_hint_contacts">선택한 연락처 필드 검색</string>
+    <string name="grants_capability_hint_health">걸음 수, 수면 및 활력 징후</string>
+    <string name="grants_capability_hint_files">공유 폴더 및 명령</string>
+    <string name="grants_capability_hint_device">화면 보기 및 앱 조작</string>
+    <string name="grants_calendar_detail_busy_only">바쁨/한가함만</string>
+    <string name="grants_calendar_detail_full">전체 일정 세부정보</string>
+    <string name="grants_location_none">끔</string>
+    <string name="grants_location_approximate">도시 / 대략적 위치</string>
+    <string name="grants_location_precise">정확한 위치</string>
+    <string name="grants_file_tier_denied">접근 불가</string>
+    <string name="grants_file_tier_specific">지정된 폴더</string>
+    <string name="grants_file_tier_all">모든 파일</string>
+    <string name="grants_contact_field_phone">전화</string>
+    <string name="grants_contact_field_email">이메일</string>
+    <string name="grants_contact_field_birthday">생일</string>
+    <string name="grants_contact_field_address">주소</string>
+
+    <!-- MobileGrantPolicyLabels: health metrics -->
+    <string name="grants_health_metric_steps">걸음 수</string>
+    <string name="grants_health_metric_walking_running_distance">걷기/달리기 거리</string>
+    <string name="grants_health_metric_cycling_distance">자전거 거리</string>
+    <string name="grants_health_metric_flights_climbed">오른 층수</string>
+    <string name="grants_health_metric_active_energy">활동 에너지</string>
+    <string name="grants_health_metric_resting_energy">안정 에너지</string>
+    <string name="grants_health_metric_exercise_minutes">운동 시간</string>
+    <string name="grants_health_metric_stand_minutes">서 있는 시간</string>
+    <string name="grants_health_metric_heart_rate">심박수</string>
+    <string name="grants_health_metric_resting_heart_rate">안정 시 심박수</string>
+    <string name="grants_health_metric_walking_heart_rate">걷기 심박수</string>
+    <string name="grants_health_metric_hrv">심박 변이도 (HRV)</string>
+    <string name="grants_health_metric_vo2_max">VO2 max</string>
+    <string name="grants_health_metric_respiratory_rate">호흡수</string>
+    <string name="grants_health_metric_blood_oxygen">혈중 산소</string>
+    <string name="grants_health_metric_blood_pressure">혈압</string>
+    <string name="grants_health_metric_blood_glucose">혈당</string>
+    <string name="grants_health_metric_wrist_temperature">손목 온도</string>
+    <string name="grants_health_metric_weight">체중</string>
+    <string name="grants_health_metric_body_fat">체지방</string>
+    <string name="grants_health_metric_lean_body_mass">제지방량</string>
+    <string name="grants_health_metric_bmi">체질량 지수 (BMI)</string>
+    <string name="grants_health_metric_height">신장</string>
+    <string name="grants_health_metric_sleep">수면</string>
+    <string name="grants_health_metric_mindful_minutes">마음챙김 시간</string>
+    <string name="grants_health_metric_workouts">운동</string>
+    <string name="grants_health_metric_dietary_energy">섭취 에너지</string>
+    <string name="grants_health_metric_protein">단백질</string>
+    <string name="grants_health_metric_carbohydrates">탄수화물</string>
+    <string name="grants_health_metric_fat">지방</string>
+    <string name="grants_health_metric_sugar">당류</string>
+    <string name="grants_health_metric_fiber">식이섬유</string>
+    <string name="grants_health_metric_sodium">나트륨</string>
+    <string name="grants_health_metric_caffeine">카페인</string>
+    <string name="grants_health_metric_water">물</string>
+
+    <!-- MobileGrantPolicyLabels: calendar target and scope summary -->
+    <string name="grants_calendar_unnamed">이름 없는 캘린더</string>
+    <string name="grants_calendar_local_account">로컬 캘린더</string>
+    <string name="grants_calendar_primary_label">기본</string>
+    <string name="grants_calendar_target_format">%1$s (%2$s)</string>
+    <string name="grants_read_only_suffix">%1$s (읽기 전용)</string>
+    <string name="grants_scope_all_calendars">모든 캘린더</string>
+    <string name="grants_scope_no_calendar">캘린더 없음</string>
+    <plurals name="grants_scope_calendar_count">
+        <item quantity="other">캘린더 %1$d개</item>
+    </plurals>
+    <string name="grants_scope_calendar_window_days">≤%1$d일</string>
+    <string name="grants_scope_calendar_window_any">기간 제한 없음</string>
+    <string name="grants_scope_all_reminders">모든 앱 미리 알림</string>
+    <plurals name="grants_scope_reminder_list_count">
+        <item quantity="other">목록 %1$d개</item>
+    </plurals>
+    <string name="grants_scope_recurring">반복 포함</string>
+    <string name="grants_scope_no_fields">필드 없음</string>
+    <string name="grants_scope_health_summary">읽기 %1$d / 쓰기 %2$d</string>
+    <string name="grants_scope_selected_folders">지정된 폴더 (%1$d개)</string>
+    <string name="grants_scope_all_apps">모든 앱</string>
+    <plurals name="grants_scope_app_count">
+        <item quantity="other">앱 %1$d개</item>
+    </plurals>
+    <string name="grants_scope_incl_this_app">이 앱 포함</string>
+    <string name="grants_scope_incl_system_ui">시스템 UI 포함</string>
+    <string name="grants_scope_empty">범위 없음</string>
+    <string name="grants_scope_unavailable">사용 불가</string>
+
+    <!-- MobileGrantPolicyLabels: execution ledger -->
+    <string name="grants_ledger_filter_all">전체</string>
+    <string name="grants_ledger_filter_active">활성</string>
+    <string name="grants_ledger_filter_succeeded">완료</string>
+    <string name="grants_ledger_filter_issues">차단 및 실패</string>
+    <string name="grants_ledger_header_partial">실행 기록 (%1$d / %2$d)</string>
+    <string name="grants_ledger_header_total">실행 기록 (%1$d)</string>
+    <string name="grants_ledger_empty">일치하는 기록이 없습니다.</string>
+    <string name="grants_ledger_stop">중지</string>
+    <string name="grants_ledger_revoke">철회</string>
+    <string name="grants_ledger_stop_desc">%1$s %2$s 중지</string>
+    <string name="grants_ledger_revoke_desc">%1$s %2$s 철회</string>
+    <string name="grants_ledger_load_more">더 보기 (%1$d개 남음)</string>
+    <string name="grants_done">완료</string>
+
+    <!-- MobileGrantPolicyLabels: grant editor sheet -->
+    <string name="grants_configure_title">%1$s 구성</string>
+    <string name="grants_unavailable_capability_notice">이 버전에서는 사용할 수 없는 기능입니다. 이전 규칙을 삭제하려면 아래 철회를 탭하세요.</string>
+    <string name="grants_server_read_only_sync_notice">이 서버는 읽기 전용 동기화만 지원합니다. 쓰기 작업은 더 최신 서버가 필요합니다.</string>
+    <string name="grants_server_no_sync_save_local_notice">이 서버에서는 휴대전화 동기화가 활성화되어 있지 않습니다. 이 규칙은 우선 로컬에 저장됩니다.</string>
+    <string name="grants_duration_heading">유효 기간</string>
+    <string name="grants_device_no_once_notice">화면 제어는 한 번만을 지원하지 않습니다. 작업 중, 기간 제한 또는 철회할 때까지를 선택하세요.</string>
+    <string name="grants_during_task_unavailable_notice">이 규칙은 작업 중을 사용했지만 이 채널에서는 지원되지 않습니다. 다른 기간을 선택하세요(자동으로 영구 허용되지 않음).</string>
+    <string name="grants_deny_all_requests_notice">저장하면 이 봇의 모든 %1$s 요청을 거부합니다.</string>
+    <string name="grants_custom_duration_label">사용자 지정 기간(분)</string>
+    <string name="grants_confirmation_heading">확인</string>
+    <string name="grants_allowed_operations_heading">허용된 작업</string>
+    <string name="grants_legacy_ops_only_notice">이 규칙에는 삭제된 이전 작업만 있어 요청과 일치하지 않습니다. 작업을 다시 선택하거나 아래 철회를 탭하세요.</string>
+    <string name="grants_confirm_reminder_cancel_separately">알람 또는 타이머 취소 확인</string>
+    <string name="grants_confirm_delete_separately">삭제 별도 확인</string>
+    <string name="grants_auto_reminder_cancel_notice">알람 및 타이머 자동 취소가 켜져 있습니다. 범위 내 취소는 즉시 실행되며 언제든 철회할 수 있습니다.</string>
+    <string name="grants_auto_delete_notice">자동 삭제가 켜져 있습니다. 범위 내 삭제는 즉시 실행되며 언제든 철회할 수 있습니다.</string>
+    <string name="grants_scope_heading">범위</string>
+    <string name="grants_allow_all_visible_calendars">표시되는 모든 캘린더 허용</string>
+    <string name="grants_grant_calendar_read_first_hint">아래에서 캘린더 읽기 권한을 허용하거나 표시되는 모든 캘린더를 켜세요.</string>
+    <string name="grants_selected_calendars_read_only_notice">선택한 캘린더는 모두 읽기 전용이어서 일정을 만들 수 없습니다.</string>
+    <string name="grants_switch_to_writable_calendar">쓰기 가능한 캘린더로 변경 (%1$s)</string>
+    <string name="grants_no_writable_calendar_notice">이 기기에서 쓰기 가능한 캘린더를 찾지 못했습니다. 읽기 전용만 유지하거나 쓰기 가능한 캘린더 계정을 추가하세요.</string>
+    <string name="grants_allow_recurring_reminders">반복 미리 알림 허용</string>
+    <string name="grants_health_read_header">읽기 항목 (%1$d/%2$d)</string>
+    <string name="grants_health_write_header">쓰기 항목 (%1$d/%2$d)</string>
+    <string name="grants_clear_all">지우기</string>
+    <string name="grants_select_all">모두 선택</string>
+    <string name="grants_add_or_change_folder">공유 폴더 추가 / 변경</string>
+    <string name="grants_pick_folder_title">공유 폴더 선택</string>
+    <string name="grants_pick_folder_status">폴더 선택</string>
+    <string name="grants_pick_folder_detail">이 봇과 공유할 외부 폴더를 선택하세요.</string>
+    <string name="grants_system_permissions_heading">시스템 권한</string>
+    <string name="grants_background_heading">백그라운드 및 잠금 화면</string>
+    <string name="grants_allow_background">백그라운드에서 허용</string>
+    <string name="grants_allow_screen_locked">잠금 화면 중 허용</string>
+    <string name="grants_require_background_first">먼저 백그라운드 접근을 허용하세요.</string>
+    <string name="grants_revoke">철회</string>
+    <string name="grants_cancel">취소</string>
+    <string name="grants_save_grant">권한 저장</string>
+
+    <!-- MobileGrantPolicyLabels: runtime status and calendar OS items -->
+    <string name="grants_runtime_granted">허용됨</string>
+    <string name="grants_runtime_not_requested">허용되지 않음</string>
+    <string name="grants_runtime_denied_retryable">지난번 거부됨</string>
+    <string name="grants_runtime_permanently_denied">영구 거부됨</string>
+    <string name="grants_runtime_unavailable">사용 불가</string>
+    <string name="grants_calendar_read_title">캘린더 읽기 권한</string>
+    <string name="grants_calendar_write_title">캘린더 쓰기 권한</string>
+    <string name="grants_calendar_read_detail_granted">허용됨. 캘린더 목록을 조회하고 선택한 범위 내에서 읽을 수 있습니다.</string>
+    <string name="grants_calendar_read_detail_perm_denied">시스템에서 다시 묻지 않습니다. 앱 설정에서 캘린더를 켠 뒤 돌아와 새로고침하세요.</string>
+    <string name="grants_calendar_read_detail_retryable">지난번 거부되었습니다. 캘린더 읽기 권한을 다시 요청할 수 있습니다.</string>
+    <string name="grants_calendar_read_detail_default">캘린더 목록 조회와 일정 읽기에는 Android 캘린더 읽기 권한이 필요합니다.</string>
+    <string name="grants_calendar_read_action_settings">시스템 설정 열기</string>
+    <string name="grants_calendar_read_action_retryable">읽기 다시 요청</string>
+    <string name="grants_calendar_read_action_default">캘린더 읽기 요청</string>
+    <string name="grants_calendar_read_fallback">대안: 대화에서 일정을 설명하거나 일정 카드에서 시스템 캘린더를 여세요.</string>
+    <string name="grants_calendar_write_detail_granted">허용됨. 선택한 쓰기 가능한 캘린더의 일정을 업데이트할 수 있습니다.</string>
+    <string name="grants_calendar_write_detail_perm_denied">캘린더 쓰기 권한이 영구 거부되었습니다. 앱 설정에서 켠 뒤 돌아오세요.</string>
+    <string name="grants_calendar_write_detail_retryable">지난번 거부되었습니다. 캘린더 쓰기 권한을 다시 요청할 수 있습니다.</string>
+    <string name="grants_calendar_write_detail_default">일정 생성, 수정, 삭제에는 Android 캘린더 읽기/쓰기 권한이 필요합니다.</string>
+    <string name="grants_calendar_write_action_settings">시스템 설정 열기</string>
+    <string name="grants_calendar_write_action_retryable">쓰기 다시 요청</string>
+    <string name="grants_calendar_write_action_default">읽기/쓰기 요청</string>
+    <string name="grants_calendar_write_fallback">대안: 읽기 전용만 유지하거나 대화 일정 카드에서 시스템 캘린더 편집기를 여세요.</string>
+</resources>
