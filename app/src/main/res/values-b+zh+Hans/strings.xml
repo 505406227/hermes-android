@@ -98,4 +98,13 @@
     <string name="standalone_runtime_error_oauth_only">独立运行环境暂不支持仅 OAuth 登录的模型服务。</string>
     <string name="standalone_runtime_error_connect_failed">无法连接独立运行环境服务。</string>
     <string name="standalone_runtime_error_start_failed">无法启动独立运行环境网关。</string>
+    <string name="quick_tile_prefs_title">快捷设置磁贴操作</string>
+    <string name="quick_tile_prefs_mode_new_chat">Hermes 对话</string>
+    <string name="quick_tile_prefs_mode_new_chat_desc">新建对话</string>
+    <string name="quick_tile_prefs_mode_live_voice">Hermes 语音</string>
+    <string name="quick_tile_prefs_mode_live_voice_desc">开始实时语音</string>
+    <string name="quick_tile_prefs_mode_command_center">Hermes 任务台</string>
+    <string name="quick_tile_prefs_mode_command_center_desc">查看运行中任务</string>
+    <string name="quick_tile_prefs_mode_last_chat">Hermes</string>
+    <string name="quick_tile_prefs_mode_last_chat_desc">回到最近对话</string>
 </resources>

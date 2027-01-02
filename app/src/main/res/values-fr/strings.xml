@@ -98,4 +98,13 @@
     <string name="standalone_runtime_error_oauth_only">Les fournisseurs OAuth uniquement ne sont pas encore pris en charge dans l\'environnement autonome.</string>
     <string name="standalone_runtime_error_connect_failed">Impossible de se connecter au service autonome.</string>
     <string name="standalone_runtime_error_start_failed">Impossible de démarrer la passerelle autonome.</string>
+    <string name="quick_tile_prefs_title">Action de la tuile rapide</string>
+    <string name="quick_tile_prefs_mode_new_chat">Chat Hermes</string>
+    <string name="quick_tile_prefs_mode_new_chat_desc">Démarrer un nouveau chat</string>
+    <string name="quick_tile_prefs_mode_live_voice">Voix Hermes</string>
+    <string name="quick_tile_prefs_mode_live_voice_desc">Démarrer la voix en direct</string>
+    <string name="quick_tile_prefs_mode_command_center">Tâches Hermes</string>
+    <string name="quick_tile_prefs_mode_command_center_desc">Voir les tâches en cours</string>
+    <string name="quick_tile_prefs_mode_last_chat">Hermes</string>
+    <string name="quick_tile_prefs_mode_last_chat_desc">Revenir au chat récent</string>
 </resources>

@@ -99,4 +99,13 @@
     <string name="standalone_runtime_error_oauth_only">OAuth-only providers are not supported in standalone runtime yet.</string>
     <string name="standalone_runtime_error_connect_failed">Could not connect to the standalone runtime service.</string>
     <string name="standalone_runtime_error_start_failed">Could not start the standalone runtime gateway.</string>
+    <string name="quick_tile_prefs_title">Quick Settings tile action</string>
+    <string name="quick_tile_prefs_mode_new_chat">Hermes Chat</string>
+    <string name="quick_tile_prefs_mode_new_chat_desc">Start a new chat</string>
+    <string name="quick_tile_prefs_mode_live_voice">Hermes Voice</string>
+    <string name="quick_tile_prefs_mode_live_voice_desc">Start live voice</string>
+    <string name="quick_tile_prefs_mode_command_center">Hermes Tasks</string>
+    <string name="quick_tile_prefs_mode_command_center_desc">View running tasks</string>
+    <string name="quick_tile_prefs_mode_last_chat">Hermes</string>
+    <string name="quick_tile_prefs_mode_last_chat_desc">Return to recent chat</string>
 </resources>

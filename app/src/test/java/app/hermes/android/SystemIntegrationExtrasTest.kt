@@ -3,11 +3,18 @@ package app.hermes.android
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.provider.Settings
+import android.service.quicksettings.Tile
+import android.service.quicksettings.TileService
 import androidx.health.connect.client.HealthConnectClient
 import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -707,6 +714,394 @@ class SystemIntegrationExtrasTest {
             assertTrue(rejectedSet.isFailure)
             assertEquals("https://server-b.test", controller.state.value.remoteHost.serverOrigin)
         }
+
+    // -------------------------------------------------------------------------
+    // 4. OS05 Quick Tile Modes, Preferences Intent Guard & LAST_CHAT Resolution
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun quickTileModesRoundTripWireAndResolvePresentationAcrossAllModes() {
+        QuickTileActionMode.entries.forEach { mode ->
+            assertEquals(mode, QuickTileActionMode.fromWire(mode.wireValue))
+            assertEquals(mode, QuickTileActionMode.fromWire("  ${mode.wireValue.uppercase()}  "))
+
+            val signedOut = resolveQuickTilePresentation(mode, signedIn = false, activeRunCount = 3)
+            assertEquals(Tile.STATE_INACTIVE, signedOut.tileState)
+            assertEquals("Hermes", signedOut.label)
+            assertEquals("点击打开并连接", signedOut.subtitle)
+            assertEquals(mode, signedOut.mode)
+
+            val idle = resolveQuickTilePresentation(mode, signedIn = true, activeRunCount = 0)
+            assertEquals(Tile.STATE_ACTIVE, idle.tileState)
+            assertEquals(mode.label, idle.label)
+            assertEquals(mode.subtitleIdle, idle.subtitle)
+            assertEquals(mode, idle.mode)
+
+            val clamped = resolveQuickTilePresentation(mode, signedIn = true, activeRunCount = -2)
+            assertEquals(idle, clamped)
+
+            val busy = resolveQuickTilePresentation(mode, signedIn = true, activeRunCount = 2)
+            assertEquals(Tile.STATE_ACTIVE, busy.tileState)
+            assertEquals(mode.label, busy.label)
+            assertEquals("2 个任务运行中", busy.subtitle)
+            assertEquals(mode, busy.mode)
+        }
+        assertEquals(QuickTileActionMode.NEW_CHAT, QuickTileActionMode.fromWire(null))
+        assertEquals(QuickTileActionMode.NEW_CHAT, QuickTileActionMode.fromWire("unknown_mode"))
+    }
+
+    @Test
+    fun quickTilePreferencesIntentValidationFailsClosedOnForeignOrInvalidInputs() {
+        val action = TileService.ACTION_QS_TILE_PREFERENCES
+        val expectedClass = HermesQuickTileService::class.java.name
+
+        assertTrue(isValidQuickTilePreferencesIntent(action, null, pkg))
+        assertTrue(
+            isValidQuickTilePreferencesIntent(
+                action = action,
+                componentPackage = null,
+                componentClass = null,
+                hasComponentExtra = false,
+                expectedPackage = pkg,
+            ),
+        )
+        assertTrue(
+            isValidQuickTilePreferencesIntent(
+                action = action,
+                componentPackage = pkg,
+                componentClass = expectedClass,
+                hasComponentExtra = true,
+                expectedPackage = pkg,
+            ),
+        )
+
+        assertFalse(isValidQuickTilePreferencesIntent("android.intent.action.VIEW", null, pkg))
+        assertFalse(isValidQuickTilePreferencesIntent(null, null, pkg))
+        assertFalse(isValidQuickTilePreferencesIntent(action, null, ""))
+        assertFalse(isValidQuickTilePreferencesIntent(null as Intent?, pkg))
+        assertFalse(
+            isValidQuickTilePreferencesIntent(
+                action = action,
+                componentPackage = "com.foreign.app",
+                componentClass = expectedClass,
+                hasComponentExtra = true,
+                expectedPackage = pkg,
+            ),
+        )
+        assertFalse(
+            isValidQuickTilePreferencesIntent(
+                action = action,
+                componentPackage = pkg,
+                componentClass = "app.hermes.android.OtherTileService",
+                hasComponentExtra = true,
+                expectedPackage = pkg,
+            ),
+        )
+        assertFalse(
+            isValidQuickTilePreferencesIntent(
+                action = action,
+                componentPackage = null,
+                componentClass = null,
+                hasComponentExtra = true,
+                expectedPackage = pkg,
+            ),
+        )
+    }
+
+    @Test
+    fun quickTileLastChatPrefersActiveRealChatAndResolvesLatestAuthorizedDirectoryOrLocalSession() =
+        withQuickTileReviewFixture { account, state, sprint, access ->
+            val lastChatDelivery = InboundDelivery(ParityInboundAction.QuickTile(QuickTileActionMode.LAST_CHAT), account, state)
+            val deepLinkDelivery =
+                InboundDelivery(
+                    ParityInboundAction.DeepLink(requireNotNull(parseHermesDeepLink("hermes://launch"))),
+                    account,
+                    state,
+                )
+            val explicitProfileLink =
+                InboundDelivery(
+                    ParityInboundAction.DeepLink(requireNotNull(parseHermesDeepLink("hermes://launch?profile=alpha"))),
+                    account,
+                    state,
+                )
+            val noRecipient: (String) -> PrivateDraftRecipient? = { error("Unexpected draft recipient lookup") }
+
+            // 1. Zero history with composer owned by alpha -> reveals composer without failing.
+            state.composer.botProfile = "alpha"
+            state.currentKey = state.composer.key
+            val emptyReview = requireNotNull(lastChatDelivery.review(state, "alpha", access, noRecipient))
+            assertNull(emptyReview.session)
+            assertNull(emptyReview.draft)
+            assertEquals(state.composer.key, emptyReview.origin?.sessionKey)
+
+            // 2. Zero history while composer belongs to beta -> origin null so openBotDraft runs cleanly.
+            state.composer.botProfile = "beta"
+            val otherComposerReview = requireNotNull(lastChatDelivery.review(state, "alpha", access, noRecipient))
+            assertNull(otherComposerReview.session)
+            assertNull(otherComposerReview.origin)
+            // Non-LAST_CHAT CHAT deep-link without explicit profile still rejects mismatched current chat.
+            assertNull(deepLinkDelivery.review(state, "alpha", access, noRecipient))
+
+            // 3. Directory populated: skips archived, external, unknown, other-bot, revoked, and archived/external local rows.
+            state.composer.botProfile = "alpha"
+            sprint.markPhysicalSessionDenied(profileSessionKey("alpha", "s-denied"))
+            val localArchivedOverride =
+                SessionState("local-archived-override").apply {
+                    botProfile = "alpha"
+                    sessionId = "s-local-archived"
+                    archivedKnown = true
+                }
+            val localExternalOverride =
+                SessionState("local-external-override").apply {
+                    botProfile = "alpha"
+                    sessionId = "s-local-ext"
+                    sourceChannel = "discord"
+                }
+            state.sessions[localArchivedOverride.key] = localArchivedOverride
+            state.sessions[localExternalOverride.key] = localExternalOverride
+            state.directory =
+                SessionDirectory(
+                    stored =
+                        listOf(
+                            DirectorySession(
+                                sessionId = profileSessionKey("alpha", "s-archived"),
+                                aliases = emptySet(),
+                                title = "Archived",
+                                startedAt = 999L,
+                                running = false,
+                                archived = true,
+                            ),
+                            DirectorySession(
+                                sessionId = profileSessionKey("alpha", "s-external"),
+                                aliases = emptySet(),
+                                title = "Telegram",
+                                startedAt = 998L,
+                                running = false,
+                                source = "telegram",
+                            ),
+                            DirectorySession(
+                                sessionId = profileSessionKey("alpha", "s-unknown"),
+                                aliases = emptySet(),
+                                title = "Unknown",
+                                startedAt = 997L,
+                                running = false,
+                                source = "",
+                            ),
+                            DirectorySession(
+                                sessionId = profileSessionKey("beta", "s-beta"),
+                                aliases = emptySet(),
+                                title = "Beta",
+                                startedAt = 996L,
+                                running = false,
+                            ),
+                            DirectorySession(
+                                sessionId = profileSessionKey("alpha", "s-denied"),
+                                aliases = emptySet(),
+                                title = "Denied",
+                                startedAt = 995L,
+                                running = false,
+                            ),
+                            DirectorySession(
+                                sessionId = profileSessionKey("alpha", "s-local-archived"),
+                                aliases = emptySet(),
+                                title = "Local Archived",
+                                startedAt = 994L,
+                                running = false,
+                            ),
+                            DirectorySession(
+                                sessionId = profileSessionKey("alpha", "s-local-ext"),
+                                aliases = emptySet(),
+                                title = "Local External",
+                                startedAt = 993L,
+                                running = false,
+                            ),
+                            DirectorySession(
+                                sessionId = profileSessionKey("alpha", "s-tie-b"),
+                                aliases = emptySet(),
+                                title = "Tie B",
+                                startedAt = 900L,
+                                lastActiveAt = 0L,
+                                running = false,
+                            ),
+                            DirectorySession(
+                                sessionId = profileSessionKey("alpha", "s-tie-a"),
+                                aliases = emptySet(),
+                                title = "Tie A",
+                                startedAt = 100L,
+                                lastActiveAt = 900L,
+                                running = false,
+                            ),
+                            DirectorySession(
+                                sessionId = profileSessionKey("alpha", "s-older"),
+                                aliases = emptySet(),
+                                title = "Older",
+                                startedAt = 100L,
+                                lastActiveAt = 800L,
+                                running = false,
+                            ),
+                        ),
+                )
+            val fromDirectory = requireNotNull(lastChatDelivery.review(state, "alpha", access, noRecipient))
+            assertNull(fromDirectory.origin)
+            assertEquals(profileSessionKey("alpha", "s-tie-a"), fromDirectory.session?.directory?.sessionId)
+
+            // Non-LAST_CHAT CHAT deep-link behavior stays untouched: stays on composer rather than auto-jumping.
+            val normalDeepLinkReview = requireNotNull(deepLinkDelivery.review(state, "alpha", access, noRecipient))
+            assertNull(normalDeepLinkReview.session)
+            assertEquals(state.composer.key, normalDeepLinkReview.origin?.sessionKey)
+            val explicitReview = requireNotNull(explicitProfileLink.review(state, "alpha", access, noRecipient))
+            assertNull(explicitReview.session)
+            assertNull(explicitReview.origin)
+
+            // 4. Active real chat of owner wins immediately as origin.
+            val activeChat =
+                SessionState("active-chat").apply {
+                    botProfile = "alpha"
+                    sessionId = "s-active"
+                }
+            state.sessions[activeChat.key] = activeChat
+            state.currentKey = activeChat.key
+            val activeReview = requireNotNull(lastChatDelivery.review(state, "alpha", access, noRecipient))
+            assertNull(activeReview.session)
+            assertEquals(activeChat.key, activeReview.origin?.sessionKey)
+
+            // 5. Local-only fallback skips placeholder, stale, hosted room, archived, external,
+            // other-bot, revoked, and directory-blocked rows.
+            state.currentKey = state.composer.key
+            state.sessions.clear()
+            state.directory =
+                SessionDirectory(
+                    stored =
+                        listOf(
+                            DirectorySession(
+                                sessionId = profileSessionKey("alpha", "s-dir-archived"),
+                                aliases = setOf(profileSessionKey("alpha", "s-dir-alias-archived")),
+                                title = "Archived in directory",
+                                startedAt = 5000L,
+                                running = false,
+                                archived = true,
+                            ),
+                        ),
+                )
+            val candidates =
+                listOf(
+                    SessionState("loc-placeholder").apply {
+                        botProfile = "alpha"
+                        sessionId = "s-placeholder"
+                        placeholderSid = true
+                        localMessageActivityAt = 9000L
+                    },
+                    SessionState("loc-stale").apply {
+                        botProfile = "alpha"
+                        sessionId = "s-stale"
+                        stale = true
+                        localMessageActivityAt = 8900L
+                    },
+                    SessionState("loc-room").apply {
+                        botProfile = "alpha"
+                        sessionId = "s-room"
+                        hostedRoomKey = "room-1"
+                        localMessageActivityAt = 8800L
+                    },
+                    SessionState("loc-archived").apply {
+                        botProfile = "alpha"
+                        sessionId = "s-archived-local"
+                        archivedKnown = true
+                        localMessageActivityAt = 8700L
+                    },
+                    SessionState("loc-ext").apply {
+                        botProfile = "alpha"
+                        sessionId = "s-ext-local"
+                        sourceChannel = "telegram"
+                        localMessageActivityAt = 8600L
+                    },
+                    SessionState("loc-beta").apply {
+                        botProfile = "beta"
+                        sessionId = "s-beta-local"
+                        localMessageActivityAt = 8500L
+                    },
+                    SessionState("loc-denied").apply {
+                        botProfile = "alpha"
+                        sessionId = "s-denied"
+                        localMessageActivityAt = 8400L
+                    },
+                    SessionState("loc-dir-archived").apply {
+                        botProfile = "alpha"
+                        sessionId = "s-dir-archived"
+                        localMessageActivityAt = 8300L
+                    },
+                    SessionState("loc-dir-alias-archived").apply {
+                        botProfile = "alpha"
+                        sessionId = "s-dir-alias-archived"
+                        localMessageActivityAt = 8250L
+                    },
+                    SessionState("loc-older").apply {
+                        botProfile = "alpha"
+                        sessionId = "s-local-older"
+                        updatedAt = 200L
+                        localMessageActivityAt = 300L
+                    },
+                    SessionState("loc-newest").apply {
+                        botProfile = "alpha"
+                        sessionId = "s-local-newest"
+                        updatedAt = 200L
+                        localMessageActivityAt = 700L
+                    },
+                )
+            candidates.forEach { state.sessions[it.key] = it }
+            val fromLocal = requireNotNull(lastChatDelivery.review(state, "alpha", access, noRecipient))
+            assertNull(fromLocal.origin)
+            assertNull(fromLocal.session?.directory)
+            assertEquals("s-local-newest", fromLocal.session?.local?.sessionId)
+            assertEquals(candidates.last().key, fromLocal.session?.local?.sessionKey)
+
+            // Active current session blocked via directory alias falls back to latest valid local session.
+            state.currentKey = "loc-dir-alias-archived"
+            val blockedActiveReview = requireNotNull(lastChatDelivery.review(state, "alpha", access, noRecipient))
+            assertNull(blockedActiveReview.origin)
+            assertEquals("s-local-newest", blockedActiveReview.session?.local?.sessionId)
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun withQuickTileReviewFixture(
+        block: (DashboardAccount, ChatState, SprintWorkspaceController, TaskAccess) -> Unit,
+    ) = runBlocking {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        try {
+            withDashboardTestApi { _, api ->
+                val state =
+                    ChatState(
+                        ComposerDraftStore(ChatReadingPositionStoreTest.InMemoryReadingPrefs()),
+                    ).apply { logged = true }
+                try {
+                    val profiles =
+                        BotProfileStore(
+                            BotProfileClient { _, _, _ -> error("No profile requests") },
+                            loadDirectory = { NativeProfileDirectory("alpha", listOf("alpha", "beta")) },
+                            dispatcher = Dispatchers.Unconfined,
+                        )
+                    profiles.refreshDirectory()
+                    val storage = api.storageScopeFor(requireNotNull(api.identity))
+                    val account = DashboardAccount(api, storage, "test-owner")
+                    val sprint =
+                        SprintWorkspaceController(
+                            OfflineComposerFixture(),
+                            api,
+                            storage.key,
+                            state.appScope,
+                            { state.authGeneration },
+                            { state.logged },
+                        )
+                    val access = TaskAccess(api, state, profiles, sprint)
+                    block(account, state, sprint, access)
+                } finally {
+                    state.appScope.cancel()
+                }
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
 }
 
 private class FakePhoneKeepAwakeBackend : PhoneKeepAwakeBackend {

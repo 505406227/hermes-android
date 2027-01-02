@@ -98,4 +98,13 @@
     <string name="standalone_runtime_error_oauth_only">OAuth 전용 제공자는 독립 런타임에서 아직 지원하지 않습니다.</string>
     <string name="standalone_runtime_error_connect_failed">독립 런타임 서비스에 연결할 수 없습니다.</string>
     <string name="standalone_runtime_error_start_failed">독립 런타임 게이트웨이를 시작할 수 없습니다.</string>
+    <string name="quick_tile_prefs_title">빠른 설정 타일 동작</string>
+    <string name="quick_tile_prefs_mode_new_chat">Hermes 대화</string>
+    <string name="quick_tile_prefs_mode_new_chat_desc">새 대화 시작</string>
+    <string name="quick_tile_prefs_mode_live_voice">Hermes 음성</string>
+    <string name="quick_tile_prefs_mode_live_voice_desc">실시간 음성 시작</string>
+    <string name="quick_tile_prefs_mode_command_center">Hermes 작업</string>
+    <string name="quick_tile_prefs_mode_command_center_desc">실행 중인 작업 보기</string>
+    <string name="quick_tile_prefs_mode_last_chat">Hermes</string>
+    <string name="quick_tile_prefs_mode_last_chat_desc">최근 대화로 돌아가기</string>
 </resources>
