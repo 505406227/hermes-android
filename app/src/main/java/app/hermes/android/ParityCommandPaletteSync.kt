@@ -340,6 +340,15 @@ internal fun RootParityAndDeepLinkTailHost(
     val addPreparedParityText: (SessionState, String) -> Boolean = { target, text ->
         navigation.appendPreparedDraft(target, state.current, text, access::canEditTarget, homeNav::revealDestinationChat)
     }
+    val addPreparedParityTextIssue: (SessionState, String) -> Int? = { target, text ->
+        navigation.appendPreparedDraftIssue(
+            target,
+            state.current,
+            text,
+            access::canEditTarget,
+            homeNav::revealDestinationChat,
+        )
+    }
     ParityPlatformEffectsHost(
         parity = parity,
         api = api,
@@ -1248,6 +1257,7 @@ internal fun RootParityAndDeepLinkTailHost(
                     onSelectBot = { target -> openBotDraft(target, state.authGeneration) },
                     addKanbanQuote = homeNav::addKanbanQuote,
                     addPreparedText = addPreparedParityText,
+                    addPreparedTextIssue = addPreparedParityTextIssue,
                 ),
             activeProfile = parityBot,
             authorizedBots = parityAuthBots,

@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import org.json.JSONArray
@@ -640,6 +641,216 @@ class CapabilityManagementTest {
                 assertNull(api.identity)
             }
         }
+
+    @Test
+    fun updateSkillsHubReloadSkillsAndSaveBestEffortReloadReportHonestOutcomes() =
+        runTest {
+            withDashboardTestApi { server, api ->
+                val noRpcClient = api.capabilities.management()
+                assertFalse(noRpcClient.supportsGatewayRpc)
+
+                // 1. updateSkillsHub ok=true with pid
+                server.enqueue(
+                    jsonResponse(
+                        JSONObject()
+                            .put("ok", true)
+                            .put("pid", 42)
+                            .put("name", "hub-update")
+                            .toString(),
+                    ),
+                )
+                val okReceipt = noRpcClient.updateSkillsHub("alpha")
+                assertTrue(okReceipt.ok)
+                assertEquals(42L, okReceipt.pid)
+                val updReq = server.takeRequest()
+                assertEquals("POST", updReq.method)
+                assertEquals("/api/skills/hub/update?profile=alpha", updReq.path)
+                assertEquals("alpha", JSONObject(updReq.body.readUtf8()).getString("profile"))
+
+                // 2. updateSkillsHub explicit ok=false must stay false
+                server.enqueue(jsonResponse(JSONObject().put("ok", false).toString()))
+                val rejectedReceipt = noRpcClient.updateSkillsHub("alpha")
+                assertFalse(rejectedReceipt.ok)
+                server.takeRequest()
+
+                // 3. updateSkillsHub HTTP 500 throws and never auto-retries
+                server.enqueue(MockResponse().setResponseCode(500).setBody("""{"detail":"boom"}"""))
+                val err = runCatching { noRpcClient.updateSkillsHub("alpha") }.exceptionOrNull()
+                assertTrue(err is ApiException && err.httpCode == 500)
+                assertEquals(3, server.requestCount)
+                server.takeRequest()
+
+                // 4. reloadSkills without RPC returns 405
+                val noRpcErr = runCatching { noRpcClient.reloadSkills("alpha") }.exceptionOrNull()
+                assertTrue(noRpcErr is ApiException && noRpcErr.httpCode == 405)
+
+                // 5. saveSkillWithBestEffortReload without RPC skips reload cleanly
+                server.enqueue(jsonResponse(JSONObject().put("success", true).put("name", "demo").toString()))
+                val savedNoRpc =
+                    saveSkillWithBestEffortReload("alpha", noRpcClient) {
+                        noRpcClient.createSkill("alpha", "demo", "# Demo")
+                    }
+                assertTrue(savedNoRpc.saved)
+                assertNull(savedNoRpc.error)
+                assertNull(savedNoRpc.reloadWarning)
+                server.takeRequest()
+
+                // 6. RPC-enabled client: ok=true, ok=false, and reload failure warnings
+                var nextReloadReply: () -> JSONObject = { JSONObject().put("ok", true).put("message", "reloaded") }
+                var rpcCallCount = 0
+                val rpcClient =
+                    api.capabilities.management { _, method, _ ->
+                        assertEquals("skills.reload", method)
+                        rpcCallCount++
+                        nextReloadReply()
+                    }
+                assertTrue(rpcClient.supportsGatewayRpc)
+
+                val reloadOk = rpcClient.reloadSkills("alpha")
+                assertTrue(reloadOk.ok)
+                assertEquals("reloaded", reloadOk.message)
+
+                nextReloadReply = { JSONObject().put("ok", false).put("message", "busy") }
+                val reloadFalse = rpcClient.reloadSkills("alpha")
+                assertFalse(reloadFalse.ok)
+                assertEquals("busy", reloadFalse.message)
+
+                // save ok=false must not invoke reload
+                val beforeSkipped = rpcCallCount
+                server.enqueue(jsonResponse(JSONObject().put("success", false).put("error", "locked").toString()))
+                val saveFalse =
+                    saveSkillWithBestEffortReload("alpha", rpcClient) {
+                        rpcClient.createSkill("alpha", "demo", "# Demo")
+                    }
+                assertFalse(saveFalse.saved)
+                assertEquals("locked", saveFalse.error)
+                assertNull(saveFalse.reloadWarning)
+                assertEquals(beforeSkipped, rpcCallCount)
+                server.takeRequest()
+
+                // save throws must not invoke reload
+                server.enqueue(MockResponse().setResponseCode(500).setBody("""{"detail":"disk full"}"""))
+                val saveErr =
+                    saveSkillWithBestEffortReload("alpha", rpcClient) {
+                        rpcClient.updateSkillContent("alpha", "demo", "# Demo")
+                    }
+                assertFalse(saveErr.saved)
+                assertNotNull(saveErr.error)
+                assertEquals(beforeSkipped, rpcCallCount)
+                server.takeRequest()
+
+                // save ok=true + reload ok=false -> saved=true with warning, single POST
+                server.enqueue(jsonResponse(JSONObject().put("success", true).put("name", "demo").toString()))
+                val beforeWarn = server.requestCount
+                val savedWarnFalse =
+                    saveSkillWithBestEffortReload("alpha", rpcClient) {
+                        rpcClient.createSkill("alpha", "demo", "# Demo")
+                    }
+                assertTrue(savedWarnFalse.saved)
+                assertNotNull(savedWarnFalse.reloadWarning)
+                assertTrue(savedWarnFalse.reloadWarning!!.contains("busy"))
+                assertTrue(savedWarnFalse.reloadWarning!!.contains("重新发现"))
+                assertEquals(beforeWarn + 1, server.requestCount)
+                server.takeRequest()
+
+                // save ok=true + reload throws -> saved=true with warning, single PUT
+                nextReloadReply = { throw ApiException("gateway down", 503) }
+                server.enqueue(jsonResponse(JSONObject().put("success", true).put("name", "demo").toString()))
+                val beforeThrow = server.requestCount
+                val savedWarnErr =
+                    saveSkillWithBestEffortReload(
+                        profile = "alpha",
+                        client = rpcClient,
+                        formatError = { _, fallback -> "normalized:$fallback" },
+                    ) {
+                        rpcClient.updateSkillContent("alpha", "demo", "# Demo 2")
+                    }
+                assertTrue(savedWarnErr.saved)
+                assertNotNull(savedWarnErr.reloadWarning)
+                assertTrue(savedWarnErr.reloadWarning!!.contains("normalized:热重载请求失败"))
+                assertTrue(savedWarnErr.reloadWarning!!.contains("重新发现"))
+                assertEquals(beforeThrow + 1, server.requestCount)
+                server.takeRequest()
+
+                // save ok=true + reload ok=true -> saved=true, no warning
+                nextReloadReply = { JSONObject().put("ok", true) }
+                server.enqueue(jsonResponse(JSONObject().put("success", true).put("name", "demo").toString()))
+                val savedClean =
+                    saveSkillWithBestEffortReload("alpha", rpcClient) {
+                        rpcClient.updateSkillContent("alpha", "demo", "# Demo 3")
+                    }
+                assertTrue(savedClean.saved)
+                assertNull(savedClean.error)
+                assertNull(savedClean.reloadWarning)
+                server.takeRequest()
+
+                // revocation (cleared identity) during RPC fails closed with 401 and sends 0 RPC calls
+                val beforeRevoke = rpcCallCount
+                api.clearSession()
+                val revokedErr = runCatching { rpcClient.reloadSkills("alpha") }.exceptionOrNull()
+                assertTrue(
+                    "Expected 401 after clearSession, got $revokedErr",
+                    revokedErr is ApiException && revokedErr.httpCode == 401,
+                )
+                assertEquals(beforeRevoke, rpcCallCount)
+            }
+        }
+
+    @Test
+    fun skillHubMutationGateEnforcesSheetBusyMutualExclusion() {
+        var current = true
+        val gate = SkillHubMutationGate { current }
+        val entry = SkillHubEntry("Demo", "desc", "official", "catalog/demo", "trusted")
+        gate.entries = listOf(entry)
+
+        assertTrue(gate.canStartSheetMutation())
+        assertFalse(gate.ownsSheetMutation())
+
+        // sheetBusy blocks entry actions and duplicate sheet mutations; cancelReads leaves it intact
+        gate.sheetBusy = true
+        assertTrue(gate.busy)
+        assertTrue(gate.ownsSheetMutation())
+        assertFalse(gate.canStartSheetMutation())
+        assertFalse(gate.canStart(entry))
+        gate.cancelReads()
+        assertTrue(gate.sheetBusy)
+        assertTrue(gate.ownsSheetMutation())
+
+        // searchJob blocks both canStartSheetMutation and ownsSheetMutation
+        val search = Job()
+        gate.searchJob = search
+        try {
+            assertFalse(gate.ownsSheetMutation())
+            assertFalse(gate.canStartSheetMutation())
+        } finally {
+            search.cancel()
+            gate.searchJob = null
+        }
+
+        // Losing target or retiring revokes ownership
+        current = false
+        assertFalse(gate.ownsSheetMutation())
+        assertFalse(gate.canStartSheetMutation())
+        current = true
+        gate.sheetBusy = false
+
+        // busyId and detailJob block sheet mutations
+        gate.busyId = entry.identifier
+        assertFalse(gate.canStartSheetMutation())
+        gate.busyId = null
+        val detail = Job()
+        gate.detailJob = detail
+        try {
+            assertFalse(gate.canStartSheetMutation())
+        } finally {
+            detail.cancel()
+            gate.detailJob = null
+        }
+
+        gate.retire()
+        assertFalse(gate.canStartSheetMutation())
+        assertFalse(gate.ownsSheetMutation())
+    }
 
     private fun jsonResponse(body: String): MockResponse =
         MockResponse()
