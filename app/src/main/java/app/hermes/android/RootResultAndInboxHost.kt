@@ -419,33 +419,43 @@ internal fun rememberRootResultAndInboxState(
 }
 
 @Composable
-internal fun BindResultNotificationIntents(
+internal fun rememberBoundRootInboxState(
     activity: MainActivity,
-    accountKey: String,
-    state: ChatState,
-    resultInbox: ResultInboxStore,
-    groups: HostedGroups,
-    inboxState: RootResultAndInboxState,
-) {
-    val authGeneration = state.authGeneration
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    directory: DirectoryReadHandle,
+    collaboration: CollaborationStoresHandle,
+): RootResultAndInboxState {
+    val inboxState =
+        rememberRootResultAndInboxState(
+            identity.state,
+            directory.resultInbox,
+            collaboration.groups,
+            identity.minimal,
+        )
+    val authGeneration = identity.state.authGeneration
     val noticeOpenings = inboxState.noticeOpenings
-    DisposableEffect(activity, accountKey, resultInbox, authGeneration, noticeOpenings) {
+    DisposableEffect(activity, identity.accountKey, directory.resultInbox, authGeneration, noticeOpenings) {
         val open =
             Consumer<Intent> { intent ->
-                if (!state.logged || !inboxState.isOwnerCurrent()) return@Consumer
-                val tap = resultInbox.takeNotification(intent) ?: return@Consumer
-                val inbox = resultInbox.state.value
-                val source = inbox.entries.singleOrNull { it.key == tap.key }?.source ?: return@Consumer
+                if (!identity.state.logged || !inboxState.isOwnerCurrent()) return@Consumer
+                val tap = directory.resultInbox.takeNotification(intent) ?: return@Consumer
+                val source =
+                    directory.resultInbox.state.value.entries
+                        .singleOrNull { it.key == tap.key }
+                        ?.source ?: return@Consumer
                 inboxState.beginNoticeIntent(
                     tap = tap,
                     isGroup = source.kind == ResultKind.Group,
-                    captureGroupRoom = { groups.captureNoticeRoom(source) },
+                    captureGroupRoom = { collaboration.groups.captureNoticeRoom(source) },
                 )
             }
         activity.intent?.let(open::accept)
         activity.addOnNewIntentListener(open)
         onDispose { activity.removeOnNewIntentListener(open) }
     }
+    BindLifecycleInboxClearer(workspace.lifecycle, inboxState)
+    return inboxState
 }
 
 @Stable
@@ -519,6 +529,7 @@ internal class RootResultAndInboxAccess(
     private val canPresent: (ResultSource) -> Boolean,
     private val buildPrivateChatReview: () -> ChatReview?,
     private val buildRoomResultReview: () -> RoomResultReview?,
+    private val localSnapshotAction: ((SessionState) -> UnreadSnapshot)? = null,
 ) {
     fun canPresentResult(source: ResultSource): Boolean = canPresent(source)
 
@@ -526,19 +537,7 @@ internal class RootResultAndInboxAccess(
 
     fun roomResultReview(): RoomResultReview? = buildRoomResultReview()
 
-    fun localSnapshot(
-        target: SessionState,
-        state: ChatState,
-        directoryRouter: DirectorySessionRouter,
-        canListSessions: (String?) -> Boolean,
-    ): UnreadSnapshot {
-        if (!canListSessions(target.botProfile)) return UnreadSnapshot()
-        val match =
-            directoryRouter.identityIndex().let { idx ->
-                state.directory.sessions().singleOrNull { idx.findLocalSession(it, state.sessions.values) === target }
-            }
-        return reads.snapshot(target, match, ::canPresentResult)
-    }
+    fun localSnapshot(target: SessionState): UnreadSnapshot = localSnapshotAction?.invoke(target) ?: UnreadSnapshot()
 }
 
 internal fun captureRelaySnapshot(
@@ -626,41 +625,63 @@ internal class RootResultAndInboxCoordinator(
 internal class RootResultAndInboxHost(
     val access: RootResultAndInboxAccess,
     val coordinator: RootResultAndInboxCoordinator,
-)
+    val inboxItems: List<InboxItem>,
+    val pendingGroupBanner: @Composable () -> Unit,
+    private val hiddenRoomsContent: @Composable () -> Unit,
+) {
+    @Composable
+    fun HiddenRoomsHost() {
+        hiddenRoomsContent()
+    }
+}
 
 @Composable
 internal fun rememberRootResultAndInboxHost(
     identity: AccountIdentityHandle,
     workspace: WorkspaceSessionHandle,
     directory: DirectoryReadHandle,
-    groups: HostedGroups,
-    accountLibrary: AccountLibrary,
+    collaboration: CollaborationStoresHandle,
     activity: MainActivity,
-    inboxState: RootResultAndInboxState,
-    parity: ParityRootState,
-    navigation: MobileNavigation,
-    scheduleNavigation: ScheduleNavigation,
-    sessionNavigation: SessionNavigationCoordinator,
-    timelineReading: TimelineReading,
-    session: SessionState,
-    currentRoom: HostedGroupRoom?,
-    currentRoomSlot: String?,
-    transcriptAvailable: Boolean,
-    inboxItems: List<InboxItem>,
+    homeNav: RootHomeNavigationOwner,
+    chatPrep: RootActiveChatPrep,
     branchCount: Int,
-    approvalJobSelections: ApprovalJobSelectionStore,
-    revealDestinationChat: () -> Unit,
 ): RootResultAndInboxHost {
     val api = identity.api
     val state = identity.state
     val minimal = identity.minimal
     val dashboardAccount = identity.dashboardAccount
+    val groups = collaboration.groups
+    val accountLibrary = collaboration.accountLibrary
+    val inboxState = homeNav.inboxState
+    val parity = homeNav.parity
+    val navigation = homeNav.navigation
+    val scheduleNavigation = homeNav.scheduleNavigation
+    val sessionNavigation = homeNav.sessionNavigation
+    val revealDestinationChat = homeNav::revealDestinationChat
+    val session = chatPrep.target.session
+    val currentRoom = chatPrep.target.room
+    val currentRoomSlot = chatPrep.target.roomSlot
+    val transcriptAvailable = chatPrep.target.transcriptAvailable
+    val timelineReading = chatPrep.readingSession.timelineReading
+    val approvalJobSelections =
+        LocalApprovalJobSelectionStore.current
+            ?: remember(identity.accountKey, identity.state.authGeneration) { ApprovalJobSelectionStore() }
     val profiles = workspace.profiles
     val sessionAccess = workspace.access
     val sprint = workspace.sprint
     val wave2 = workspace.wave2
     val taskAccess = workspace.taskAccess
     val workspaces = workspace.workspaces
+    val inboxItems =
+        rememberInboxItems(
+            state,
+            groups,
+            sessionAccess::canDisplayProfile,
+            taskAccess,
+            taskAccess::sessionHidden,
+        )
+    val pendingGroups = pendingGroupsFor(inboxItems, minimal)
+    val pendingGroupBanner: @Composable () -> Unit = { PendingGroupBanner(pendingGroups, inboxState, minimal) }
     val resultInbox = directory.resultInbox
     val directoryOwner = directory.directoryOwner
     val directoryRouter = directoryOwner.directoryRouter
@@ -767,6 +788,17 @@ internal fun rememberRootResultAndInboxHost(
             )
         }
     }
+    val localSnapshotAction: (SessionState) -> UnreadSnapshot = { target ->
+        if (!sessionAccess.canListSessions(target.botProfile)) {
+            UnreadSnapshot()
+        } else {
+            val match =
+                directoryRouter.identityIndex().let { idx ->
+                    state.directory.sessions().singleOrNull { idx.findLocalSession(it, state.sessions.values) === target }
+                }
+            directory.conversationReads.reads.snapshot(target, match, canPresent)
+        }
+    }
     val resultAccess =
         RootResultAndInboxAccess(
             resultCache = resultCache,
@@ -781,14 +813,7 @@ internal fun rememberRootResultAndInboxHost(
             canPresent = canPresent,
             buildPrivateChatReview = ::privateChatReview,
             buildRoomResultReview = ::roomResultReview,
-        )
-
-    fun localSnapshot(target: SessionState): UnreadSnapshot =
-        resultAccess.localSnapshot(
-            target = target,
-            state = state,
-            directoryRouter = directoryRouter,
-            canListSessions = sessionAccess::canListSessions,
+            localSnapshotAction = localSnapshotAction,
         )
 
     BindRelayNotifications(
@@ -857,7 +882,7 @@ internal fun rememberRootResultAndInboxHost(
         parity = parity,
         scheduleNavigation = scheduleNavigation,
         noticeOpenings = inboxState.noticeOpenings,
-        localSnapshot = ::localSnapshot,
+        localSnapshot = resultAccess::localSnapshot,
         openLocalEntry = sessionNavigation::openLocalEntry,
         sessionOpener = sessionNavigation,
     )
@@ -1207,7 +1232,7 @@ internal fun rememberRootResultAndInboxHost(
                 sessionAccess.canListSessions(it)
         },
         denied = taskAccess::sessionHidden,
-        snapshot = ::localSnapshot,
+        snapshot = resultAccess::localSnapshot,
     ) { target, captured ->
         val thread = taskAccess.session(target.sessionKey)
         if (thread != null && captured.matches(thread)) {
@@ -1468,7 +1493,7 @@ internal fun rememberRootResultAndInboxHost(
                 val entered =
                     when {
                         exact != null ->
-                            sessionNavigation.openLocalEntry(ConversationReads.Entry(exact, localSnapshot(exact)))
+                            sessionNavigation.openLocalEntry(ConversationReads.Entry(exact, resultAccess.localSnapshot(exact)))
                         source.location != null || sid.isNullOrBlank() -> false
                         else ->
                             sessionNavigation.openSession(
@@ -1511,11 +1536,24 @@ internal fun rememberRootResultAndInboxHost(
     return RootResultAndInboxHost(
         access = resultAccess,
         coordinator = resultCoordinator,
+        inboxItems = inboxItems,
+        pendingGroupBanner = pendingGroupBanner,
+        hiddenRoomsContent = {
+            RootHiddenResultAndRoomsHost(
+                resultInbox = resultInbox,
+                groups = groups,
+                access = sessionAccess,
+                minimal = minimal,
+                homeNav = homeNav,
+                coordinator = resultCoordinator,
+                pendingGroups = pendingGroups,
+            )
+        },
     )
 }
 
 @Composable
-internal fun RootHiddenResultAndRoomsHost(
+private fun RootHiddenResultAndRoomsHost(
     resultInbox: ResultInboxStore,
     groups: HostedGroups,
     access: RootSessionAccessPolicy,

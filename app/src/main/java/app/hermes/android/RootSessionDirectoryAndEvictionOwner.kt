@@ -638,6 +638,11 @@ internal class SessionDirectoryObservationOwner internal constructor(
     val directoryRouter: DirectorySessionRouter
         get() = handlesState.value.directoryRouter
 
+    fun entryMatchesCurrent(entry: DirectorySession): Boolean =
+        directoryRouter
+            .identityIndex()
+            .findLocalSession(entry, state.sessions.values) === state.current
+
     val artifactReconciler: SessionArtifactReconciler
         get() = handlesState.value.artifactReconciler
 

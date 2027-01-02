@@ -17,21 +17,22 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Signed-in gate at the root of an account session. Keeps login rendering and prompt deadline
- * observation out of `MainActivity.Root`.
+ * Signed-in gate at the root of an account session. Keeps login rendering, prompt deadline
+ * observation, and fallback [LocalApprovalJobSelectionStore] provisioning out of `MainActivity.Root`.
  */
 @Composable
 internal fun SignedInRootEntry(
     state: ChatState,
+    accountKey: String = "",
     onLogin: @Composable () -> Unit,
     content: @Composable () -> Unit,
 ) {
@@ -40,7 +41,16 @@ internal fun SignedInRootEntry(
         return
     }
     ObservePromptDeadlines(state)
-    content()
+    val existingApprovalStore = LocalApprovalJobSelectionStore.current
+    if (existingApprovalStore != null) {
+        content()
+    } else {
+        val fallbackStore = remember(accountKey, state.authGeneration) { ApprovalJobSelectionStore() }
+        CompositionLocalProvider(
+            LocalApprovalJobSelectionStore provides fallbackStore,
+            content = content,
+        )
+    }
 }
 
 @Stable
@@ -115,6 +125,7 @@ internal class CollaborationStoresHandle(
     val accountLibrary: AccountLibrary,
     val scheduledDrafts: ScheduledDraftStore,
     val templates: TaskTemplateStore,
+    val attachmentIntake: AttachmentIntake,
 ) {
     val groupPeers: GroupPeerCoordinator get() = groupPeersState.value
 }
@@ -138,8 +149,8 @@ internal class RootAccountScope(
     private val distributionClient: AgentDistributionClient?,
     private val profileClient: BotProfileClient,
 ) {
-    val chatSplitTopBar: ChatSplitTopBarPort =
-        object : ChatSplitTopBarPort {
+    private val chatChromeRuntime =
+        object : ChatSessionControlPort, ChatSplitWorkspacePort, ChatTopBarChromePort {
             override val state get() = identity.state
             override val scope get() = identity.scope
             override val profiles get() = workspace.profiles
@@ -153,7 +164,6 @@ internal class RootAccountScope(
             override val networkRestricted get() = directory.environment.networkRoute.networkRestricted
             override val networkRevision get() = directory.environment.networkRoute.networkRevision
             override val accountKey get() = identity.accountKey
-            override val dashboardAccount get() = identity.dashboardAccount
             override val groups get() = collaboration.groups
             override val wave2 get() = workspace.wave2
             override val organization get() = directory.organization
@@ -234,6 +244,13 @@ internal class RootAccountScope(
                 }
         }
 
+    val chatSessionControl: ChatSessionControlPort
+        get() = chatChromeRuntime
+    val chatSplitWorkspace: ChatSplitWorkspacePort
+        get() = chatChromeRuntime
+    val chatTopBarChrome: ChatTopBarChromePort
+        get() = chatChromeRuntime
+
     val chatReadingRestore: ChatReadingRestorePort =
         object : ChatReadingRestorePort {
             override val api get() = identity.api
@@ -253,6 +270,10 @@ internal class RootAccountScope(
             override val historyLoader get() = directory.directoryOwner.historyLoader
             override val directoryRouter get() = directory.directoryOwner.directoryRouter
             override val analyticsClient get() = workspace.wave2.analytics
+            override val activeSplitPane: SplitSecondaryPane? get() = workspace.wave2.splitState.activePane
+            override val personalAccess: PersonalSessionAccess get() = workspace.personalAccess
+            override val persistence: WorkspacePersistenceCoordinator get() = workspace.persistence
+            override val directoryOwner: SessionDirectoryObservationOwner get() = directory.directoryOwner
 
             override fun onUnauthorized(authGeneration: Int) = workspace.lifecycle.handle401(authGeneration)
         }
@@ -279,6 +300,7 @@ internal class RootAccountScope(
             override val historyLoader get() = directory.directoryOwner.historyLoader
             override val observationCoordinator get() = directory.directoryOwner.observationCoordinator
             override val markers get() = directory.markers
+            override val attachmentIntake: AttachmentIntake get() = collaboration.attachmentIntake
 
             override fun runningInput(): RunningInput = identity.botPreferences.runningInput()
 
@@ -301,24 +323,28 @@ internal class RootAccountScope(
 
     @Composable
     fun BindRuntimeObservers(
-        lifecycleOwner: LifecycleOwner,
+        activity: MainActivity,
         turnRuntime: RootTurnRuntime,
-        selectedOrigin: DashboardServer?,
         inviteGroup: Boolean,
-        selectedBotFilter: String?,
-        onClearSelectedBotFilter: () -> Unit,
-        onClearRevokedSearchMatches: () -> Unit,
+        directoryFilters: SessionDirectoryFilterState,
+        searchState: RootSearchNavigationState,
         onDirectorySession: (DirectorySession) -> SessionState,
     ) {
+        val selectedOrigin = activity.dashboard.servers.firstOrNull { it.origin == identity.api.origin }
         BindAccountRuntimeObservers(
-            lifecycleOwner = lifecycleOwner,
+            lifecycleOwner = activity,
             resources = observerResources,
             turnRuntime = turnRuntime,
             selectedOrigin = selectedOrigin,
             inviteGroup = inviteGroup,
-            selectedBotFilter = selectedBotFilter,
-            onClearSelectedBotFilter = onClearSelectedBotFilter,
-            onClearRevokedSearchMatches = onClearRevokedSearchMatches,
+            selectedBotFilter = directoryFilters.selectedBotFilter,
+            onClearSelectedBotFilter = directoryFilters::clearBotFilter,
+            onClearRevokedSearchMatches = {
+                searchState.clearRevokedSearchMatches(
+                    workspace.access::canDisplayProfile,
+                    workspace.access::canListSessions,
+                )
+            },
             onDirectorySession = onDirectorySession,
         )
     }
@@ -327,14 +353,13 @@ internal class RootAccountScope(
 /**
  * Remembers and binds the private account scope and its core lifecycle effects, preserving every
  * original `remember` key and LIFO teardown order. Dynamic snapshots (`network`, `forkLinks`,
- * `chatConnections`, `groupPeers`) and callbacks (`onRevokeDiscoveries`, `onOpenServerLogin`,
- * `clearAssistDraft`, `onSignOut`) are read through [rememberUpdatedState] / [collectAsState] so
- * handles remain stable across credential or environment updates.
+ * `chatConnections`, `groupPeers`) and callbacks (`activity`, `navigation`, `parity`) are read
+ * through [rememberUpdatedState] / [collectAsState] so handles remain stable across credential or
+ * environment updates.
  */
 @Composable
 internal fun rememberRootAccountScope(
-    dashboard: DashboardSessions,
-    lifecycleOwner: Lifecycle,
+    activity: MainActivity,
     api: Api,
     state: ChatState,
     searchDatabaseName: String,
@@ -343,15 +368,17 @@ internal fun rememberRootAccountScope(
     dashboardAccount: DashboardAccount?,
     botPreferences: BotProfilePreferences,
     recorder: VoiceAudioRecorderBackend?,
-    includeExternalChannels: Boolean,
-    artifactTracker: ArtifactDiscoveryTracker,
-    onRevokeDiscoveries: (profile: String, sessionId: String?) -> Unit,
-    onClearSearchMatches: (Set<String>, Set<String>) -> Unit,
-    onMarkedConversationRead: () -> Unit,
-    onOpenServerLogin: (originKey: String, suggestedProfile: String?) -> Unit,
+    navigation: MobileNavigation,
+    parity: ParityRootState,
+    directoryFilters: SessionDirectoryFilterState,
+    clearSearchRef: AtomicReference<((Set<String>, Set<String>) -> Unit)?>,
     onSignOut: (String?) -> Unit,
-    clearAssistDraft: () -> Unit,
 ): RootAccountScope {
+    val dashboard = activity.dashboard
+    val lifecycleOwner = activity.lifecycle
+    val currentActivity = rememberUpdatedState(activity)
+    val currentNavigation = rememberUpdatedState(navigation)
+    val currentParity = rememberUpdatedState(parity)
     val ctx = LocalContext.current
     val appContext = ctx.applicationContext
     val scope = rememberCoroutineScope()
@@ -392,7 +419,6 @@ internal fun rememberRootAccountScope(
     val workgroupStore = remember(profiles) { WorkgroupDraftStore(appContext, accountKey) }
     val readingPositions = remember(api) { ChatReadingPositionStore(ctx.accountPreferences("readingPositions", accountKey), accountKey) }
     val access = rememberRootSessionAccessPolicy(state, profiles, botPreferences, groups, readingPositions, inputHistories)
-    val currentOnRevokeDiscoveries = rememberUpdatedState(onRevokeDiscoveries)
     val sprint =
         remember(api, accountKey, chatContracts, profiles, state.logged, state.authGeneration) {
             SprintWorkspaceController(
@@ -407,7 +433,9 @@ internal fun rememberRootAccountScope(
                 chatDraftPrefs = prefs,
                 modelProfilePreferences = botPreferences,
                 modelProfiles = profiles,
-                revokeDiscoveries = { profile, sid -> currentOnRevokeDiscoveries.value(profile, sid) },
+                revokeDiscoveries = { profile, sid ->
+                    currentParity.value.artifactTracker.revoke(api.origin.toString(), profile, sid)
+                },
                 onContractObserved = { profile, contract -> chatContracts[profile] = contract },
             )
         }
@@ -480,6 +508,17 @@ internal fun rememberRootAccountScope(
     val forkLinksState = rememberUpdatedState(forkLinks)
     val attachmentStore = remember(appContext) { ComposerAttachmentStore(appContext) }
     RootAttachmentCleanupEffect(ctx, prefs, api, accountKey, attachmentStore, groups, workgroupStore)
+    val attachmentIntake =
+        rememberComposerAttachmentIntake(
+            state,
+            attachmentStore,
+            access::canEditTarget,
+            roomScope = { target -> access.roomSlot(target)?.let(groups::attachmentScope) },
+            profileAccess = { it.botProfile?.let(api.nativeGateway::phoneProfileAccess) },
+        ) { owner, files ->
+            access.canEditTarget(owner) &&
+                owner.addDraftAttachments(files, attachmentStore::hasFile)
+        }
     val persistence = rememberWorkspacePersistenceCoordinator(prefs, state, accountKey, access::saveReadingPositionNow)
     val lifecycle =
         rememberRootWorkspaceLifecycleOwner(
@@ -490,14 +529,13 @@ internal fun rememberRootAccountScope(
             sprint = sprint,
             profiles = profiles,
             groups = groups,
-            clearAssistDraft = clearAssistDraft,
+            clearAssistDraft = { currentActivity.value.assistDraft = null },
             saveReadingPosition = access::saveReadingPositionNow,
             onSignOut = onSignOut,
             ownerKey = lifecycleOwner,
         )
     val latestLifecycle = rememberUpdatedState(lifecycle)
     BindWorkspaceLifecycleObservers(lifecycleOwner, dashboardAccount, wave2, lifecycle)
-    val currentOpenServerLogin = rememberUpdatedState(onOpenServerLogin)
     val accountSwitch =
         rememberRootAccountSwitchCoordinator(
             dashboard = dashboard,
@@ -505,7 +543,14 @@ internal fun rememberRootAccountScope(
             state = state,
             scope = scope,
             phoneOrigin = phoneOrigin,
-            openServerLogin = { currentOpenServerLogin.value(it, botPreferences.activeProfile ?: profiles.directory?.defaultProfile) },
+            openServerLogin = { originKey ->
+                currentNavigation.value.workspace =
+                    HermesWorkspace.Settings(
+                        botPreferences.activeProfile ?: profiles.directory?.defaultProfile,
+                        initialSection = ConsolidatedSettingsSection.SERVER_ACCOUNT,
+                        serverToLogin = originKey,
+                    )
+            },
             onFailureHint = { state.hint = it },
         )
     BindListeningTtsEffect(ctx, accountKey, state, wave2, lifecycle::handle401)
@@ -541,9 +586,9 @@ internal fun rememberRootAccountScope(
                     workspaces,
                     resultInbox,
                     readingPositions,
-                    artifactTracker,
+                    parity.artifactTracker,
                 ),
-            onClearSearchMatches = onClearSearchMatches,
+            onClearSearchMatches = { keys, localKeys -> clearSearchRef.get()?.invoke(keys, localKeys) },
         )
     val directoryOwner =
         rememberSessionDirectoryObservationOwner(
@@ -564,7 +609,7 @@ internal fun rememberRootAccountScope(
                 RootDirectoryEnvironment(
                     servers = dashboard.servers,
                     networkRevision = resolveRootNetworkRoute(api.services, network, state.logged).networkRevision,
-                    includeExternalChannels = includeExternalChannels,
+                    includeExternalChannels = directoryFilters.includeExternalChannels,
                     verifiedRoutes = access.verifiedRoutes,
                     forkLinks = forkLinks,
                 ),
@@ -580,7 +625,7 @@ internal fun rememberRootAccountScope(
             markers,
             directoryOwner.directoryRouter,
             resultInbox,
-            onMarkedConversationRead,
+            { currentParity.value.onboardingStore.mastered(GuidanceCue.Unread) },
         )
     val identityHandle =
         remember(appContext, api, accountKey, dashboardAccount, state, prefs, scope, botPreferences) {
@@ -629,6 +674,7 @@ internal fun rememberRootAccountScope(
             accountLibrary,
             scheduledDrafts,
             templates,
+            attachmentIntake,
         ) {
             CollaborationStoresHandle(
                 groups,
@@ -640,6 +686,7 @@ internal fun rememberRootAccountScope(
                 accountLibrary,
                 scheduledDrafts,
                 templates,
+                attachmentIntake,
             )
         }
     val observerResources =

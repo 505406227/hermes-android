@@ -1006,11 +1006,46 @@ class RootWorkspaceLayerHostTest {
         val hostClass = Class.forName("app.hermes.android.RootWorkspaceLayerHostKt")
         val methods = hostClass.declaredMethods.filter { it.name == "RootWorkspaceLayerHost" }
         assertTrue(methods.isNotEmpty())
+        val requiredParams =
+            setOf(
+                "app.hermes.android.AccountIdentityHandle",
+                "app.hermes.android.WorkspaceSessionHandle",
+                "app.hermes.android.DirectoryReadHandle",
+                "app.hermes.android.CollaborationStoresHandle",
+                "app.hermes.android.MainActivity",
+                "app.hermes.android.RootHomeNavigationOwner",
+                "app.hermes.android.RootForkHost",
+                "app.hermes.android.RootResultAndInboxHost",
+                "app.hermes.android.GroupAndWorkgroupState",
+                "app.hermes.android.WorkspaceTaskPreviewController",
+                "app.hermes.android.RootMessageFeedController",
+                "app.hermes.android.RootForegroundHandoffHost",
+            )
+        val forbiddenParams =
+            setOf(
+                "app.hermes.android.RootAccountRuntime",
+                "app.hermes.android.MobileNavigation",
+                "app.hermes.android.ScheduleNavigation",
+                "app.hermes.android.SessionNavigationCoordinator",
+                "app.hermes.android.ParityRootState",
+                "app.hermes.android.DashboardSessions",
+                "app.hermes.android.LoginTabs",
+                "app.hermes.android.HermesThemePreferences",
+                "app.hermes.android.ParallelPlanSubmitter",
+                "app.hermes.android.ApprovalJobSelectionStore",
+                "app.hermes.android.AgentQuickPanelNavigationActions",
+                "app.hermes.android.LibraryActions",
+                "java.util.Set",
+            )
         methods.forEach { method ->
             assertFalse(method.parameterTypes.any { it == Boolean::class.javaPrimitiveType })
-            assertFalse(method.parameterTypes.any { it.name == "app.hermes.android.RootAccountRuntime" })
-            assertTrue(method.parameterTypes.any { it.name == "app.hermes.android.AccountIdentityHandle" })
-            assertTrue(method.parameterTypes.any { it.name == "app.hermes.android.WorkspaceSessionHandle" })
+            val paramNames = method.parameterTypes.map { it.name }.toSet()
+            requiredParams.forEach { expected ->
+                assertTrue("Expected $expected on RootWorkspaceLayerHost", expected in paramNames)
+            }
+            forbiddenParams.forEach { forbidden ->
+                assertFalse("Unexpected $forbidden on RootWorkspaceLayerHost", forbidden in paramNames)
+            }
         }
         assertTrue(hostClass.declaredMethods.none { it.name == "RootWorkspaceLayerHost\$default" })
         assertTrue(runCatching { Class.forName("app.hermes.android.WorkspaceDirectoryLocals") }.isFailure)

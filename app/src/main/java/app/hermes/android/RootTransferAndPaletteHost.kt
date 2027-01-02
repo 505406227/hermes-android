@@ -461,23 +461,15 @@ internal fun RootTransferDestinationOverlay(
     identity: AccountIdentityHandle,
     workspace: WorkspaceSessionHandle,
     collaboration: CollaborationStoresHandle,
-    sessionNavigation: SessionNavigationCoordinator,
-    scheduleNavigation: ScheduleNavigation,
-    libraryActions: LibraryActions,
-    attachmentIntake: AttachmentIntake,
+    activity: MainActivity,
+    homeNav: RootHomeNavigationOwner,
+    firstQuestionUi: FirstQuestionPlacementUi,
     sharedContent: SharedContentInbox?,
-    currentAssistDraft: () -> PhoneAssistDraft?,
-    clearAssistDraft: () -> Unit,
-    showFirstQuestion: Boolean,
-    firstQuestionHost: FirstQuestionPlacementState,
     currentRoom: HostedGroupRoom?,
-    isSameDashboardAccount: () -> Boolean,
-    canReadAssistPage: () -> Boolean,
-    shareAccountLabel: () -> String,
     privateDraftRecipient: (String) -> PrivateDraftRecipient?,
-    revealDestinationChat: () -> Unit,
 ) {
     val state = identity.state
+    val dashboardAccount = identity.dashboardAccount
     val profiles = workspace.profiles
     val sprint = workspace.sprint
     val wave2 = workspace.wave2
@@ -487,9 +479,18 @@ internal fun RootTransferDestinationOverlay(
     val botPreferences = identity.botPreferences
     val persistence = workspace.persistence
     val attachmentStore = collaboration.attachmentStore
+    val attachmentIntake = collaboration.attachmentIntake
     val accountLibrary = collaboration.accountLibrary
+    val sessionNavigation = homeNav.sessionNavigation
+    val scheduleNavigation = homeNav.scheduleNavigation
+    val libraryActions = homeNav.libraryActions()
     val minimal = botPreferences.activeMode == UsageMode.Minimal
     val scope = identity.scope
+
+    fun currentAssistDraft(): PhoneAssistDraft? = activity.assistDraft
+
+    fun revealDestinationChat() = homeNav.revealDestinationChat()
+
     val pageDraft = currentAssistDraft()
     val forwarded = accountLibrary.pendingDraft
     val selectedTransfer = forwarded?.takeIf { pageDraft == null && !minimal && it.available(libraryActions) }
@@ -508,7 +509,7 @@ internal fun RootTransferDestinationOverlay(
         remember(pageDraft) {
             pageDraft?.let { draft ->
                 MobilePageDestination(draft) {
-                    if (currentAssistDraft() === draft) clearAssistDraft()
+                    if (currentAssistDraft() === draft) activity.assistDraft = null
                 }
             }
         }
@@ -517,7 +518,7 @@ internal fun RootTransferDestinationOverlay(
     fun allowedRecipient(profile: String?) =
         profile != null &&
             taskAccess.owner(profile) != null &&
-            isSameDashboardAccount()
+            (dashboardAccount == null || activity.dashboard.account === dashboardAccount)
 
     fun shareDirectory() = ShareDirectorySnapshot(state, sprint.archivedEntries.values.flatten())
 
@@ -584,7 +585,9 @@ internal fun RootTransferDestinationOverlay(
             ) == true
         }
         if (currentAssistDraft() !== pageDraft || batch !== page.batch || !canShareInto(target)) return false
-        if (!canReadAssistPage()) {
+        if (dashboardAccount != null &&
+            (activity.dashboard.account !== dashboardAccount || !PhoneAssist.policy(activity).canRead)
+        ) {
             page.dismiss()
             state.hint = "已关闭页面读取"
             return false
@@ -722,8 +725,8 @@ internal fun RootTransferDestinationOverlay(
         state,
         attachmentStore,
         library = selectedTransfer,
-        showFirstQuestion = showFirstQuestion,
-        postponeFirstQuestion = firstQuestionHost::postpone,
+        showFirstQuestion = firstQuestionUi.showPicker(),
+        postponeFirstQuestion = firstQuestionUi.host::postpone,
         cancelLibrary = {
             selectedTransfer?.let(accountLibrary::clearPendingDraft)
         },
@@ -746,7 +749,7 @@ internal fun RootTransferDestinationOverlay(
         access = taskAccess,
         intake = attachmentIntake,
         groupScope = groups::attachmentScope,
-        server = shareAccountLabel(),
+        server = firstQuestionUi.shareAccountLabel(),
         onNew = ::placeNew,
         onLocal = ::placePrivate,
         onRemote = { entry, batch ->

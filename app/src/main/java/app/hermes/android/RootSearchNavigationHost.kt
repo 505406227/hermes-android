@@ -386,14 +386,15 @@ internal fun RootTopSearchDropdownHost(
 
 @Composable
 internal fun rememberRootSearchNavigationHost(
-    searchState: RootSearchNavigationState,
     identity: AccountIdentityHandle,
     workspace: WorkspaceSessionHandle,
     directory: DirectoryReadHandle,
-    sessionNavigation: SessionNavigationCoordinator,
-    inboxState: RootResultAndInboxState,
-    revealDestinationChat: () -> Unit,
+    homeNav: RootHomeNavigationOwner,
 ): RootSearchNavigationHost {
+    val searchState = homeNav.searchState
+    val sessionNavigation = homeNav.sessionNavigation
+    val inboxState = homeNav.inboxState
+    val revealDestinationChat = homeNav::revealDestinationChat
     val api = identity.api
     val accountKey = identity.accountKey
     val state = identity.state

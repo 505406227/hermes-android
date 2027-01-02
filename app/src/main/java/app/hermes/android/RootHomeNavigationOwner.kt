@@ -10,6 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalResources
@@ -192,7 +193,7 @@ internal fun continuePendingStandardMode(
 
 @Stable
 internal class RootHomeNavigationOwner(
-    private val state: ChatState,
+    internal val state: ChatState,
     internal val navigation: MobileNavigation,
     internal val scheduleNavigation: ScheduleNavigation,
     internal val searchState: RootSearchNavigationState,
@@ -210,11 +211,58 @@ internal class RootHomeNavigationOwner(
     private val switchTo: (String) -> Unit,
     private val revealDestinationChat: () -> Unit,
     private val notifyKanbanIssue: (Int) -> Unit,
+    val motion: SlidingMotion =
+        SlidingMotion(
+            initial = navigation.tab.ordinal,
+            scope = scope,
+            reduced = mutableStateOf(true),
+            external = mutableStateOf(null),
+        ),
 ) {
     private val minimal: Boolean
         get() = botPreferences.activeMode == UsageMode.Minimal
 
+    private var cachedLibraryMinimal: Boolean? = null
+    private var cachedLibraryActions: LibraryActions? = null
+
+    fun leaveFork() = leaveFork.invoke()
+
     fun revealDestinationChat() = revealDestinationChat.invoke()
+
+    fun libraryActions(): LibraryActions {
+        val currentMinimal = minimal
+        val existing = cachedLibraryActions
+        if (existing != null && cachedLibraryMinimal == currentMinimal) return existing
+        return buildRootLibraryActions(
+            accountLibrary = accountLibrary,
+            parity = parity,
+            taskAccess = taskAccess,
+            minimal = currentMinimal,
+            openGroup = sessionNavigation::openGroup,
+            inboxState = inboxState,
+            revealDestinationChat = ::revealDestinationChat,
+            sessionNavigation = sessionNavigation,
+        ).also {
+            cachedLibraryMinimal = currentMinimal
+            cachedLibraryActions = it
+        }
+    }
+
+    fun isShellCovered(overlayOpen: Boolean): Boolean =
+        navigation.settingsOrigin?.selecting == true ||
+            overlayOpen ||
+            parity.review != null ||
+            inboxState.openResult != null ||
+            wave2.splitState.activePane != null ||
+            (minimal && navigation.workspace == null)
+
+    fun allowsShellShortcuts(hasPendingReview: Boolean): Boolean =
+        !hasPendingReview &&
+            !parity.commandPaletteController.visible &&
+            parity.review == null &&
+            parity.stopRequest == null &&
+            parity.errorRecoveryController.activeReport == null &&
+            (navigation.page != HomePage.Chat || state.current.composerEditor.composition == null)
 
     private fun actionLabel(
         @StringRes resId: Int,
@@ -340,12 +388,7 @@ internal class RootHomeNavigationOwner(
     }
 
     @Composable
-    fun BackToMessagesHandler(
-        multiSelectDeleteMode: Boolean,
-        workspace: HermesWorkspace?,
-        drawer: DrawerState,
-        groupWorkgroup: GroupAndWorkgroupState,
-    ) {
+    fun BackToMessagesHandler(groupWorkgroup: GroupAndWorkgroupState) {
         BackHandler(
             navigation.page == HomePage.Chat &&
                 (
@@ -353,8 +396,8 @@ internal class RootHomeNavigationOwner(
                         !minimal &&
                         searchState.paletteConversation === state.current
                 ) &&
-                !multiSelectDeleteMode &&
-                workspace == null &&
+                navigation.settingsOrigin?.selecting != true &&
+                navigation.workspace == null &&
                 !drawer.isOpen &&
                 !groupWorkgroup.hasBackBlockingSheet,
         ) { backToMessages() }
@@ -386,18 +429,15 @@ internal class RootHomeNavigationOwner(
 
     @Composable
     fun KeyboardAdjacentNavigationEffect(
-        uiAuth: Int,
-        session: SessionState,
-        currentFeedProvider: () -> List<MessageFeedRow>,
+        target: ActiveChatSessionTarget,
+        feedController: RootMessageFeedController,
         hasPendingReview: () -> Boolean,
-        saveReadingPositionNow: (SessionState) -> Unit,
-        openMessage: (MessageFeedRow) -> Unit,
     ) {
-        val latestFeed by rememberUpdatedState(currentFeedProvider)
+        val latestFeed by rememberUpdatedState(feedController.feed)
         val latestHasPendingReview by rememberUpdatedState(hasPendingReview)
-        val latestSaveReadingPositionNow by rememberUpdatedState(saveReadingPositionNow)
-        val latestOpenMessage by rememberUpdatedState(openMessage)
-        LaunchedEffect(navigation, session) {
+        val latestSaveReadingPositionNow by rememberUpdatedState(access::saveReadingPositionNow)
+        val latestOpenMessage by rememberUpdatedState(feedController.openMessage)
+        LaunchedEffect(navigation, target.session) {
             navigation.clearAdjacent()
         }
         LaunchedEffect(navigation.adjacentRequest) {
@@ -405,9 +445,9 @@ internal class RootHomeNavigationOwner(
                 minimal = minimal,
                 state = state,
                 navigation = navigation,
-                session = session,
-                currentFeed = latestFeed(),
-                ownsKeyboard = { chatOwnsKeyboard(uiAuth, session, latestHasPendingReview) },
+                session = target.session,
+                currentFeed = latestFeed,
+                ownsKeyboard = { chatOwnsKeyboard(target.capturedAuth, target.session, latestHasPendingReview) },
                 saveReadingPositionNow = latestSaveReadingPositionNow,
                 openMessage = latestOpenMessage,
             )
@@ -515,6 +555,8 @@ internal fun rememberRootHomeNavigationOwner(
     val taskAccess = workspace.taskAccess
     val wave2 = workspace.wave2
     val access = workspace.access
+    BindMultiSelectDrawerEffect(navigation.settingsOrigin?.selecting == true, drawer)
+    val motion = rememberSlidingMotion(navigation.tab.ordinal)
     val latestLeaveFork by rememberUpdatedState(leaveFork)
     val latestRevealDestinationChat by rememberUpdatedState(revealDestinationChat)
     return remember(
@@ -533,6 +575,7 @@ internal fun rememberRootHomeNavigationOwner(
         drawer,
         inboxState,
         scope,
+        motion,
     ) {
         RootHomeNavigationOwner(
             state = state,
@@ -556,6 +599,7 @@ internal fun rememberRootHomeNavigationOwner(
                 val localized = activity.forHermesLocale(activity.localeManager.effectiveLocale.value).resources
                 Toast.makeText(activity, localized.getString(reason), Toast.LENGTH_SHORT).show()
             },
+            motion = motion,
         )
     }
 }

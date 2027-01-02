@@ -1157,6 +1157,7 @@ internal class WorkgroupMeetingController(
         suggested: WorkgroupProposal?,
         currentRoomSlot: String?,
     ): WorkgroupInviteSession? {
+        if (!appState.logged || appState.authGeneration != groupState.sheets.authGeneration) return null
         val linked = workgroupStore.destination(origin.key)
         if (linked != null && origin.editing == null) {
             val existing = groups.roomForDraft(linked)
@@ -1501,7 +1502,6 @@ internal fun CurrentGroupRoomSheetsHost(
     session: SessionState,
     currentRoom: HostedGroupRoom?,
     memberApprovalState: GroupMemberApprovalState,
-    approvalActive: Boolean,
     openMemberApproval: (HostedGroupMember) -> Unit,
     onNewChat: () -> Unit,
 ) {
@@ -1710,7 +1710,7 @@ internal fun CurrentGroupRoomSheetsHost(
     }
 
     memberApprovalState.current
-        ?.takeIf { approvalActive && canDisplayProfile(it.member.profile) }
+        ?.takeIf { memberApprovalState.isActive() && canDisplayProfile(it.member.profile) }
         ?.let { active ->
             MemberApprovalSheet(
                 profiles,
@@ -1722,4 +1722,134 @@ internal fun CurrentGroupRoomSheetsHost(
                 memberApprovalState.dismiss(active)
             }
         }
+}
+
+@Stable
+internal class RootGroupWorkgroupOwner(
+    val groupState: GroupAndWorkgroupState,
+    val showMeeting: (WorkgroupOrigin, WorkgroupProposal?) -> Unit,
+    val openMemberApproval: (HostedGroupMember) -> Unit,
+    val hasPendingOverlay: () -> Boolean,
+    internal val meetingController: WorkgroupMeetingController,
+    internal val memberApprovalState: GroupMemberApprovalState,
+)
+
+@Composable
+internal fun rememberRootGroupWorkgroupOwner(
+    groupState: GroupAndWorkgroupState,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    collaboration: CollaborationStoresHandle,
+    sessionNavigation: SessionNavigationCoordinator,
+    revealDestinationChat: () -> Unit,
+): RootGroupWorkgroupOwner {
+    val state = identity.state
+    val session = state.current
+    val currentRoomSlot = workspace.access.roomSlot(session)
+    val currentRoom = currentRoomSlot?.let(collaboration.groups::roomForDraft)
+    val meetingController =
+        rememberWorkgroupMeetingController(
+            groupState = groupState,
+            identity = identity,
+            workspace = workspace,
+            collaboration = collaboration,
+            sessionNavigation = sessionNavigation,
+            revealDestinationChat = revealDestinationChat,
+        )
+    GroupRoomSheetSyncEffect(
+        groupState = groupState,
+        appState = state,
+        currentRoom = currentRoom,
+        groups = collaboration.groups,
+        canDisplayProfile = workspace.access::canDisplayProfile,
+    )
+    val memberApprovalState =
+        rememberGroupMemberApprovalState(workspace.profiles, currentRoom?.key) { hint ->
+            state.hint = hint
+        }
+    val latestWorkspace by rememberUpdatedState(workspace)
+    val latestCollaboration by rememberUpdatedState(collaboration)
+    val latestIdentity by rememberUpdatedState(identity)
+    val latestCurrentRoom by rememberUpdatedState(currentRoom)
+    val latestCurrentRoomSlot by rememberUpdatedState(currentRoomSlot)
+    val latestSession by rememberUpdatedState(session)
+    return remember(groupState, meetingController, memberApprovalState) {
+        RootGroupWorkgroupOwner(
+            groupState = groupState,
+            showMeeting = { origin, suggested ->
+                meetingController.showMeeting(
+                    origin,
+                    suggested,
+                    latestWorkspace.access.roomSlot(latestIdentity.state.current),
+                )
+            },
+            openMemberApproval = { member ->
+                memberApprovalState.openForSession(
+                    member = member,
+                    activeRoom = latestCurrentRoom,
+                    slot = latestCurrentRoomSlot,
+                    groups = latestCollaboration.groups,
+                    taskAccess = latestWorkspace.taskAccess,
+                    state = latestIdentity.state,
+                    session = latestSession,
+                )
+            },
+            hasPendingOverlay = {
+                groupState.hasPendingOverlay || memberApprovalState.memberId != null
+            },
+            meetingController = meetingController,
+            memberApprovalState = memberApprovalState,
+        )
+    }
+}
+
+@Composable
+internal fun RootGroupAndWorkgroupOverlaysHost(
+    owner: RootGroupWorkgroupOwner,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    collaboration: CollaborationStoresHandle,
+    turnCommands: RootTurnCommands,
+    session: SessionState,
+    currentRoom: HostedGroupRoom?,
+    sessionOpener: WorkspaceSessionOpener,
+    onNewChat: () -> Unit,
+    revealDestinationChat: () -> Unit,
+) {
+    CollaborationOverlaysHost(
+        groupState = owner.groupState,
+        identity = identity,
+        workspace = workspace,
+        groups = collaboration.groups,
+        workgroupStore = collaboration.workgroupStore,
+        turnCommands = turnCommands,
+        session = session,
+        sessionOpener = sessionOpener,
+        revealDestinationChat = revealDestinationChat,
+    )
+    WorkgroupInviteHost(
+        groupState = owner.groupState,
+        meetingController = owner.meetingController,
+        state = identity.state,
+        profiles = workspace.profiles,
+        access = workspace.access,
+        groups = collaboration.groups,
+        workgroupStore = collaboration.workgroupStore,
+        attachmentStore = collaboration.attachmentStore,
+        session = session,
+    )
+    CurrentGroupRoomSheetsHost(
+        groupState = owner.groupState,
+        state = identity.state,
+        profiles = workspace.profiles,
+        access = workspace.access,
+        lifecycle = workspace.lifecycle,
+        groups = collaboration.groups,
+        groupPeers = collaboration.groupPeers,
+        session = session,
+        currentRoom = currentRoom,
+        memberApprovalState = owner.memberApprovalState,
+        openMemberApproval = owner.openMemberApproval,
+        onNewChat = onNewChat,
+    )
 }

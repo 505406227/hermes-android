@@ -821,20 +821,19 @@ internal class TurnOrchestrator(
     connectPorts: TurnConnectPorts,
     dispatchPorts: TurnDispatchPorts,
 ) {
-    lateinit var settlement: TurnSettlementController
-        private set
-    lateinit var connect: TurnConnectController
-        private set
-    lateinit var dispatch: TurnDispatchController
-        private set
+    val settlement: TurnSettlementController
+    val connect: TurnConnectController
+    val dispatch: TurnDispatchController
 
     init {
+        var connectTarget: TurnConnectController? = null
         settlement =
             TurnSettlementController(
                 access = access,
                 ports = settlementPorts,
                 connectNative = { s, turn, retrySubmission ->
-                    connect.connectNative(s, turn, retrySubmission = retrySubmission)
+                    checkNotNull(connectTarget) { "TurnConnectController not yet initialized" }
+                        .connectNative(s, turn, retrySubmission = retrySubmission)
                 },
             )
         connect =
@@ -843,6 +842,7 @@ internal class TurnOrchestrator(
                 ports = connectPorts,
                 settlement = settlement,
             )
+        connectTarget = connect
         dispatch =
             TurnDispatchController(
                 access = access,

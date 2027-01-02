@@ -242,18 +242,20 @@ internal fun GuidanceDriver(host: GuidanceHost) {
 
 @Composable
 internal fun rememberRootGuidanceHost(
-    state: ChatState,
-    profiles: BotProfileStore,
-    wave2: Wave2WorkspaceController,
-    parity: ParityRootState,
-    navigation: MobileNavigation,
-    session: SessionState,
-    currentRoom: HostedGroupRoom?,
-    showSessionHistory: Boolean,
-    multiSelectDeleteMode: Boolean,
-    inboxState: RootResultAndInboxState,
+    workspaceHandle: WorkspaceSessionHandle,
+    homeNav: RootHomeNavigationOwner,
+    activeTarget: ActiveChatSessionTarget,
     hasPendingReview: () -> Boolean,
 ): GuidanceHost {
+    val state = homeNav.state
+    val profiles = workspaceHandle.profiles
+    val wave2 = workspaceHandle.wave2
+    val parity = homeNav.parity
+    val navigation = homeNav.navigation
+    val inboxState = homeNav.inboxState
+    val session = activeTarget.session
+    val currentRoom = activeTarget.room
+    val showSessionHistory = activeTarget.showSessionHistory
     val guideRequests by parity.serverRequestRouter.pendingRequests.collectAsState()
     val guideEligible by rememberUpdatedState<() -> Boolean> {
         state.logged &&
@@ -261,7 +263,7 @@ internal fun rememberRootGuidanceHost(
             profiles.directoryVerified &&
             showSessionHistory &&
             (navigation.workspace == null || navigation.atRoot) &&
-            !multiSelectDeleteMode &&
+            navigation.settingsOrigin?.selecting != true &&
             !hasPendingReview() &&
             inboxState.requestedPrompt == null &&
             state.hint == null &&

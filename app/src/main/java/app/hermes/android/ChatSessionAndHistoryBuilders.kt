@@ -192,3 +192,19 @@ internal fun buildChatTranscriptToolsSlice(
             )
         },
     )
+
+internal fun handleChatReplyJump(
+    target: ActiveChatSessionTarget,
+    location: TimelineLocation,
+    timelineReading: TimelineReading,
+    inboxState: RootResultAndInboxState,
+) {
+    if (target.canReadHistoryNow() &&
+        location.belongsTo(target.session)
+    ) {
+        if (location.reply?.message?.author != "user") {
+            timelineReading.navigator.questionsOnlyReadingMode = false
+        }
+        inboxState.requestLocation(location)
+    }
+}

@@ -1,8 +1,12 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.lifecycle.Lifecycle
 
 @Stable
 internal class ActiveChatSessionTarget(
@@ -283,3 +287,179 @@ internal fun rememberActiveChatSessionTarget(
             accessRevision = accessRevision,
         )
     }
+
+@Stable
+internal class ChatDraftTargets(
+    val destination: ReferenceTarget?,
+    val referenceControls: ConversationReferences,
+    val voiceAction: VoiceCaptureAction?,
+)
+
+@Composable
+internal fun rememberChatDraftTargets(
+    target: ActiveChatSessionTarget,
+    port: ChatInputTaskPort,
+    homeNav: RootHomeNavigationOwner,
+    lifecycle: Lifecycle,
+    turnCommands: RootTurnCommands,
+): ChatDraftTargets {
+    val (destination, referenceControls) =
+        rememberBoundConversationReferences(
+            target = target,
+            port = port,
+            navigation = homeNav.navigation,
+            sessionNavigation = homeNav.sessionNavigation,
+        )
+    val voiceAction =
+        rememberBoundVoiceInput(
+            target = target,
+            port = port,
+            lifecycle = lifecycle,
+            navigation = homeNav.navigation,
+            drawerOpen = homeNav.drawer.isOpen,
+            attachmentIntake = port.attachmentIntake,
+            turnCommands = turnCommands,
+        )
+    return remember(destination, referenceControls, voiceAction) {
+        ChatDraftTargets(
+            destination = destination,
+            referenceControls = referenceControls,
+            voiceAction = voiceAction,
+        )
+    }
+}
+
+@Stable
+internal class RootActiveChatPrep(
+    val target: ActiveChatSessionTarget,
+    val authority: ChatSessionAuthoritySnapshot,
+    val controlSync: RootChatControlSync,
+    val readingSession: RootReadingSession,
+    val webDraft: WebDraftDelivery?,
+    val mixedForkHistory: Boolean,
+    val fallbackBotProfile: String?,
+    val revealQuestion: (TimelineLocation?) -> Unit,
+)
+
+@Composable
+internal fun rememberRootActiveChatPrep(
+    sessionControl: ChatSessionControlPort,
+    readingRestore: ChatReadingRestorePort,
+    inputTask: ChatInputTaskPort,
+    coldStartRestore: ColdStartRestoreCoordinator,
+    lifecycle: Lifecycle,
+    chatConnections: Map<String, Long>,
+    onRequestLocation: (TimelineLocation) -> Unit,
+    resources: () -> Resources,
+): RootActiveChatPrep {
+    val state = readingRestore.state
+    val session = state.current
+    val uiAuth = state.authGeneration
+    val historyVisibility =
+        computeSessionHistoryVisibility(
+            session,
+            readingRestore.historyLoader,
+            readingRestore.access,
+        )
+    val showSessionHistory = historyVisibility.showSessionHistory
+    val showVerifiedHistory = historyVisibility.showVerifiedHistory
+    RootSessionHistorySyncEffects(
+        port = readingRestore,
+        session = session,
+        coldStartRestore = coldStartRestore,
+        visibility = historyVisibility,
+    )
+    val currentRoomSlot = readingRestore.access.roomSlot(session)
+    val currentRoom = currentRoomSlot?.let(readingRestore.groups::roomForDraft)
+    val activeChatProfile = session.botProfile ?: sessionControl.profiles.directory?.defaultProfile
+    val chatConnection = activeChatProfile?.let(chatConnections::get)
+    val controlSync =
+        rememberRootChatControlSync(
+            lifecycle = lifecycle,
+            port = sessionControl,
+            directoryOwner = readingRestore.directoryOwner,
+            session = session,
+            activeChatProfile = activeChatProfile,
+            currentRoom = currentRoom,
+            showSessionHistory = showSessionHistory,
+            showVerifiedHistory = showVerifiedHistory,
+            chatConnection = chatConnection,
+            resources = resources,
+        )
+    val readingSession =
+        rememberRootReadingSession(
+            port = readingRestore,
+            session = session,
+            currentRoom = currentRoom,
+            currentRoomSlot = currentRoomSlot,
+            visibility = historyVisibility,
+            resources = resources,
+        )
+    val authority =
+        resolveChatSessionAuthority(
+            port = sessionControl,
+            session = session,
+            currentRoom = currentRoom,
+            uiAuth = uiAuth,
+            showVerifiedHistory = showVerifiedHistory,
+            showSessionHistory = showSessionHistory,
+            activeChatProfile = activeChatProfile,
+        )
+    val target =
+        rememberActiveChatSessionTarget(
+            state = state,
+            session = session,
+            capturedAuth = uiAuth,
+            profile = activeChatProfile,
+            room = currentRoom,
+            minimal = sessionControl.botPreferences.activeMode == UsageMode.Minimal,
+            showVerifiedHistory = showVerifiedHistory,
+            showSessionHistory = showSessionHistory,
+            isPrivateAuthority = authority.isPrivateAuthority,
+            access = readingRestore.access,
+            historyLoader = readingRestore.historyLoader,
+            roomSlot = currentRoomSlot,
+            transcriptAvailable = readingSession.transcriptAvailable,
+        )
+    val webDraft =
+        rememberWebDraftDelivery(
+            readingRestore.accountKey,
+            state,
+            session,
+            readingRestore.taskAccess,
+            inputTask.attachmentIntake,
+        )
+    val fallbackBotProfile =
+        currentRoom?.profile
+            ?: session.botProfile
+            ?: sessionControl.access.nextRoute()
+            ?: sessionControl.profiles.directory?.defaultProfile
+    val currentOnRequestLocation by rememberUpdatedState(onRequestLocation)
+    val revealQuestion: (TimelineLocation?) -> Unit =
+        remember(readingSession.timelineReading) {
+            { location: TimelineLocation? ->
+                readingSession.timelineReading.revealQuestion(location) { currentOnRequestLocation(it) }
+            }
+        }
+    return remember(
+        target,
+        authority,
+        controlSync,
+        readingSession,
+        webDraft,
+        historyVisibility.mixedForkHistory,
+        fallbackBotProfile,
+        revealQuestion,
+    ) {
+        RootActiveChatPrep(
+            target = target,
+            authority = authority,
+            controlSync = controlSync,
+            readingSession = readingSession,
+            webDraft = webDraft,
+            mixedForkHistory = historyVisibility.mixedForkHistory,
+            fallbackBotProfile = fallbackBotProfile,
+            revealQuestion = revealQuestion,
+        )
+    }
+}

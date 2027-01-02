@@ -1,7 +1,9 @@
 package app.hermes.android
 
 import android.content.SharedPreferences
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import org.json.JSONObject
@@ -11,12 +13,14 @@ internal class BubbleTarget(
     val session: SessionState,
 ) {
     private val profile = session.botProfile
+    private val accessRevision = session.accessRevision
     private var stored = session.historySessionId
     private var liveId = session.sessionId
 
     fun matches(candidate: SessionState?): Boolean {
         if (candidate !== session ||
             session.botProfile != profile ||
+            session.accessRevision != accessRevision ||
             profile.isNullOrBlank() ||
             session.directoryViewOnly ||
             session.hostedRoomKey != null ||
@@ -233,4 +237,143 @@ internal suspend fun deliverBubbleText(
         }
     }
     return true
+}
+
+internal fun isChatBubbleAllowed(
+    target: ActiveChatSessionTarget,
+    candidate: SessionState,
+    groups: HostedGroups,
+    currentDashboardAccount: DashboardAccount?,
+    expectedDashboardAccount: DashboardAccount?,
+): Boolean =
+    candidate === target.session &&
+        !target.minimal &&
+        target.isAuthCurrent() &&
+        candidate.accessRevision == target.accessRevision &&
+        candidate.botProfile == target.sessionBotProfile &&
+        expectedDashboardAccount != null &&
+        currentDashboardAccount === expectedDashboardAccount &&
+        target.canChatNow(candidate.botProfile) &&
+        target.canEditTargetNow(candidate) &&
+        !target.isDeniedNow(candidate) &&
+        candidate.hostedRoomKey == null &&
+        candidate.projectStart == null &&
+        candidate.pendingInquiry == null &&
+        target.roomSlotOf(candidate)?.let(groups::roomForDraft) == null
+
+internal suspend fun deliverChatBubbleText(
+    target: ActiveChatSessionTarget,
+    state: ChatState,
+    session: SessionState,
+    text: String,
+    preference: RunningInput,
+    turnCommands: RootTurnCommands,
+): Boolean {
+    fun canDeliver(): Boolean =
+        session === target.session &&
+            !target.minimal &&
+            target.isAuthCurrent() &&
+            session.accessRevision == target.accessRevision &&
+            session.botProfile == target.sessionBotProfile &&
+            session.hostedRoomKey == null &&
+            target.canChatNow(session.botProfile) &&
+            target.canEditTargetNow(session) &&
+            !target.isDeniedNow(session)
+    if (!canDeliver()) return false
+    return deliverBubbleText(
+        session = session,
+        text = text,
+        preference = preference,
+        steer = { turn, card ->
+            steerPrompt(state, session, turn, text, card, allowSend = ::canDeliver)
+        },
+    ) { message ->
+        turnCommands.sendPlainText(
+            session,
+            message,
+            Api.newIdempotencyKey(),
+        )
+    }
+}
+
+@Composable
+internal fun rememberChatBubbleAction(
+    target: ActiveChatSessionTarget,
+    port: ChatInputTaskPort,
+    activity: MainActivity,
+    turnCommands: RootTurnCommands,
+    homeNav: RootHomeNavigationOwner,
+    reads: ConversationReads,
+    localSnapshot: (SessionState) -> UnreadSnapshot,
+): (() -> Unit)? {
+    val session = target.session
+    val dashboardAccount = port.dashboardAccount
+    return key(
+        target.capturedAuth,
+        session.key,
+        target.room?.key,
+        target.accessRevision,
+        target.profile,
+        target.minimal,
+        dashboardAccount,
+    ) {
+        if (!target.minimal && target.room == null && dashboardAccount != null) {
+            rememberBubbleAction(
+                activity,
+                port.state,
+                session,
+                preference = port::runningInput,
+                allowed = { s ->
+                    isChatBubbleAllowed(
+                        target = target,
+                        candidate = s,
+                        groups = port.groups,
+                        currentDashboardAccount = activity.dashboard.account,
+                        expectedDashboardAccount = dashboardAccount,
+                    )
+                },
+                send = { s, text ->
+                    if (!isChatBubbleAllowed(
+                            target = target,
+                            candidate = s,
+                            groups = port.groups,
+                            currentDashboardAccount = activity.dashboard.account,
+                            expectedDashboardAccount = dashboardAccount,
+                        )
+                    ) {
+                        false
+                    } else {
+                        deliverChatBubbleText(
+                            target = target,
+                            state = port.state,
+                            session = s,
+                            text = text,
+                            preference = port.runningInput(),
+                            turnCommands = turnCommands,
+                        )
+                    }
+                },
+                visit = { s ->
+                    if (isChatBubbleAllowed(
+                            target = target,
+                            candidate = s,
+                            groups = port.groups,
+                            currentDashboardAccount = activity.dashboard.account,
+                            expectedDashboardAccount = dashboardAccount,
+                        ) &&
+                        (port.state.sessions[s.key] === s || port.state.composer === s) &&
+                        homeNav.canChangeTab()
+                    ) {
+                        val snapshot = localSnapshot(s)
+                        if (homeNav.sessionNavigation.switchTo(s.key) && port.state.current === s) {
+                            homeNav.revealDestinationChat()
+                            reads.entering(s, snapshot)
+                        }
+                    }
+                },
+            )
+        } else {
+            null
+        }
+    }
 }

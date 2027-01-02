@@ -16,7 +16,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.Dp
 import kotlinx.coroutines.CoroutineScope
 
 @Stable
@@ -38,6 +37,10 @@ internal interface ChatReadingRestorePort {
     val historyLoader: SessionHistoryLoader
     val directoryRouter: DirectorySessionRouter
     val analyticsClient: AnalyticsAndPreviewClient
+    val activeSplitPane: SplitSecondaryPane?
+    val personalAccess: PersonalSessionAccess
+    val persistence: WorkspacePersistenceCoordinator
+    val directoryOwner: SessionDirectoryObservationOwner
 
     fun onUnauthorized(authGeneration: Int)
 }
@@ -58,6 +61,7 @@ internal class ChatReadingSurfaceState(
     val sessionKeys: Set<String>,
     val sessionAccess: ChatSessionAccess,
     val historyPaging: ChatHistoryPaging,
+    val retryHistory: (SessionState) -> Unit,
 )
 
 @Composable
@@ -189,33 +193,33 @@ internal fun evaluateChatReadingAllowed(
         page == HomePage.Chat &&
         isCurrentSession
 
+internal fun shouldShowMinimalPendingGroupBanner(
+    minimal: Boolean,
+    chatHeightDp: Float,
+    hasLiveTurn: Boolean,
+): Boolean = minimal && (chatHeightDp >= 390f || chatHeightDp >= 260f && !hasLiveTurn)
+
 @Composable
 internal fun ColumnScope.ChatReadingAndBannersHost(
-    target: ActiveChatSessionTarget,
+    chatPrep: RootActiveChatPrep,
+    splitChrome: ChatSplitChromeState,
     port: ChatReadingRestorePort,
-    readingSession: RootReadingSession,
     activity: MainActivity,
-    chatHeight: Dp,
-    mixedForkHistory: Boolean,
-    panelVisible: Boolean,
     homeNav: RootHomeNavigationOwner,
-    wave2: Wave2WorkspaceController,
     referenceControls: ConversationReferences,
     mobileActions: MobileActionChat?,
     handoffHost: RootForegroundHandoffHost,
     feedController: RootMessageFeedController,
-    resultAccess: RootResultAndInboxAccess,
-    resultCoordinator: RootResultAndInboxCoordinator,
+    resultHost: RootResultAndInboxHost,
     displayChoice: TranscriptDisplayChoice?,
     hasPendingReview: () -> Boolean,
     onRetryHistory: (SessionState) -> Unit,
-    pendingGroupBanner: @Composable () -> Unit,
-    directoryOwner: SessionDirectoryObservationOwner,
-    personalAccess: PersonalSessionAccess,
-    persistence: WorkspacePersistenceCoordinator,
-    localSnapshot: (SessionState) -> UnreadSnapshot,
     content: @Composable ColumnScope.(ChatReadingSurfaceState) -> Unit,
 ) {
+    val target = chatPrep.target
+    val readingSession = chatPrep.readingSession
+    val resultAccess = resultHost.access
+    val resultCoordinator = resultHost.coordinator
     val session = target.session
     val currentRoom = target.room
     val navigation = homeNav.navigation
@@ -225,7 +229,9 @@ internal fun ColumnScope.ChatReadingAndBannersHost(
     val searchState = homeNav.searchState
     val inboxState = homeNav.inboxState
     val weighted = Modifier.weight(1f)
-    MinimalPendingGroupBanner(target.minimal, chatHeight, session.live != null, pendingGroupBanner)
+    if (shouldShowMinimalPendingGroupBanner(target.minimal, splitChrome.chatHeight.value, session.live != null)) {
+        resultHost.pendingGroupBanner()
+    }
     SessionDeliveryHost(
         session = session,
         room = currentRoom,
@@ -239,14 +245,14 @@ internal fun ColumnScope.ChatReadingAndBannersHost(
                     profiles = port.profiles,
                     accountKey = port.accountKey,
                     sprint = port.sprint,
-                    personalAccess = personalAccess,
-                    persistence = persistence,
-                    directoryOwner = directoryOwner,
+                    personalAccess = port.personalAccess,
+                    persistence = port.persistence,
+                    directoryOwner = port.directoryOwner,
                     canListSessions = port.access::canListSessions,
                     onUnauthorized = port::onUnauthorized,
                     onOpenTarget = { rechecked ->
                         homeNav.sessionNavigation.openLocalEntry(
-                            ConversationReads.Entry(rechecked, localSnapshot(rechecked)),
+                            ConversationReads.Entry(rechecked, feedController.localSnapshot(rechecked)),
                         )
                     },
                 )
@@ -254,7 +260,7 @@ internal fun ColumnScope.ChatReadingAndBannersHost(
         },
     ) {
         val currentDrawerLeaves by rememberUpdatedState(LocalDrawerLeavesChatVisible.current)
-        val panelCoversChat by rememberUpdatedState(panelVisible)
+        val panelCoversChat by rememberUpdatedState(splitChrome.panelVisible)
         val currentMultiSelect by rememberUpdatedState(navigation.settingsOrigin?.selecting == true)
         val currentPendingReview by rememberUpdatedState(hasPendingReview)
         val currentReferenceControls by rememberUpdatedState(referenceControls)
@@ -291,7 +297,7 @@ internal fun ColumnScope.ChatReadingAndBannersHost(
                 panelCoversChat = panelCoversChat,
                 drawerCurrentValue = drawer.currentValue,
                 drawerTargetValue = drawer.targetValue,
-                splitActive = wave2.splitState.activePane != null,
+                splitActive = port.activeSplitPane != null,
                 inGroupRoom = active.room != null,
                 showVerifiedHistory = active.showVerifiedHistory,
                 showSessionHistory = active.showSessionHistory,
@@ -461,12 +467,12 @@ internal fun ColumnScope.ChatReadingAndBannersHost(
             buildChatSessionAccess(
                 target = target,
                 hint = port.state.hint,
-                mixedForkHistory = mixedForkHistory,
+                mixedForkHistory = chatPrep.mixedForkHistory,
                 directoryVerified = port.profiles.directoryVerified,
                 defaultProfile = port.profiles.directory?.defaultProfile,
                 groups = port.groups,
                 onDeviceEngine = port.api.phone != null,
-                availableHeight = chatHeight,
+                availableHeight = splitChrome.chatHeight,
             )
         val historyPaging =
             buildChatHistoryPaging(
@@ -490,6 +496,7 @@ internal fun ColumnScope.ChatReadingAndBannersHost(
                 sessionKeys = sessionKeys,
                 sessionAccess = sessionAccess,
                 historyPaging = historyPaging,
+                retryHistory = onRetryHistory,
             )
         with(this@ChatReadingAndBannersHost) { content(surfaceState) }
     }

@@ -75,38 +75,34 @@ private class WidgetLaunch(
 @Composable
 internal fun WorkspaceWidgetBridge(
     activity: MainActivity,
-    dashboardAccount: DashboardAccount?,
-    profiles: BotProfileStore,
-    access: RootSessionAccessPolicy,
-    minimal: Boolean,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    homeNav: RootHomeNavigationOwner,
     feedController: RootMessageFeedController,
-    inbox: List<InboxItem>,
-    canOpen: () -> Boolean,
-    onMessages: () -> Unit,
-    onNewChat: (String) -> Unit,
+    inboxItems: List<InboxItem>,
     visible: Boolean = true,
 ) {
-    val account = dashboardAccount
+    val account = identity.dashboardAccount
     if (!visible || account == null) return
-    val ready = profiles.directoryVerified
+    val profiles = workspace.profiles
+    val access = workspace.access
+    val minimal = identity.minimal
     val denied = profiles.directoryDenied || profiles.loginExpired
     val preferred = access.nextRoute()
     val bots = feedController.botFilterOptions.filter { access.canChat(it.profile) }
-    val rows = feedController.feed
-    val unread = feedController.totals.count
-    val onOpen = feedController.openMessage
     val owner = account.storage.key
-    val authorized = ready && !denied && activity.dashboard.account === account
+    val authorized = profiles.directoryVerified && !denied && activity.dashboard.account === account
     val labels = if (authorized) bots.associate { it.profile to it.label } else emptyMap()
-    val visibleRows = if (authorized) rows.filter { it.profile in labels && (!minimal || it.room == null) } else emptyList()
-    val effectiveUnread = if (minimal) null else unread
+    val visibleRows =
+        if (authorized) feedController.feed.filter { it.profile in labels && (!minimal || it.room == null) } else emptyList()
+    val effectiveUnread = if (minimal) null else feedController.totals.count
     val display =
         if (authorized) {
             workspaceWidgetState(
                 owner,
                 preferred,
                 labels,
-                widgetConversations(visibleRows, inbox),
+                widgetConversations(visibleRows, inboxItems),
                 minimal,
                 effectiveUnread,
             )
@@ -151,8 +147,15 @@ internal fun WorkspaceWidgetBridge(
         } else {
             null
         }
-    val openMessages by rememberUpdatedState(onMessages)
-    val allowed by rememberUpdatedState(canOpen)
+    val openMessages by rememberUpdatedState<() -> Unit> {
+        homeNav.backToMessages()
+        homeNav.navigateTab(HomeTab.Conversations)
+    }
+    val openNewChat by rememberUpdatedState<(String) -> Unit> { targetProfile ->
+        homeNav.sessionNavigation.openBotDraft(targetProfile, feedController.uiAuth)
+    }
+    val allowed by rememberUpdatedState(homeNav::canChangeTab)
+    val latestOnOpen by rememberUpdatedState(feedController.openMessage)
     LaunchedEffect(launch, authorized, denied, profile, row?.key) {
         // Cold start may restore the roster before the requested row. Wait only for existing UI state.
         if (token != WIDGET_MESSAGES && !denied && profile == null && row == null) delay(5000L)
@@ -160,8 +163,8 @@ internal fun WorkspaceWidgetBridge(
         request = null
         if (!allowed()) return@LaunchedEffect
         when {
-            row != null -> onOpen(row)
-            profile != null -> onNewChat(profile)
+            row != null -> latestOnOpen(row)
+            profile != null -> openNewChat(profile)
             else -> openMessages()
         }
     }

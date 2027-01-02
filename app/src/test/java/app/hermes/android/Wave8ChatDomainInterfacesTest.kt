@@ -74,6 +74,7 @@ class Wave8ChatDomainInterfacesTest {
     private lateinit var state: ChatState
     private lateinit var sprint: SprintWorkspaceController
     private lateinit var groups: HostedGroups
+    private lateinit var organization: SessionOrganization
     private lateinit var personalAccess: PersonalSessionAccess
     private lateinit var taskAccess: TaskAccess
     private lateinit var access: RootSessionAccessPolicy
@@ -107,6 +108,7 @@ class Wave8ChatDomainInterfacesTest {
                 { state.logged },
             )
         groups = HostedGroups(device, account) { error("No gateway") }
+        organization = SessionOrganization(device.accountPreferences("shelves", account)) { emptySet() }
         personalAccess = PersonalSessionAccess(prefs, recoverSources = { emptySet() })
         taskAccess = TaskAccess(api, state, profiles, sprint, personalAccess)
         access =
@@ -174,7 +176,7 @@ class Wave8ChatDomainInterfacesTest {
             crossesForkBoundary = historyLoader::crossesForkBoundary,
         )
 
-    private inner class FakeChatSplitTopBarPort(
+    private inner class FakeChatSessionControlPort(
         override val chatContracts: Map<String, NativeChatContract> =
             mapOf(profile to NativeChatContract.SessionAuthority),
         override val capabilitySnapshots: Map<String, ProfileCapabilitySnapshot> = emptyMap(),
@@ -184,13 +186,7 @@ class Wave8ChatDomainInterfacesTest {
         private val fingerprintProvider: (String) -> TranscriptFingerprint = { key ->
             TranscriptFingerprint(key, 100L, 2)
         },
-        private val statusProvider: (SessionState, NativeSessionActivity?) -> SessionDisplayStatus = { _, _ ->
-            SessionDisplayStatus.Idle
-        },
-        private val indexProvider: () -> SessionIdentityIndex = {
-            SessionIdentityIndex.from(state.directory)
-        },
-    ) : ChatSplitTopBarPort {
+    ) : ChatSessionControlPort {
         override val state: ChatState get() = this@Wave8ChatDomainInterfacesTest.state
         override val scope: CoroutineScope get() = this@Wave8ChatDomainInterfacesTest.state.appScope
         override val profiles: BotProfileStore get() = this@Wave8ChatDomainInterfacesTest.profiles
@@ -198,14 +194,6 @@ class Wave8ChatDomainInterfacesTest {
         override val taskAccess: TaskAccess get() = this@Wave8ChatDomainInterfacesTest.taskAccess
         override val access: RootSessionAccessPolicy get() = this@Wave8ChatDomainInterfacesTest.access
         override val botPreferences: BotProfilePreferences get() = this@Wave8ChatDomainInterfacesTest.botPreferences
-        override val accountKey: String get() = this@Wave8ChatDomainInterfacesTest.account
-        override val dashboardAccount: DashboardAccount? get() = null
-        override val groups: HostedGroups get() = this@Wave8ChatDomainInterfacesTest.groups
-        override val wave2: Wave2WorkspaceController get() = error("Unused in pure test")
-        override val organization: SessionOrganization get() = error("Unused in pure test")
-        override val accountLibrary: AccountLibrary get() = error("Unused in pure test")
-        override val scheduledDrafts: ScheduledDraftStore get() = error("Unused in pure test")
-        override val cronClientKey: Any get() = this
 
         override fun refreshCapabilities(
             targetProfile: String?,
@@ -222,9 +210,26 @@ class Wave8ChatDomainInterfacesTest {
 
         override fun historyFingerprint(key: String): TranscriptFingerprint = fingerprintProvider(key)
 
-        override fun onUnauthorized(authGen: Int) = Unit
-
         override fun hermesFeatures(): HermesFeatures = HermesFeatures()
+
+        override fun onUnauthorized(authGen: Int) = Unit
+    }
+
+    private inner class FakeChatTopBarChromePort(
+        private val statusProvider: (SessionState, NativeSessionActivity?) -> SessionDisplayStatus = { _, _ ->
+            SessionDisplayStatus.Idle
+        },
+        private val indexProvider: () -> SessionIdentityIndex = {
+            SessionIdentityIndex.from(state.directory)
+        },
+    ) : ChatTopBarChromePort {
+        override val state: ChatState get() = this@Wave8ChatDomainInterfacesTest.state
+        override val scope: CoroutineScope get() = this@Wave8ChatDomainInterfacesTest.state.appScope
+        override val profiles: BotProfileStore get() = this@Wave8ChatDomainInterfacesTest.profiles
+        override val access: RootSessionAccessPolicy get() = this@Wave8ChatDomainInterfacesTest.access
+        override val taskAccess: TaskAccess get() = this@Wave8ChatDomainInterfacesTest.taskAccess
+        override val groups: HostedGroups get() = this@Wave8ChatDomainInterfacesTest.groups
+        override val organization: SessionOrganization get() = this@Wave8ChatDomainInterfacesTest.organization
 
         override fun directoryIdentityIndex(): SessionIdentityIndex = indexProvider()
 
@@ -232,29 +237,6 @@ class Wave8ChatDomainInterfacesTest {
             session: SessionState,
             activity: NativeSessionActivity?,
         ): SessionDisplayStatus = statusProvider(session, activity)
-
-        override suspend fun loadHistoryPage(
-            sid: String,
-            offset: Int,
-            pagination: SessionState?,
-            stillCurrent: () -> Boolean,
-        ): HistoryPage? = null
-
-        override fun refreshLibraryDirectory() = Unit
-
-        override fun workspaceCacheFor(profile: String?): WorkspaceReadCache = error("Unused in pure test")
-
-        override fun createCronClient(
-            profile: String,
-            authorizedRoomDeliveries: () -> Set<String>,
-        ): ScheduledTaskClient = error("Unused in pure test")
-
-        override suspend fun loadMultiBotCron(
-            excludeProfile: String,
-            authorizedBots: List<Pair<String, String>>,
-            force: Boolean,
-            onAvailable: (String, List<MultiBotCronJobItem>) -> Unit,
-        ): Result<MultiBotCronOverviewResult> = Result.success(MultiBotCronOverviewResult(emptyList()))
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -286,7 +268,8 @@ class Wave8ChatDomainInterfacesTest {
             }
         val facades =
             listOf(
-                "app.hermes.android.RootChatTopBarAndSplitPanelHostKt",
+                "app.hermes.android.ChatSplitWorkspaceHostKt",
+                "app.hermes.android.ChatTopBarChromeHostKt",
                 "app.hermes.android.SplitWorkspaceLayoutKt",
                 "app.hermes.android.RootChatSessionChoicesHostKt",
                 "app.hermes.android.RootColdStartRestoreHostKt",
@@ -347,6 +330,24 @@ class Wave8ChatDomainInterfacesTest {
             }
         assertTrue("RootChatSurfaceHostKt must be deleted", rootChatSurfaceMissing)
 
+        val deletedWave9Classes =
+            listOf(
+                "app.hermes.android.RootChatTopBarAndSplitPanelHostKt",
+                "app.hermes.android.ChatSplitTopBarPort",
+                "app.hermes.android.ChatTopBarAndSplitChromeState",
+                "app.hermes.android.RootChatTopBarActions",
+            )
+        for (deletedName in deletedWave9Classes) {
+            val missing =
+                try {
+                    Class.forName(deletedName)
+                    false
+                } catch (_: ClassNotFoundException) {
+                    true
+                }
+            assertTrue("$deletedName must be deleted", missing)
+        }
+
         val coldStartMethods =
             Class
                 .forName("app.hermes.android.RootColdStartRestoreHostKt")
@@ -369,7 +370,7 @@ class Wave8ChatDomainInterfacesTest {
         session.appliedHistory = matchingFingerprint
         val runtimeSummary = RuntimeSummary(instanceId = "inst-1", model = "hermes-4")
         val readyPort =
-            FakeChatSplitTopBarPort(
+            FakeChatSessionControlPort(
                 capabilitySnapshots = mapOf(profile to ProfileCapabilitySnapshot(runtimeSummary = runtimeSummary)),
                 fingerprintProvider = { matchingFingerprint },
             )
@@ -389,7 +390,7 @@ class Wave8ChatDomainInterfacesTest {
         assertNull(ready.modelRouteIssue)
 
         val staleHistoryPort =
-            FakeChatSplitTopBarPort(
+            FakeChatSessionControlPort(
                 fingerprintProvider = { TranscriptFingerprint(key, 99L, 4) },
             )
         val stale =
@@ -417,7 +418,7 @@ class Wave8ChatDomainInterfacesTest {
 
         val offline =
             resolveChatSessionAuthority(
-                port = FakeChatSplitTopBarPort(networkOnline = false),
+                port = FakeChatSessionControlPort(networkOnline = false),
                 session = session,
                 currentRoom = null,
                 uiAuth = state.authGeneration,
@@ -427,7 +428,7 @@ class Wave8ChatDomainInterfacesTest {
 
         val restricted =
             resolveChatSessionAuthority(
-                port = FakeChatSplitTopBarPort(networkRestricted = true),
+                port = FakeChatSessionControlPort(networkRestricted = true),
                 session = session,
                 currentRoom = null,
                 uiAuth = state.authGeneration,
@@ -464,7 +465,7 @@ class Wave8ChatDomainInterfacesTest {
                         ),
                     ),
             )
-        val port = FakeChatSplitTopBarPort()
+        val port = FakeChatTopBarChromePort()
         val editRows = SessionEditRows(state, emptyMap(), emptyList()) { true }
         val target = buildTarget()
 
@@ -508,7 +509,7 @@ class Wave8ChatDomainInterfacesTest {
                 title = "Approval",
             )
         val snapshot = CommandCenterSnapshot(items = listOf(attentionItem))
-        val port = FakeChatSplitTopBarPort(statusProvider = { _, _ -> SessionDisplayStatus.Thinking })
+        val port = FakeChatTopBarChromePort(statusProvider = { _, _ -> SessionDisplayStatus.Thinking })
 
         val title =
             resolveChatTopBarTitleState(

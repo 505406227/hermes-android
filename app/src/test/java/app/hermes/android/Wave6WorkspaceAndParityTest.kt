@@ -714,14 +714,67 @@ class Wave6WorkspaceAndParityTest {
         val paletteClass = Class.forName("app.hermes.android.ParityCommandPaletteSyncKt")
         val tailMethods = paletteClass.declaredMethods.filter { it.name == "RootParityAndDeepLinkTailHost" }
         assertTrue(tailMethods.isNotEmpty())
+        val requiredTailParams =
+            setOf(
+                "app.hermes.android.AccountIdentityHandle",
+                "app.hermes.android.WorkspaceSessionHandle",
+                "app.hermes.android.DirectoryReadHandle",
+                "app.hermes.android.CollaborationStoresHandle",
+                "app.hermes.android.RootTurnCommands",
+                "app.hermes.android.ColdStartRestoreCoordinator",
+                "app.hermes.android.RootResultAndInboxHost",
+                "app.hermes.android.RootActiveChatPrep",
+            )
+        val forbiddenTailParams =
+            setOf(
+                "app.hermes.android.RootAccountRuntime",
+                "app.hermes.android.RootTurnRuntime",
+                "app.hermes.android.SubagentControlClient",
+                "app.hermes.android.AttachmentIntake",
+                "app.hermes.android.WebDraftDelivery",
+                "app.hermes.android.RootResultAndInboxAccess",
+                "app.hermes.android.RootResultAndInboxCoordinator",
+                "app.hermes.android.TimelineReading",
+                "app.hermes.android.TranscriptToolController",
+            )
         tailMethods.forEach { method ->
-            assertFalse(method.parameterTypes.any { it.name == "app.hermes.android.RootAccountRuntime" })
-            assertFalse(method.parameterTypes.any { it.name == "app.hermes.android.RootTurnRuntime" })
-            assertTrue(method.parameterTypes.any { it.name == "app.hermes.android.AccountIdentityHandle" })
-            assertTrue(method.parameterTypes.any { it.name == "app.hermes.android.WorkspaceSessionHandle" })
-            assertTrue(method.parameterTypes.any { it.name == "app.hermes.android.DirectoryReadHandle" })
-            assertTrue(method.parameterTypes.any { it.name == "app.hermes.android.CollaborationStoresHandle" })
-            assertTrue(method.parameterTypes.any { it.name == "app.hermes.android.RootTurnCommands" })
+            val paramNames = method.parameterTypes.map { it.name }.toSet()
+            requiredTailParams.forEach { expected ->
+                assertTrue("Expected $expected on RootParityAndDeepLinkTailHost", expected in paramNames)
+            }
+            forbiddenTailParams.forEach { forbidden ->
+                assertFalse("Unexpected $forbidden on RootParityAndDeepLinkTailHost", forbidden in paramNames)
+            }
+        }
+        val transferClass = Class.forName("app.hermes.android.RootTransferAndPaletteHostKt")
+        val transferMethods = transferClass.declaredMethods.filter { it.name == "RootTransferDestinationOverlay" }
+        assertTrue(transferMethods.isNotEmpty())
+        val requiredTransferParams =
+            setOf(
+                "app.hermes.android.AccountIdentityHandle",
+                "app.hermes.android.WorkspaceSessionHandle",
+                "app.hermes.android.CollaborationStoresHandle",
+                "app.hermes.android.MainActivity",
+                "app.hermes.android.RootHomeNavigationOwner",
+                "app.hermes.android.FirstQuestionPlacementUi",
+            )
+        val forbiddenTransferParams =
+            setOf(
+                "app.hermes.android.SessionNavigationCoordinator",
+                "app.hermes.android.ScheduleNavigation",
+                "app.hermes.android.LibraryActions",
+                "app.hermes.android.AttachmentIntake",
+                "app.hermes.android.FirstQuestionPlacementState",
+            )
+        transferMethods.forEach { method ->
+            assertFalse(method.parameterTypes.any { it == Boolean::class.javaPrimitiveType })
+            val paramNames = method.parameterTypes.map { it.name }.toSet()
+            requiredTransferParams.forEach { expected ->
+                assertTrue("Expected $expected on RootTransferDestinationOverlay", expected in paramNames)
+            }
+            forbiddenTransferParams.forEach { forbidden ->
+                assertFalse("Unexpected $forbidden on RootTransferDestinationOverlay", forbidden in paramNames)
+            }
         }
         val detachedClass = Class.forName("app.hermes.android.DetachedSearchMatchOverlayKt")
         val detachedMethods = detachedClass.declaredMethods.filter { it.name == "DetachedSearchMatchOverlay" }

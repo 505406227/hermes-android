@@ -7,6 +7,7 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -149,6 +150,7 @@ class RootAccountRuntimeTest {
         val workgroupStore = WorkgroupDraftStore(device, account)
         val readingPositions = ChatReadingPositionStore(prefs, account)
         val attachmentStore = ComposerAttachmentStore(device)
+        val attachmentIntake = AttachmentIntake(state, attachmentStore) { _, _ -> false }
         val access =
             RootSessionAccessPolicy(
                 state = state,
@@ -414,6 +416,7 @@ class RootAccountRuntimeTest {
                 accountLibrary = accountLibrary,
                 scheduledDrafts = scheduledDrafts,
                 templates = templates,
+                attachmentIntake = attachmentIntake,
             )
         val observerResources =
             RootAccountObserverResources(
@@ -942,6 +945,143 @@ class RootAccountRuntimeTest {
                     assertSame(nextHandles.activeProfiles, owner.activeProfiles)
                     assertEquals(true, owner.activeProfiles["alpha"])
                 } finally {
+                    fixture.close()
+                }
+            }
+        }
+
+    @Test
+    fun narrowChromePortsAndCollaborationAttachmentIntakeShareSingleBackingInstances() =
+        runTest(dispatcher) {
+            withDashboardTestApi { _, api ->
+                val fixture = buildScopeFixture(api)
+                try {
+                    val accountScope = fixture.accountScope
+                    assertSame(accountScope.chatSessionControl, accountScope.chatSplitWorkspace)
+                    assertSame(accountScope.chatSessionControl, accountScope.chatTopBarChrome)
+                    assertSame(
+                        accountScope.collaboration.attachmentIntake,
+                        accountScope.chatInputTask.attachmentIntake,
+                    )
+                    assertSame(accountScope.workspace.personalAccess, accountScope.chatReadingRestore.personalAccess)
+                    assertSame(accountScope.workspace.persistence, accountScope.chatReadingRestore.persistence)
+                    assertSame(accountScope.directory.directoryOwner, accountScope.chatReadingRestore.directoryOwner)
+                    assertEquals(
+                        accountScope.workspace.wave2.splitState.activePane,
+                        accountScope.chatReadingRestore.activeSplitPane,
+                    )
+
+                    val state = accountScope.identity.state
+                    val current = state.trackSession("match-1", "alpha")
+                    state.currentKey = current.key
+                    val matchingKey = profileSessionKey("alpha", "match-1")
+                    val otherKey = profileSessionKey("alpha", "other-2")
+                    val matchingEntry =
+                        DirectorySession(
+                            sessionId = matchingKey,
+                            aliases = setOf(matchingKey),
+                            title = "Match",
+                            startedAt = 10L,
+                            running = false,
+                            storedSessionId = matchingKey,
+                        )
+                    val otherEntry =
+                        DirectorySession(
+                            sessionId = otherKey,
+                            aliases = setOf(otherKey),
+                            title = "Other",
+                            startedAt = 10L,
+                            running = false,
+                            storedSessionId = otherKey,
+                        )
+                    state.directory = SessionDirectory(stored = listOf(matchingEntry, otherEntry))
+                    assertTrue(accountScope.directory.directoryOwner.entryMatchesCurrent(matchingEntry))
+                    assertFalse(accountScope.directory.directoryOwner.entryMatchesCurrent(otherEntry))
+                } finally {
+                    fixture.close()
+                }
+            }
+        }
+
+    @Test
+    fun rememberRootChatControlSyncRetainsIdentityAcrossUnrelatedRecomposition() =
+        runTest(dispatcher) {
+            withDashboardTestApi { _, api ->
+                val fixture = buildScopeFixture(api)
+                var recomposer: androidx.compose.runtime.Recomposer? = null
+                var surface: androidx.compose.runtime.Composition? = null
+                try {
+                    val lifecycleOwner =
+                        object : androidx.lifecycle.LifecycleOwner {
+                            val registry = androidx.lifecycle.LifecycleRegistry.createUnsafe(this)
+
+                            override val lifecycle: androidx.lifecycle.Lifecycle get() = registry
+                        }.apply {
+                            registry.currentState = androidx.lifecycle.Lifecycle.State.CREATED
+                        }
+                    val accountScope = fixture.accountScope
+                    val state = accountScope.identity.state
+                    val session = state.trackSession("ctrl-sync-1", "alpha", fromNativeCreate = true)
+                    state.currentKey = session.key
+                    val observed = mutableListOf<RootChatControlSync>()
+                    val applier =
+                        object : androidx.compose.runtime.AbstractApplier<Unit>(Unit) {
+                            override fun insertBottomUp(
+                                index: Int,
+                                instance: Unit,
+                            ) = Unit
+
+                            override fun insertTopDown(
+                                index: Int,
+                                instance: Unit,
+                            ) = Unit
+
+                            override fun move(
+                                from: Int,
+                                to: Int,
+                                count: Int,
+                            ) = Unit
+
+                            override fun remove(
+                                index: Int,
+                                count: Int,
+                            ) = Unit
+
+                            override fun onClear() = Unit
+                        }
+
+                    val recomposerLocal = androidx.compose.runtime.Recomposer(coroutineContext)
+                    recomposer = recomposerLocal
+                    val surfaceLocal = androidx.compose.runtime.Composition(applier, recomposerLocal)
+                    surface = surfaceLocal
+
+                    fun compose(tickValue: Int) {
+                        surfaceLocal.setContent {
+                            check(tickValue >= 0)
+                            observed +=
+                                rememberRootChatControlSync(
+                                    lifecycle = lifecycleOwner.lifecycle,
+                                    port = accountScope.chatSessionControl,
+                                    directoryOwner = accountScope.directory.directoryOwner,
+                                    session = session,
+                                    activeChatProfile = "alpha",
+                                    currentRoom = null,
+                                    showSessionHistory = true,
+                                    showVerifiedHistory = true,
+                                    chatConnection = null,
+                                    resources = { fixture.device.resources },
+                                )
+                        }
+                    }
+                    compose(0)
+                    Snapshot.sendApplyNotifications()
+                    compose(1)
+                    Snapshot.sendApplyNotifications()
+                    assertEquals(2, observed.size)
+                    assertSame(observed[0], observed[1])
+                } finally {
+                    surface?.dispose()
+                    recomposer?.cancel()
                     fixture.close()
                 }
             }

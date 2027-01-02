@@ -22,6 +22,7 @@ internal interface ChatInputTaskPort {
     val groups: HostedGroups
     val workgroupStore: WorkgroupDraftStore
     val attachmentStore: ComposerAttachmentStore
+    val attachmentIntake: AttachmentIntake
     val sprint: SprintWorkspaceController
     val wave2: Wave2WorkspaceController
     val taskAccess: TaskAccess
@@ -685,7 +686,8 @@ internal fun dispatchChatSlashCommand(
     parity: ParityRootState,
     taskAccess: TaskAccess,
     reviewedTask: TaskLocation?,
-    topBarActions: RootChatTopBarActions,
+    openAgentsDestination: (ChatPanelMotion?) -> Unit,
+    openTitleRenameOrNotice: (ComposerCommand, () -> Boolean) -> Unit,
     sidePanel: ChatPanelMotion?,
     transcriptTools: TranscriptToolController,
     chooseCommandStop: (String) -> Unit,
@@ -714,10 +716,10 @@ internal fun dispatchChatSlashCommand(
                 }
             SlashCommandId.Agents ->
                 request.open {
-                    topBarActions.openAgentsDestination(sidePanel)
+                    openAgentsDestination(sidePanel)
                 }
             SlashCommandId.Title -> {
-                topBarActions.openTitleRenameOrNotice(request) {
+                openTitleRenameOrNotice(request) {
                     !target.minimal &&
                         chatOwnsKeyboard() &&
                         target.canEditTargetNow(session) &&
@@ -766,7 +768,8 @@ internal fun buildChatSlashSlice(
     turnCommands: RootTurnCommands,
     homeNav: RootHomeNavigationOwner,
     slashHandle: RootChatSlashAndReplyHandle,
-    topBarActions: RootChatTopBarActions,
+    openAgentsDestination: (ChatPanelMotion?) -> Unit,
+    openTitleRenameOrNotice: (ComposerCommand, () -> Boolean) -> Unit,
     sidePanel: ChatPanelMotion?,
     transcriptTools: TranscriptToolController,
     reviewSessionControl: (SlashCommandId, ComposerCommand?) -> Unit,
@@ -797,7 +800,8 @@ internal fun buildChatSlashSlice(
                 parity = homeNav.parity,
                 taskAccess = port.taskAccess,
                 reviewedTask = slashHandle.reviewedTask,
-                topBarActions = topBarActions,
+                openAgentsDestination = openAgentsDestination,
+                openTitleRenameOrNotice = openTitleRenameOrNotice,
                 sidePanel = sidePanel,
                 transcriptTools = transcriptTools,
                 chooseCommandStop = slashHandle.chooseCommandStop,

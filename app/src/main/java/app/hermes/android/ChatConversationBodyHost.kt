@@ -1,83 +1,39 @@
 package app.hermes.android
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.lifecycle.Lifecycle
-
-@Stable
-internal class ChatDraftTargets(
-    val destination: ReferenceTarget?,
-    val referenceControls: ConversationReferences,
-    val voiceAction: VoiceCaptureAction?,
-)
-
-@Composable
-internal fun rememberChatDraftTargets(
-    target: ActiveChatSessionTarget,
-    port: ChatInputTaskPort,
-    homeNav: RootHomeNavigationOwner,
-    lifecycle: Lifecycle,
-    attachmentIntake: AttachmentIntake,
-    turnCommands: RootTurnCommands,
-): ChatDraftTargets {
-    val (destination, referenceControls) =
-        rememberBoundConversationReferences(
-            target = target,
-            port = port,
-            navigation = homeNav.navigation,
-            sessionNavigation = homeNav.sessionNavigation,
-        )
-    val voiceAction =
-        rememberBoundVoiceInput(
-            target = target,
-            port = port,
-            lifecycle = lifecycle,
-            navigation = homeNav.navigation,
-            drawerOpen = homeNav.drawer.isOpen,
-            attachmentIntake = attachmentIntake,
-            turnCommands = turnCommands,
-        )
-    return remember(destination, referenceControls, voiceAction) {
-        ChatDraftTargets(
-            destination = destination,
-            referenceControls = referenceControls,
-            voiceAction = voiceAction,
-        )
-    }
-}
 
 @Composable
 internal fun ChatConversationBodyHost(
-    chrome: ChatTopBarAndSplitChromeState,
+    chatPrep: RootActiveChatPrep,
+    choices: RootChatChoicesHandle,
+    draftTargets: ChatDraftTargets,
+    splitChrome: ChatSplitChromeState,
+    openTitleRenameOrNotice: (ComposerCommand, () -> Boolean) -> Unit,
     port: ChatInputTaskPort,
     sessionControlPort: ChatSessionControlPort,
     turnCommands: RootTurnCommands,
     homeNav: RootHomeNavigationOwner,
     readingState: ChatReadingSurfaceState,
-    readingSession: RootReadingSession,
-    attachmentIntake: AttachmentIntake,
     accountLibrary: AccountLibrary,
     feedController: RootMessageFeedController,
     resultCoordinator: RootResultAndInboxCoordinator,
-    approvalJobSelections: ApprovalJobSelectionStore,
-    webDraft: WebDraftDelivery?,
-    forkAction: DirectForkAction,
-    forkContext: String?,
-    forkCoordinator: RootForkAndInquiryCoordinator,
-    libraryActions: LibraryActions?,
+    forkHost: RootForkHost,
+    groupOwner: RootGroupWorkgroupOwner,
     hasPendingReview: () -> Boolean,
-    onRetryHistory: (SessionState) -> Unit,
-    openMemberApproval: (HostedGroupMember) -> Unit,
-    showMeeting: (WorkgroupOrigin, WorkgroupProposal?) -> Unit,
     onSwitchServer: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val target = chrome.target
-    val authority = chrome.authority
-    val choices = chrome.choices
-    val draftTargets = chrome.draftTargets
+    val target = chatPrep.target
+    val authority = chatPrep.authority
+    val readingSession = chatPrep.readingSession
+    val webDraft = chatPrep.webDraft
+    val attachmentIntake = port.attachmentIntake
+    val approvalJobSelections =
+        LocalApprovalJobSelectionStore.current
+            ?: remember(port.accountKey, port.state.authGeneration) { ApprovalJobSelectionStore() }
+    val onRetryHistory: (SessionState) -> Unit = readingState.retryHistory
     val session = target.session
     val parity = homeNav.parity
     ObserveWave2SessionArtifacts(target, port, parity)
@@ -115,11 +71,11 @@ internal fun ChatConversationBodyHost(
     val readChild =
         buildSubagentReader(
             target = target,
-            availableSplitPanes = chrome.availableSplitPanes,
-            sidePanel = chrome.sidePanel,
-            activeSplitPane = port.wave2.splitState.activePane,
+            availableSplitPanes = splitChrome.availableSplitPanes,
+            sidePanel = splitChrome.sidePanel,
+            activeSplitPane = splitChrome.activeSplitPane,
             scheduleNavigation = homeNav.scheduleNavigation,
-            onOpenSubagentRequest = chrome.topBarActions.openSubagentRequest,
+            onOpenSubagentRequest = splitChrome.openSubagentRequest,
         )
     ProvideChatSurfaceLocals(
         target = target,
@@ -144,7 +100,7 @@ internal fun ChatConversationBodyHost(
                         focus = focus,
                         port = port,
                         turnCommands = turnCommands,
-                        onRetryHistory = { onRetryHistory(session) },
+                        onRetryHistory = { readingState.retryHistory(session) },
                         parity = parity,
                         navigation = homeNav.navigation,
                         sessionNavigation = homeNav.sessionNavigation,
@@ -161,7 +117,7 @@ internal fun ChatConversationBodyHost(
                 target = target,
                 port = port,
                 features = port.wave2.hermesFeatures(port.api),
-                onInspectDetachedProgress = { onRetryHistory(session) },
+                onInspectDetachedProgress = { readingState.retryHistory(session) },
                 onFollowGoalTurn = {
                     port.historyLoader.requestSessionHistory(session, force = true)
                     turnCommands.observeDirectorySession(session)
@@ -181,7 +137,7 @@ internal fun ChatConversationBodyHost(
                 homeNav = homeNav,
                 attachmentIntake = attachmentIntake,
                 draftTargets = draftTargets,
-                forkCoordinator = forkCoordinator,
+                forkCoordinator = forkHost.coordinator,
                 activeChatRuntimeSummary = authority.activeChatRuntimeSummary,
                 mentionCandidates = mentionCandidates,
                 mayRead = readingState.mayRead,
@@ -230,8 +186,9 @@ internal fun ChatConversationBodyHost(
                     turnCommands = turnCommands,
                     homeNav = homeNav,
                     slashHandle = slashHandle,
-                    topBarActions = chrome.topBarActions,
-                    sidePanel = chrome.sidePanel,
+                    openAgentsDestination = splitChrome.openAgentsDestination,
+                    openTitleRenameOrNotice = openTitleRenameOrNotice,
+                    sidePanel = splitChrome.sidePanel,
                     transcriptTools = readingSession.transcriptTools,
                     reviewSessionControl = choices.reviewSessionControl,
                     hasPendingReview = hasPendingReview,
@@ -256,8 +213,8 @@ internal fun ChatConversationBodyHost(
                     accountLibrary = accountLibrary,
                     inboxState = homeNav.inboxState,
                     sessionNavigation = homeNav.sessionNavigation,
-                    openMemberApproval = openMemberApproval,
-                    showMeeting = showMeeting,
+                    openMemberApproval = groupOwner.openMemberApproval,
+                    showMeeting = groupOwner.showMeeting,
                 ),
             transcript =
                 buildChatTranscriptToolsSlice(
@@ -270,9 +227,9 @@ internal fun ChatConversationBodyHost(
                 ),
             branching =
                 buildChatBranchSlice(
-                    forkAction = forkAction,
-                    forkCoordinator = forkCoordinator,
-                    forkContext = forkContext,
+                    forkAction = forkHost.forkAction,
+                    forkCoordinator = forkHost.coordinator,
+                    forkContext = forkHost.forkContext,
                     authoritativeHistoryCurrent = authority.authoritativeHistoryCurrent,
                     parity = parity,
                 ),
@@ -282,7 +239,7 @@ internal fun ChatConversationBodyHost(
                     port = sessionControlPort,
                     choices = choices,
                     authority = authority,
-                    sidePanel = chrome.sidePanel,
+                    sidePanel = splitChrome.sidePanel,
                     parity = parity,
                     liveMetrics = liveMetrics,
                 ),
@@ -301,7 +258,7 @@ internal fun ChatConversationBodyHost(
                     dashboardAccount = port.dashboardAccount,
                     mayRead = readingState.mayRead,
                     groups = port.groups,
-                    libraryActions = libraryActions,
+                    libraryActions = homeNav.libraryActions(),
                     linkPreviews = readingSession.linkPreviews,
                 ),
         )

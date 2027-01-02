@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.widget.Toast
+import androidx.compose.material3.DrawerValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -10,6 +11,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import app.hermes.android.designsystem.HermesDesign
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -169,6 +171,7 @@ internal class RootMessageFeedController(
     val refreshDirectoryAndHealth: () -> Unit,
     val localSnapshot: (SessionState) -> UnreadSnapshot,
     val onUnauthorized: (Int) -> Unit,
+    val batchAccess: SessionBatchAccess,
 ) {
     val archivedForkChildKeys: Set<String>
         get() = archivedIndex.forkChildKeys
@@ -188,24 +191,17 @@ internal fun rememberRootMessageFeed(
     groups: HostedGroups,
     accountSwitch: RootAccountSwitchCoordinator,
     dashboard: DashboardSessions,
-    batchAccess: SessionBatchAccess,
     searchHost: RootSearchNavigationHost,
-    resultAccess: RootResultAndInboxAccess,
-    sessionNavigation: SessionNavigationCoordinator,
+    resultHost: RootResultAndInboxHost,
+    homeNav: RootHomeNavigationOwner,
     turnCommands: RootTurnCommands,
     groupWorkgroup: GroupAndWorkgroupState,
-    navigation: MobileNavigation,
-    inboxItems: List<InboxItem>,
-    inboxState: RootResultAndInboxState,
     currentRoom: HostedGroupRoom?,
-    needsFeed: Boolean,
-    localSnapshot: (SessionState) -> UnreadSnapshot,
-    entryMatchesCurrent: (DirectorySession) -> Boolean,
-    revealDestinationChat: () -> Unit,
-    onOpenServerSettings: () -> Unit,
+    widgetEnabled: Boolean,
 ): RootMessageFeedController {
     val state = identity.state
     val api = identity.api
+    val minimal = identity.minimal
     val profiles = workspace.profiles
     val sprint = workspace.sprint
     val wave2 = workspace.wave2
@@ -216,12 +212,51 @@ internal fun rememberRootMessageFeed(
     val markers = directory.markers
     val archives = directory.archives
     val directoryOwner = directory.directoryOwner
+    val resultAccess = resultHost.access
+    val inboxItems = resultHost.inboxItems
+    val localSnapshot: (SessionState) -> UnreadSnapshot = resultAccess::localSnapshot
+    val navigation = homeNav.navigation
+    val sessionNavigation = homeNav.sessionNavigation
+    val inboxState = homeNav.inboxState
+    val revealDestinationChat = homeNav::revealDestinationChat
     val forkLinks = directory.environment.forkLinks
     val networkOnline = directory.environment.networkRoute.networkOnline
     val networkRestricted = directory.environment.networkRoute.networkRestricted
     val uiAuth = state.authGeneration
     val verifiedRoutes = access.verifiedRoutes
     val directoryRouter = directoryOwner.directoryRouter
+    val compactChat = !minimal && compactChatWindow()
+    val showFeed = navigation.page != HomePage.Chat
+    val needsDrawerCounts =
+        !minimal &&
+            (
+                !compactChat ||
+                    navigation.workspace != null ||
+                    homeNav.drawer.isOpen ||
+                    homeNav.drawer.targetValue == DrawerValue.Open ||
+                    navigation.adjacentRequest != null
+            )
+    val needsFeed = widgetEnabled || showFeed || needsDrawerCounts
+    val batchAccess =
+        conversationBatchAccess(
+            api = api,
+            state = state,
+            profiles = profiles,
+            sprint = sprint,
+            taskAccess = taskAccess,
+            organization = organization,
+            directoryOwner = directoryOwner,
+            onUnauthorized = onUnauthorized,
+            expectedAuth = uiAuth,
+            onNewChat = sessionNavigation::newChat,
+        )
+    val onOpenServerSettings: () -> Unit = {
+        navigation.workspace =
+            HermesWorkspace.Settings(
+                profile = identity.botPreferences.activeProfile ?: workspace.primaryBot,
+                initialSection = ConsolidatedSettingsSection.SERVER_ACCOUNT,
+            )
+    }
     val pullDirectory: () -> Unit = {
         directoryOwner.directoryPolling.pull()
     }
@@ -304,7 +339,7 @@ internal fun rememberRootMessageFeed(
                                 archived = true,
                             )
                             revealDestinationChat()
-                            if (entryMatchesCurrent(routed)) {
+                            if (directoryOwner.entryMatchesCurrent(routed)) {
                                 resultAccess.reads.entering(state.current, snapshot)
                             }
                         }
@@ -501,7 +536,7 @@ internal fun rememberRootMessageFeed(
                 )
             sessionNavigation.selectDirectorySession(routed, archived = routed.archived)
             revealDestinationChat()
-            if (entryMatchesCurrent(routed)) {
+            if (directoryOwner.entryMatchesCurrent(routed)) {
                 resultAccess.reads.entering(state.current, snapshot)
             }
         }
@@ -671,6 +706,7 @@ internal fun rememberRootMessageFeed(
         refreshDirectoryAndHealth = refreshDirectoryAndHealth,
         localSnapshot = localSnapshot,
         onUnauthorized = onUnauthorized,
+        batchAccess = batchAccess,
     )
 }
 
@@ -720,36 +756,28 @@ internal fun RootDirectoryWorkspaceHost(
 
 @Composable
 internal fun RootHomeAndDrawerHost(
-    palette: Palette,
     identity: AccountIdentityHandle,
     workspace: WorkspaceSessionHandle,
     directory: DirectoryReadHandle,
     collaboration: CollaborationStoresHandle,
     botCreator: DashboardBotCreator,
-    usageMode: UsageMode,
     homeState: SaveableStateHolder,
     feedController: RootMessageFeedController,
     homeNav: RootHomeNavigationOwner,
     handoffHost: RootForegroundHandoffHost,
     directoryFilters: SessionDirectoryFilterState,
-    batchAccess: SessionBatchAccess,
     searchHost: RootSearchNavigationHost,
-    resultAccess: RootResultAndInboxAccess,
-    resultCoordinator: RootResultAndInboxCoordinator,
-    inboxItems: List<InboxItem>,
-    catalog: InboxProjects,
-    projectAccess: ProjectSessionAccess,
-    minimalBlocked: Boolean,
-    wideRecents: Boolean,
-    onLeaveFork: () -> Unit,
+    resultHost: RootResultAndInboxHost,
+    transcriptTools: TranscriptToolController,
     showMeeting: (WorkgroupOrigin, WorkgroupProposal?) -> Unit,
-    pendingGroupBanner: @Composable () -> Unit,
     content: @Composable (openSidebar: () -> Unit) -> Unit,
 ) {
+    val palette = LocalPalette.current
     val state = identity.state
     val api = identity.api
     val accountKey = identity.accountKey
     val botPreferences = identity.botPreferences
+    val usageMode = botPreferences.activeMode
     val profiles = workspace.profiles
     val access = workspace.access
     val sprint = workspace.sprint
@@ -764,6 +792,52 @@ internal fun RootHomeAndDrawerHost(
     val navigation = homeNav.navigation
     val uiAuth = feedController.uiAuth
     val mobileHandoffs = handoffHost.mobileHandoffs
+    val batchAccess = feedController.batchAccess
+    val resultAccess = resultHost.access
+    val resultCoordinator = resultHost.coordinator
+    val inboxItems = resultHost.inboxItems
+    val pendingGroupBanner = resultHost.pendingGroupBanner
+    val projectAccess =
+        createRootProjectSessionAccess(
+            api = api,
+            state = state,
+            profiles = profiles,
+            sprint = sprint,
+            access = access,
+            wave2 = workspace.wave2,
+            onDirectoryChanged = directory.directoryOwner.directoryPolling::changed,
+            uiAuth = uiAuth,
+        )
+    val catalog =
+        rememberInboxProjects(
+            api.nativeGateway,
+            profiles,
+            access.verifiedRoutes,
+            projectAccess,
+            required = navigation.page == HomePage.Projects || navigation.projectFilter != null || homeNav.drawer.isOpen,
+            onUnauthorized = { workspace.lifecycle.handle401(uiAuth) },
+        )
+    DisposableEffect(homeNav.searchState, catalog) {
+        homeNav.searchState.bindProjectCatalog(catalog)
+        onDispose { homeNav.searchState.clearProjectCatalog(catalog) }
+    }
+    val minimal = usageMode == UsageMode.Minimal
+    val minimalBlocked =
+        minimal &&
+            (
+                feedController.currentRoom != null ||
+                    state.current.hostedRoomKey != null ||
+                    isExternalChannelSource(state.current.sourceChannel)
+            )
+    val wideRecents =
+        supportsPersistentRecents(
+            HermesDesign.windowProfile.metrics.viewportWidthDp,
+            minimal,
+            navigation.workspace != null ||
+                navigation.settingsOrigin?.selecting == true ||
+                transcriptTools.isOpen ||
+                workspace.wave2.splitState.activePane != null,
+        )
     LaunchedEffect(
         homeNav.navigation.page,
         homeNav.navigation.workspace,
@@ -1085,7 +1159,6 @@ internal fun RootHomeAndDrawerHost(
     } else {
         val primaryBot = profiles.directory?.defaultProfile
         val libraryRoute = access.nextRoute().takeIf(access::canDisplayProfile)
-        val minimal = usageMode == UsageMode.Minimal
         val multiSelectDeleteMode = navigation.settingsOrigin?.selecting == true
         val sidebarProjectItems =
             buildDrawerProjectItems(
@@ -1152,7 +1225,7 @@ internal fun RootHomeAndDrawerHost(
             onRefresh = feedController.refreshDirectoryAndHealth,
             onOpenChanged = { open ->
                 if (open) {
-                    onLeaveFork()
+                    homeNav.leaveFork()
                     feedController.refreshServerHealth(false)
                 } else {
                     homeNav.leaveSelection()

@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.CancellationException
@@ -46,6 +47,8 @@ internal interface ChatSessionControlPort {
     fun notifyDirectoryChanged(profile: String? = null)
 
     fun historyFingerprint(key: String): TranscriptFingerprint
+
+    fun hermesFeatures(): HermesFeatures
 
     fun onUnauthorized(authGen: Int)
 }
@@ -306,13 +309,17 @@ internal fun rememberRootChatControlSync(
             stillVisible = { state.current === session && access.canChat(profile) && !access.isSessionDenied(session) },
         )
     }
-    return RootChatControlSync(
-        choicesState = choicesState,
-        canReadSessionControls = canReadSessionControls,
-        pendingChoice = pendingChoice,
-        requestExplicitControlAttach = ::requestExplicitControlAttach,
-        recheckModelChoices = ::recheckModelChoices,
-    )
+    val currentRequestExplicitControlAttach by rememberUpdatedState(::requestExplicitControlAttach)
+    val currentRecheckModelChoices by rememberUpdatedState(::recheckModelChoices)
+    return remember(choicesState, canReadSessionControls, pendingChoice) {
+        RootChatControlSync(
+            choicesState = choicesState,
+            canReadSessionControls = canReadSessionControls,
+            pendingChoice = pendingChoice,
+            requestExplicitControlAttach = { profile -> currentRequestExplicitControlAttach(profile) },
+            recheckModelChoices = { profile, auth -> currentRecheckModelChoices(profile, auth) },
+        )
+    }
 }
 
 internal class RootChatChoicesHandle(
@@ -342,7 +349,7 @@ internal fun RootContextUsageDialogHost(
 @Composable
 internal fun rememberRootChatSessionChoicesHost(
     target: ActiveChatSessionTarget,
-    port: ChatSplitTopBarPort,
+    port: ChatSessionControlPort,
     controlSync: RootChatControlSync,
     authority: ChatSessionAuthoritySnapshot,
     parity: ParityRootState,

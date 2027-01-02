@@ -599,6 +599,8 @@ class Wave5ChatSlicesAndParityBridgeTest {
                     override val groups: HostedGroups = seededGroups
                     override val workgroupStore: WorkgroupDraftStore = WorkgroupDraftStore(device, account)
                     override val attachmentStore: ComposerAttachmentStore = ComposerAttachmentStore(device)
+                    override val attachmentIntake: AttachmentIntake =
+                        AttachmentIntake(state, attachmentStore) { _, _ -> true }
                     override val sprint: SprintWorkspaceController = this@Wave5ChatSlicesAndParityBridgeTest.sprint
                     override val wave2: Wave2WorkspaceController = wave2
                     override val taskAccess: TaskAccess = this@Wave5ChatSlicesAndParityBridgeTest.taskAccess
@@ -1356,6 +1358,25 @@ class Wave5ChatSlicesAndParityBridgeTest {
                         isPhysicalDenied = taskAccess::sessionHidden,
                     )
                 override val analyticsClient: AnalyticsAndPreviewClient = wave2.analytics
+                override val activeSplitPane: SplitSecondaryPane? = null
+                override val personalAccess: PersonalSessionAccess =
+                    PersonalSessionAccess(prefs, recoverSources = { emptySet() })
+                override val persistence: WorkspacePersistenceCoordinator =
+                    WorkspacePersistenceCoordinator(
+                        prefs = prefs,
+                        accountKey = account,
+                        isLogged = { state.logged },
+                        isRestored = { state.restored },
+                        currentSession = { state.current },
+                        composerSession = { state.composer },
+                        sessionOrder = { state.order },
+                        sessions = { state.sessions },
+                        saveReadingPosition = {},
+                        returningCheckpoints = { emptySet() },
+                        commitReturnedDraftsIfWaiting = { null },
+                    )
+                override val directoryOwner: SessionDirectoryObservationOwner
+                    get() = error("Unused in pure test")
 
                 override fun onUnauthorized(authGeneration: Int) = Unit
             }

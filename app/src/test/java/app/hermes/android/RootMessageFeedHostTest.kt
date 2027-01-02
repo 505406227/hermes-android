@@ -463,6 +463,23 @@ class RootMessageFeedHostTest {
                         refreshDirectoryAndHealth = {},
                         localSnapshot = { UnreadSnapshot() },
                         onUnauthorized = {},
+                        batchAccess =
+                            SessionBatchAccess(
+                                controller =
+                                    api.sessionControl(
+                                        accountKey = "ctrl-owner",
+                                        capabilityCache = GatewayCapabilityCache(),
+                                        writeCoordinator = SessionWriteCoordinator(),
+                                    ),
+                                owner = { null },
+                                retains = { _, _ -> false },
+                                blocked = { _, _, _, _ -> null },
+                                route = { 0L },
+                                permitted = { _, _, _ -> false },
+                                changed = {},
+                                deleted = { _, _ -> },
+                                unauthorized = {},
+                            ),
                     )
                 try {
                     assertEquals(listOf(working), controller.runningRows)

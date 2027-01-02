@@ -69,6 +69,7 @@ internal fun createWave8TestTurnOrchestrator(
     canChat: (String?) -> Boolean = { true },
     isSessionDenied: (SessionState) -> Boolean = { false },
     sendGroup: (SessionState, String, List<ComposerAttachment>, Boolean, (Boolean) -> Unit) -> Boolean = { _, _, _, _, _ -> false },
+    chatContract: (String?) -> NativeChatContract? = { null },
 ): TurnOrchestrator {
     val policy =
         TurnLivePolicySnapshot(
@@ -455,7 +456,7 @@ internal fun createWave8TestTurnOrchestrator(
                 firstTurn: FirstTurnModel?,
             ): PendingDraft? = null
 
-            override fun chatContract(profile: String?): NativeChatContract? = null
+            override fun chatContract(profile: String?): NativeChatContract? = chatContract(profile)
 
             override fun setChatContract(
                 profile: String,
@@ -519,6 +520,7 @@ internal fun createWave8TestTurnCommands(
     canChat: (String?) -> Boolean = { true },
     isSessionDenied: (SessionState) -> Boolean = { false },
     sendGroup: (SessionState, String, List<ComposerAttachment>, Boolean, (Boolean) -> Unit) -> Boolean = { _, _, _, _, _ -> false },
+    chatContract: (String?) -> NativeChatContract? = { null },
 ): RootTurnCommands =
     RootTurnCommands(
         orchestrator =
@@ -531,6 +533,7 @@ internal fun createWave8TestTurnCommands(
                 canChat = canChat,
                 isSessionDenied = isSessionDenied,
                 sendGroup = sendGroup,
+                chatContract = chatContract,
             ),
         state = state,
         historyLoader = historyLoader,
@@ -777,6 +780,8 @@ class Wave8ChatSurfaceOwnershipTest {
             override val groups: HostedGroups = targetGroups
             override val workgroupStore: WorkgroupDraftStore = WorkgroupDraftStore(wave2Device, account)
             override val attachmentStore: ComposerAttachmentStore = ComposerAttachmentStore(wave2Device)
+            override val attachmentIntake: AttachmentIntake =
+                AttachmentIntake(state, attachmentStore) { _, _ -> true }
             override val sprint: SprintWorkspaceController = this@Wave8ChatSurfaceOwnershipTest.sprint
             override val wave2: Wave2WorkspaceController = this@Wave8ChatSurfaceOwnershipTest.wave2
             override val taskAccess: TaskAccess = this@Wave8ChatSurfaceOwnershipTest.taskAccess
@@ -1180,6 +1185,8 @@ class Wave8ChatSurfaceOwnershipTest {
                         override val groups: HostedGroups = localGroups
                         override val workgroupStore: WorkgroupDraftStore = WorkgroupDraftStore(wave2Device, account)
                         override val attachmentStore: ComposerAttachmentStore = ComposerAttachmentStore(wave2Device)
+                        override val attachmentIntake: AttachmentIntake =
+                            AttachmentIntake(stateLocal, attachmentStore) { _, _ -> true }
                         override val sprint: SprintWorkspaceController = localSprint
                         override val wave2: Wave2WorkspaceController = localWave2
                         override val taskAccess: TaskAccess = localTaskAccess

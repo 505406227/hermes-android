@@ -198,22 +198,14 @@ internal fun RootParityAndDeepLinkTailHost(
     collaboration: CollaborationStoresHandle,
     turnCommands: RootTurnCommands,
     coldStartRestore: ColdStartRestoreCoordinator,
-    subagentControlClient: SubagentControlClient,
     activity: MainActivity,
     searchHost: RootSearchNavigationHost,
     updatePanel: RootUpdatePanelState,
-    attachmentIntake: AttachmentIntake,
-    webDraft: WebDraftDelivery?,
-    resultAccess: RootResultAndInboxAccess,
-    resultCoordinator: RootResultAndInboxCoordinator,
-    transcriptTools: TranscriptToolController,
-    timelineReading: TimelineReading,
+    resultHost: RootResultAndInboxHost,
+    chatPrep: RootActiveChatPrep,
     forkCoordinator: RootForkAndInquiryCoordinator,
     batchAccess: SessionBatchAccess,
     homeNav: RootHomeNavigationOwner,
-    session: SessionState,
-    currentRoom: HostedGroupRoom?,
-    revealQuestion: (TimelineLocation?) -> Unit,
     onSwitchServer: () -> Unit,
 ) {
     val state = identity.state
@@ -234,15 +226,26 @@ internal fun RootParityAndDeepLinkTailHost(
     val capabilitySnapshots = directory.environment.capabilitySnapshots
     val groups = collaboration.groups
     val accountLibrary = collaboration.accountLibrary
+    val attachmentIntake = collaboration.attachmentIntake
+    val subagentControlClient =
+        requireNotNull(LocalSubagentControlClient.current) {
+            "LocalSubagentControlClient must be provided by ProvideAccountClients"
+        }
+    val resultAccess = resultHost.access
+    val resultCoordinator = resultHost.coordinator
+    val session = chatPrep.target.session
+    val currentRoom = chatPrep.target.room
+    val webDraft = chatPrep.webDraft
+    val readingSession = chatPrep.readingSession
+    val timelineReading = readingSession.timelineReading
+    val transcriptTools = readingSession.transcriptTools
+    val revealQuestion = chatPrep.revealQuestion
     val parity = homeNav.parity
     val navigation = homeNav.navigation
     val scheduleNavigation = homeNav.scheduleNavigation
     val sessionNavigation = homeNav.sessionNavigation
     val searchState = homeNav.searchState
     val ctx = LocalContext.current
-
-    fun localSnapshot(target: SessionState): UnreadSnapshot =
-        resultAccess.localSnapshot(target, state, directoryRouter, access::canListSessions)
 
     fun openBotDraft(
         target: String,
@@ -268,7 +271,7 @@ internal fun RootParityAndDeepLinkTailHost(
             directoryRouter = directoryRouter,
             attachmentIntake = attachmentIntake,
             privateDraftRecipient = resultCoordinator::privateDraftRecipient,
-            localSnapshot = ::localSnapshot,
+            localSnapshot = { resultAccess.localSnapshot(it) },
             revealDestinationChat = homeNav::revealDestinationChat,
             searchState = searchState,
         )
@@ -326,7 +329,7 @@ internal fun RootParityAndDeepLinkTailHost(
             resultAccess = resultAccess,
             resultCoordinator = resultCoordinator,
             sessionNavigation = sessionNavigation,
-            localSnapshot = ::localSnapshot,
+            localSnapshot = { resultAccess.localSnapshot(it) },
             openLocalEntry = sessionNavigation::openLocalEntry,
             isSessionDenied = access::isSessionDenied,
             onHint = { state.hint = it },

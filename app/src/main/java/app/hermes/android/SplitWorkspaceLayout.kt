@@ -135,7 +135,7 @@ internal data class SplitWorkspaceAvailability(
 @Composable
 internal fun rememberSplitWorkspaceAvailability(
     target: ActiveChatSessionTarget,
-    port: ChatSplitTopBarPort,
+    port: ChatSplitWorkspacePort,
     maxWidthDp: Float,
     maxHeightDp: Float,
 ): SplitWorkspaceAvailability {
@@ -179,6 +179,13 @@ internal fun rememberSplitWorkspaceAvailability(
             authGen = uiAuth,
             isSessionAuthority = isSessionAuthorityActive,
         )
+    val activePane = wave2.splitState.activePane
+    val minimal = target.minimal
+    LaunchedEffect(minimal, activePane) {
+        if (minimal && activePane != null) {
+            wave2.closeSplit()
+        }
+    }
     LaunchedEffect(availablePanes) {
         val currentPane = wave2.splitState.activePane
         if (currentPane != null && currentPane !in availablePanes) {

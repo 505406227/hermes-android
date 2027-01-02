@@ -496,13 +496,14 @@ internal fun RootStartupEntryEffects(
     workspace: WorkspaceSessionHandle,
     groups: HostedGroups,
     activity: MainActivity,
-    session: SessionState,
-    showVerifiedHistory: Boolean,
-    usageMode: UsageMode,
+    activeTarget: ActiveChatSessionTarget,
     homeNav: RootHomeNavigationOwner,
     initialPage: HomePage?,
     resultLock: AndroidPhoneLock,
 ) {
+    val session = activeTarget.session
+    val showVerifiedHistory = activeTarget.showVerifiedHistory
+    val usageMode = identity.botPreferences.activeMode
     val phonePersistence =
         rememberPhoneEditorPersistence(
             activity = activity,
@@ -788,16 +789,15 @@ internal fun rememberRootForegroundHandoffHost(
     identity: AccountIdentityHandle,
     workspace: WorkspaceSessionHandle,
     activity: MainActivity,
-    session: SessionState,
-    currentRoom: HostedGroupRoom?,
+    activeTarget: ActiveChatSessionTarget,
     homeNav: RootHomeNavigationOwner,
+    feedController: RootMessageFeedController,
     resultLock: AndroidPhoneLock,
     mobileActions: MobileActionChat?,
-    multiSelectDeleteMode: Boolean,
-    currentFeed: List<MessageFeedRow>,
     hasPendingReview: () -> Boolean,
-    leaveFork: () -> Unit,
 ): RootForegroundHandoffHost {
+    val session = activeTarget.session
+    val currentRoom = activeTarget.room
     val scope = identity.scope
     val dashboardAccount = identity.dashboardAccount
     val api = identity.api
@@ -829,13 +829,10 @@ internal fun rememberRootForegroundHandoffHost(
     val latestWave2 by rememberUpdatedState(wave2)
     val latestInboxState by rememberUpdatedState(inboxState)
     val latestHomeNav by rememberUpdatedState(homeNav)
-    val latestWorkspace by rememberUpdatedState(navigation.workspace)
     val latestMinimal by rememberUpdatedState(minimal)
     val latestUiAuth by rememberUpdatedState(uiAuth)
-    val latestMultiSelectDeleteMode by rememberUpdatedState(multiSelectDeleteMode)
-    val latestCurrentFeed by rememberUpdatedState(currentFeed)
+    val latestFeedController by rememberUpdatedState(feedController)
     val latestHasPendingReview by rememberUpdatedState(hasPendingReview)
-    val latestLeaveFork by rememberUpdatedState(leaveFork)
 
     fun handoffAccountReady(): Boolean =
         isHandoffAccountReady(
@@ -931,11 +928,11 @@ internal fun rememberRootForegroundHandoffHost(
                 inboxStateProvider = { latestInboxState },
                 resultLock = resultLock,
                 sessionState = { latestSession },
-                workspaceState = { latestWorkspace },
+                workspaceState = { navigation.workspace },
                 minimalState = { latestMinimal },
                 uiAuthState = { capturedUiAuth },
-                multiSelectDeleteModeState = { latestMultiSelectDeleteMode },
-                currentFeedState = { latestCurrentFeed },
+                multiSelectDeleteModeState = { navigation.settingsOrigin?.selecting == true },
+                currentFeedState = { latestFeedController.feed },
                 handoffAccountReady = {
                     state.authGeneration == capturedUiAuth &&
                         latestDashboardAccount === capturedAccount &&
@@ -951,7 +948,7 @@ internal fun rememberRootForegroundHandoffHost(
                         latestSessionNavigation.openBotDraft(target, auth)
                     }
                 },
-                leaveFork = { latestLeaveFork() },
+                leaveFork = { latestHomeNav.leaveFork() },
                 revealDestinationChat = { latestHomeNav.revealDestinationChat() },
             )
         }

@@ -1283,7 +1283,6 @@ internal class TurnDispatchController(
                 ) {
                     if (rememberAccepted != null) ports.scope.launch { rememberAccepted() }
                     if (skipped != null &&
-                        history != null &&
                         history.active() &&
                         history.revision == historyRevision &&
                         ports.state.current === s &&

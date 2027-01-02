@@ -365,9 +365,9 @@ internal fun buildRootStructuredActions(
     target: ActiveChatSessionTarget,
     state: ChatState,
     groups: HostedGroups,
-    currentRoomSlot: String?,
+    currentRoomSlot: String? = target.roomSlot,
     roomProfile: String?,
-    toolsEditable: Boolean,
+    toolsEditable: Boolean = target.toolsEditable,
     forkContext: String?,
     destination: ReferenceTarget?,
     referenceControls: ConversationReferences,
@@ -411,7 +411,7 @@ internal fun buildRootStructuredActions(
         onReview =
             collaboration?.let { task ->
                 {
-                    if (!target.isCurrent() || !target.ownsTask(taskAccess, task)) {
+                    if (!target.isLockedTargetCurrent(groups) || !target.ownsTask(taskAccess, task)) {
                         state.hint = CHANGED_ROUTE_OWNER
                     } else if (reviewSourceKey(task) == null) {
                         state.hint = "请先开始一段对话。评审记录会保存在这里。"
@@ -423,7 +423,7 @@ internal fun buildRootStructuredActions(
         onDelegate =
             collaboration?.let { task ->
                 {
-                    if (target.isCurrent() && target.ownsTask(taskAccess, task)) {
+                    if (target.isLockedTargetCurrent(groups) && target.ownsTask(taskAccess, task)) {
                         groupWorkgroup.openDelegateDraft(task)
                     } else {
                         state.hint = CHANGED_ROUTE_OWNER
