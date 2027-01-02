@@ -22,9 +22,7 @@ internal fun PrivatePromptNotice.sameRecreateIdentity(other: PrivatePromptNotice
         requestKey == other.requestKey &&
         accessRevision == other.accessRevision
 
-private fun PrivatePromptNotice.isReattaching(
-    revisions: Map<String, Long>,
-): Boolean = revisions[target.sessionKey] == accessRevision
+private fun PrivatePromptNotice.isReattaching(revs: Map<String, Long>) = revs[target.sessionKey] == accessRevision
 
 internal fun privatePromptNotices(
     sessions: Collection<SessionState>,
