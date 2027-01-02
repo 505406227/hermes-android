@@ -389,8 +389,16 @@ class StorageCleanupAccountSwitchTest {
         val brokenB = "{broken-draft-b"
         val activeDraftA = encodeDraftTable(listOf(PendingDraft(text = "active-a", createKey = "ck-a", updatedAt = 10L))).toString()
         val activeDraftB = encodeDraftTable(listOf(PendingDraft(text = "active-b", createKey = "ck-b", updatedAt = 20L))).toString()
-        chatA.edit().putString(KEY_DRAFT, activeDraftA).putString(draftBackupKey(brokenA), brokenA).commit()
-        chatB.edit().putString(KEY_DRAFT, activeDraftB).putString(draftBackupKey(brokenB), brokenB).commit()
+        chatA
+            .edit()
+            .putString(KEY_DRAFT, activeDraftA)
+            .putString(draftBackupKey(brokenA), brokenA)
+            .commit()
+        chatB
+            .edit()
+            .putString(KEY_DRAFT, activeDraftB)
+            .putString(draftBackupKey(brokenB), brokenB)
+            .commit()
 
         val reviewedA = inspectDraftCopies(scopeA.chatFile, chatA.all)
         assertEquals(1, reviewedA.size)

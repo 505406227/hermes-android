@@ -183,8 +183,7 @@ class Wave10RootFinalArchitectureTest {
                             sessionId: String?,
                         ): Boolean = false
 
-                        override fun crossesForkBoundary(session: SessionState): Boolean =
-                            access.crossesForkBoundary(session)
+                        override fun crossesForkBoundary(session: SessionState): Boolean = access.crossesForkBoundary(session)
                     },
                 persistence =
                     object : SessionNavigationPersistence {

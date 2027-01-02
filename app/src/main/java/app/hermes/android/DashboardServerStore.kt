@@ -38,8 +38,7 @@ internal fun isPrivateLanOrTailscaleIpv4(host: String): Boolean {
     }
 }
 
-internal fun isPrivateLanOrTailscaleHost(host: String): Boolean =
-    isTailscaleDnsHost(host) || isPrivateLanOrTailscaleIpv4(host)
+internal fun isPrivateLanOrTailscaleHost(host: String): Boolean = isTailscaleDnsHost(host) || isPrivateLanOrTailscaleIpv4(host)
 
 internal fun isAllowedDashboardOrigin(origin: HttpUrl): Boolean =
     (origin.isHttps || (origin.scheme == "http" && isPrivateLanOrTailscaleHost(origin.host))) &&
@@ -153,11 +152,16 @@ internal fun parseDashboardServer(
     if (isHttpInput) {
         if (!isPrivateLanOrTailscaleHost(root.host)) {
             val httpsSuggestion =
-                "https://$authority/".toHttpUrlOrNull()?.takeIf { it != phoneOrigin && isAllowedDashboardOrigin(it) }
+                "https://$authority/"
+                    .toHttpUrlOrNull()
+                    ?.takeIf { it != phoneOrigin && isAllowedDashboardOrigin(it) }
                     ?.let(::DashboardServer)
             return DashboardServerInput.Invalid(
                 message = "公网或本机回环地址不支持明文 http://，请改用 https://（仅局域网私有 IP 或 *.ts.net 支持确认后使用 http://）。",
-                suggestion = httpsSuggestion.takeIf { root.host !in setOf("127.0.0.1", "localhost", "::1") && !root.host.startsWith("127.") },
+                suggestion =
+                    httpsSuggestion.takeIf {
+                        root.host !in setOf("127.0.0.1", "localhost", "::1") && !root.host.startsWith("127.")
+                    },
                 requiresHttpConfirmation = false,
             )
         }

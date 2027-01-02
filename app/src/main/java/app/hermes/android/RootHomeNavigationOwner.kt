@@ -211,10 +211,18 @@ internal fun isRootPendingReviewActive(
     hasResultOverlayOrTap: Boolean,
     transcriptToolsOpen: Boolean,
 ): Boolean =
-    taskPreviewOpen || groupPendingOverlay || hasPendingParityAction || hasAssistDraft ||
-        accountLibraryPendingDraft || sharedReceiverVisible || hasPendingModelConfirm ||
-        hasPendingStandardMode || accountSwitching || updatePanelOpen ||
-        hasResultOverlayOrTap || transcriptToolsOpen
+    taskPreviewOpen ||
+        groupPendingOverlay ||
+        hasPendingParityAction ||
+        hasAssistDraft ||
+        accountLibraryPendingDraft ||
+        sharedReceiverVisible ||
+        hasPendingModelConfirm ||
+        hasPendingStandardMode ||
+        accountSwitching ||
+        updatePanelOpen ||
+        hasResultOverlayOrTap ||
+        transcriptToolsOpen
 
 @Stable
 internal class RootShellReviewGate(
@@ -293,8 +301,7 @@ internal class RootHomeNavigationOwner(
         (boundLeaveFork.get() ?: defaultLeaveFork).invoke()
     }
 
-    internal fun hasPendingModelConfirmForCurrentSession(): Boolean =
-        sprint?.pendingModelConfirmFor(state.current) != null
+    internal fun hasPendingModelConfirmForCurrentSession(): Boolean = sprint?.pendingModelConfirmFor(state.current) != null
 
     fun revealDestinationChat() = revealDestinationChat.invoke()
 

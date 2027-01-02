@@ -240,8 +240,19 @@ class LegacyStorageProtectionTest {
             mergeAccountPreference(
                 kind = "chat",
                 key = KEY_SESSIONS,
-                old = JSONArray().put(liveOld).put(heldOld).put(heldDupOld).put(futureOld).toString(),
-                current = JSONArray().put(liveCur).put(heldCur).put(futureCur).toString(),
+                old =
+                    JSONArray()
+                        .put(liveOld)
+                        .put(heldOld)
+                        .put(heldDupOld)
+                        .put(futureOld)
+                        .toString(),
+                current =
+                    JSONArray()
+                        .put(liveCur)
+                        .put(heldCur)
+                        .put(futureCur)
+                        .toString(),
             ) as String
         val arr = JSONArray(mergedRaw)
         val objects = (0 until arr.length()).map { arr.getJSONObject(it) }

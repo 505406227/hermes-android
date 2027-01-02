@@ -62,7 +62,10 @@ class PhonePermissionsCancellationTest {
             name: String,
             value: Any?,
         ) {
-            PhoneFolder::class.java.getDeclaredField(name).apply { isAccessible = true }.set(folder, value)
+            PhoneFolder::class.java
+                .getDeclaredField(name)
+                .apply { isAccessible = true }
+                .set(folder, value)
         }
         setField("owner", subject.accountIdentity)
         setField("profile", subject.botProfile)
