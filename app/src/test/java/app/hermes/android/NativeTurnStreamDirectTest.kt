@@ -85,7 +85,11 @@ class NativeTurnStreamDirectTest {
         replayReply: JSONObject,
     ): NativeGatewayConnection {
         val transport =
-            NativeGatewaySocket(timeoutMs = 1_000L, onUnused = NativeGatewaySocket::close, profile = "default")
+            NativeGatewaySocket(
+                rpcTimeoutMillis = 1_000L,
+                onUnused = NativeGatewaySocket::close,
+                profile = "default",
+            )
         val handshake = Request.Builder().url("http://localhost/").build()
         val socket =
             object : WebSocket {
