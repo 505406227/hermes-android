@@ -64,12 +64,12 @@
     <string name="sys_misc_share_unknown_original">Cópias processadas serão enviadas.</string>
     <string name="sys_misc_share_account_name_email">%1$s (%2$s)</string>
     <plurals name="sys_misc_share_skipped_prefix">
-        <item quantity="one">Um anexo não foi adicionado.</item>
+        <item quantity="one">%1$d anexo não foi adicionado.</item>
         <item quantity="many">%1$d anexos não foram adicionados.</item>
         <item quantity="other">%1$d anexos não foram adicionados.</item>
     </plurals>
     <plurals name="sys_misc_share_processed_count">
-        <item quantity="one">Uma imagem.</item>
+        <item quantity="one">%1$d imagem.</item>
         <item quantity="many">%1$d imagens.</item>
         <item quantity="other">%1$d imagens.</item>
     </plurals>

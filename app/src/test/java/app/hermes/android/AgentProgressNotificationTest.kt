@@ -1451,9 +1451,9 @@ class AgentProgressNotificationTest {
         // Pure-JVM Arabic plurals cover zero/one/two/few/many/other distinctly.
         assertEquals("استدعاء أداة واحد", AgentProgressCopy.toolCallsLabel(1, HermesLocale.AR, localizedContext))
         assertEquals("استدعاءا أداة", AgentProgressCopy.toolCallsLabel(2, HermesLocale.AR, localizedContext))
-        assertEquals("3 استدعاءات أدوات", AgentProgressCopy.toolCallsLabel(3, HermesLocale.AR, localizedContext))
-        assertEquals("11 استدعاء أداة", AgentProgressCopy.toolCallsLabel(11, HermesLocale.AR, localizedContext))
-        assertEquals("100 استدعاء أداة", AgentProgressCopy.toolCallsLabel(100, HermesLocale.AR, localizedContext))
+        assertEquals("٣ استدعاءات أدوات", AgentProgressCopy.toolCallsLabel(3, HermesLocale.AR, localizedContext))
+        assertEquals("١١ استدعاء أداة", AgentProgressCopy.toolCallsLabel(11, HermesLocale.AR, localizedContext))
+        assertEquals("١٠٠ استدعاء أداة", AgentProgressCopy.toolCallsLabel(100, HermesLocale.AR, localizedContext))
 
         // Channel, stage chips, and stale-jump strings localize cleanly across all 9 locales.
         assertEquals("任务实时进度", AgentProgressCopy.channelName(HermesLocale.ZH_CN, localizedContext))

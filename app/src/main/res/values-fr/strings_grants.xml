@@ -37,7 +37,7 @@
     <string name="grants_health_source_partial">Accès partiel</string>
     <string name="grants_health_source_no_records">Aucun enregistrement</string>
     <plurals name="grants_health_sources_count">
-        <item quantity="one">1 source</item>
+        <item quantity="one">%1$d source</item>
         <item quantity="many">%1$d sources</item>
         <item quantity="other">%1$d sources</item>
     </plurals>

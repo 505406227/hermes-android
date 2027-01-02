@@ -541,10 +541,11 @@ class AppLocaleTest {
                 return
             }
             val expectedPh =
-                if (dirName != "values-ar" && qty == "one") {
-                    placeholderSet(baseItems.getValue("one"))
-                } else {
-                    baseOtherPh
+                when {
+                    // CLDR maps both 0 and 1 to 'one' in fr/pt-BR; Android Lint ImpliedQuantity requires %1$d.
+                    dirName in setOf("values-fr", "values-pt-rBR") && qty == "one" -> baseOtherPh
+                    dirName != "values-ar" && qty == "one" -> placeholderSet(baseItems.getValue("one"))
+                    else -> baseOtherPh
                 }
             assertEquals(
                 "$dirName plural $pluralName[$qty] placeholder mismatch ($rawXml)",

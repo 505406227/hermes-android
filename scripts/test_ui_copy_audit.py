@@ -278,7 +278,10 @@ class UiCopyAuditXmlLayoutTest(unittest.TestCase):
                 f"Placeholder mismatch in {dirname} plural {plural_name}[{qty}]: {actual_ph} not in {allowed} ({text!r})",
             )
             return
-        if dirname != "values-ar" and qty == "one":
+        if dirname in ("values-fr", "values-pt-rBR") and qty == "one":
+            # CLDR maps both 0 and 1 to 'one' in fr/pt-BR; Android Lint ImpliedQuantity requires %1$d.
+            expected_ph = base_other_ph
+        elif dirname != "values-ar" and qty == "one":
             expected_ph = self._placeholder_multiset(base_items["one"])
         else:
             expected_ph = base_other_ph
