@@ -477,6 +477,9 @@ internal class MessagingChannelsClient(
         require(origin.username.isEmpty() && origin.password.isEmpty())
     }
 
+    val scopeKey: String
+        get() = origin.toString()
+
     private val http =
         client
             .newBuilder()
@@ -1009,8 +1012,9 @@ internal class MessagingChannelsClient(
         val json =
             executeJson(endpoint, method = "POST", body = JSONObject()) as? JSONObject
                 ?: throw ApiException("生成中继绑定码失败", 502)
-        val code = (json.opt("code") as? String)?.trim().orEmpty()
-        if (code.isEmpty()) throw ApiException("中继服务未返回绑定码", 502)
+        val rawCode = (json.opt("code") as? String)?.trim().orEmpty()
+        if (rawCode.isEmpty()) throw ApiException("中继服务未返回绑定码", 502)
+        val code = requireSafeSegment(rawCode, "绑定码")
         return RelayLinkCodeResult(
             platform = cleanPlatform,
             code = code,
@@ -1040,7 +1044,7 @@ internal class MessagingChannelsClient(
                 platformUserId = (json.opt("platform_user_id") as? String)?.takeIf(String::isNotBlank),
                 displayName = (json.opt("display_name") as? String)?.takeIf(String::isNotBlank),
             )
-        } catch (error: MessagingChannelsHttpException) {
+        } catch (error: ApiException) {
             when (error.httpCode) {
                 410 -> RelayLinkPollResult(cleanCode, "expired")
                 404 -> RelayLinkPollResult(cleanCode, "not_found")

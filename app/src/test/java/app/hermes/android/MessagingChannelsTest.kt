@@ -733,6 +733,23 @@ class MessagingChannelsTest {
                 val err503 = runCatching { client.pollRelayLinkState("ERR503") }.exceptionOrNull() as MessagingChannelsHttpException
                 assertEquals(503, err503.httpCode)
                 server.takeRequest()
+
+                server.enqueue(
+                    MockResponse().setResponseCode(200).setBody(
+                        """{"status":"linked","platform_user_id":"888","display_name":"Alice"}""",
+                    ),
+                )
+                val linked = client.pollRelayLinkState("GOOD1")
+                assertEquals("GOOD1", linked.code)
+                assertEquals("linked", linked.status)
+                assertEquals("888", linked.platformUserId)
+                assertEquals("Alice", linked.displayName)
+                server.takeRequest()
+
+                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"code":"../evil","command":"/link ../evil"}"""))
+                val unsafeCodeErr = runCatching { client.requestRelayLink("telegram") }.exceptionOrNull() as ApiException
+                assertEquals(400, unsafeCodeErr.httpCode)
+                server.takeRequest()
             }
 
             assertEquals(RelayLinkPollOutcome.LINKED, classifyRelayLinkStatus("linked"))
