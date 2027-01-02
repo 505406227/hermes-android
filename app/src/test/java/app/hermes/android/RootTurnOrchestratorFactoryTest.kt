@@ -564,7 +564,7 @@ class RootTurnOrchestratorFactoryTest {
                         prefs = prefs,
                         ownerIdentity = ownerId,
                         onNotifyDirectory = { profile ->
-                            notifyDirectoryPollingIfActive(guard, pollingRef, profile)
+                            notifyDirectoryPollingIfActive(guard, { pollingRef.get() }, profile)
                         },
                     ).also { capturedSettlementPorts = it }
                 },

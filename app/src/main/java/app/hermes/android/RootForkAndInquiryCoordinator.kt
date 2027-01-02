@@ -114,7 +114,9 @@ internal class RootForkAndInquiryCoordinator(
 
 @Composable
 private fun rememberRootForkAndInquiryCoordinator(
-    runtime: RootAccountRuntime,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    groups: HostedGroups,
     session: SessionState,
     navigation: MobileNavigation,
     forkAction: DirectForkAction,
@@ -122,45 +124,52 @@ private fun rememberRootForkAndInquiryCoordinator(
     forkContext: String?,
     sessionOpener: WorkspaceSessionOpener,
     revealDestinationChat: () -> Unit,
-    handle401: (Int) -> Unit,
 ): RootForkAndInquiryCoordinator {
-    val minimal = runtime.minimal
+    val minimal = identity.minimal
+    val state = identity.state
+    val access = workspace.access
+    val taskAccess = workspace.taskAccess
+    val sprint = workspace.sprint
+    val chatContracts = workspace.chatContracts
+    val workspaces = workspace.workspaces
+    val persistence = workspace.persistence
+    val wave2 = workspace.wave2
 
     fun createFork(
         message: ChatMsg,
         initialDraft: String?,
         permitted: () -> Boolean,
     ) {
-        val auth = runtime.state.authGeneration
+        val auth = state.authGeneration
         val edit = session.rewrite?.takeIf { it.message == message && initialDraft != null }
         if (!permitted()) {
             session.queueNotice = "原会话或连接已变化。请重新选择。"
             return
         }
         forkAction.start(
-            runtime.state.appScope,
+            state.appScope,
             ForkSource(session, message),
             canNavigate = {
                 permitted() &&
-                    runtime.state.logged &&
-                    runtime.state.authGeneration == auth &&
-                    runtime.state.current === session &&
+                    state.logged &&
+                    state.authGeneration == auth &&
+                    state.current === session &&
                     navigation.workspace == null &&
                     navigation.page == HomePage.Chat
             },
             onOpen = openFork@{ destination ->
                 val id = destination.child
                 val owner = session.botProfile
-                if (owner == null || runtime.taskAccess.sessionHidden(owner, id) || !permitted()) {
-                    runtime.state.hint = "已停止切换。请在原会话中核对分支。"
+                if (owner == null || taskAccess.sessionHidden(owner, id) || !permitted()) {
+                    state.hint = "已停止切换。请在原会话中核对分支。"
                     return@openFork false
                 }
                 val child =
-                    runtime.state.sessions.values.firstOrNull {
+                    state.sessions.values.firstOrNull {
                         it.botProfile == session.botProfile &&
                             (it.sessionId == id || it.storedSessionId == id)
                     }
-                        ?: runtime.state.trackSession(id, session.botProfile, exactSlotOnly = true).also {
+                        ?: state.trackSession(id, session.botProfile, exactSlotOnly = true).also {
                             // Only a verified branch receipt inherits its direct parent's channel before refresh.
                             it.sourceChannel = session.sourceChannel?.takeIf(::isVerifiedDirectSource)
                         }
@@ -180,22 +189,22 @@ private fun rememberRootForkAndInquiryCoordinator(
                         permitted() &&
                             target === child &&
                             target.botProfile == owner &&
-                            !runtime.taskAccess.sessionHidden(owner, id) &&
+                            !taskAccess.sessionHidden(owner, id) &&
                             (cleanDraft == null || target.acceptsForkDraft())
                     }
                 if (opened && edit != null && session.rewrite === edit && edit.editor.text.toString() == cleanDraft) {
                     session.finishRewrite(edit, handedOff = true)
-                } else if (!opened && runtime.state.current === session) {
-                    runtime.state.hint = "分支已创建。草稿保留在原会话，请在对话列表中核对。"
+                } else if (!opened && state.current === session) {
+                    state.hint = "分支已创建。草稿保留在原会话，请在对话列表中核对。"
                 }
                 opened
             },
             onFailure = { error ->
-                if (runtime.state.logged && runtime.state.authGeneration == auth && runtime.state.current === session) {
+                if (state.logged && state.authGeneration == auth && state.current === session) {
                     if (error is ApiException && error.httpCode == 401) {
-                        handle401(auth)
+                        workspace.lifecycle.handle401(auth)
                     } else {
-                        runtime.state.hint = parallelError(error)
+                        state.hint = parallelError(error)
                     }
                 }
             },
@@ -209,9 +218,9 @@ private fun rememberRootForkAndInquiryCoordinator(
         val origin = session.locateHistoryMessage(message)
         val edit = session.rewrite?.takeIf { initialDraft != null }
         val profile = session.botProfile
-        val owner = profile?.let(runtime.taskAccess::owner)
-        val grant = runtime.taskAccess.routeEpoch
-        val permitted = profile?.let { runtime.sprint.captureSessionRecheck(it, session.knownSessionKeys()) }
+        val owner = profile?.let(taskAccess::owner)
+        val grant = taskAccess.routeEpoch
+        val permitted = profile?.let { sprint.captureSessionRecheck(it, session.knownSessionKeys()) }
         val observed = session.appliedHistory
 
         fun current() =
@@ -220,14 +229,14 @@ private fun rememberRootForkAndInquiryCoordinator(
                 origin.hasCandidate(session) &&
                 profile != null &&
                 owner != null &&
-                runtime.state.current === session &&
-                runtime.taskAccess.routeEpoch == grant &&
+                state.current === session &&
+                taskAccess.routeEpoch == grant &&
                 permitted?.invoke() == true &&
-                runtime.taskAccess.retains(owner, session.sessionId) &&
-                runtime.taskAccess.retains(owner, session.historySessionId) &&
-                runtime.access.canChat(profile) &&
-                runtime.access.canEditTarget(session) &&
-                isPrivateAuthorityContract(runtime.chatContracts[profile]) &&
+                taskAccess.retains(owner, session.sessionId) &&
+                taskAccess.retains(owner, session.historySessionId) &&
+                access.canChat(profile) &&
+                access.canEditTarget(session) &&
+                isPrivateAuthorityContract(chatContracts[profile]) &&
                 session.appliedHistory == observed &&
                 !session.stale &&
                 !session.running &&
@@ -267,13 +276,13 @@ private fun rememberRootForkAndInquiryCoordinator(
         question: ScheduledInquiry,
         auth: Int,
     ): Boolean =
-        runtime.state.logged &&
-            auth == runtime.state.authGeneration &&
+        state.logged &&
+            auth == state.authGeneration &&
             !minimal &&
-            runtime.access.canChat(question.profile) &&
-            !runtime.taskAccess.sessionHidden(question.profile, question.session) &&
-            !runtime.workspaces.forProfile(question.profile).cannotReadRun(question.jobId, question.session) &&
-            runtime.groups.roomForDraft(runtime.state.privateDraftSlot(question.profile)) == null
+            access.canChat(question.profile) &&
+            !taskAccess.sessionHidden(question.profile, question.session) &&
+            !workspaces.forProfile(question.profile).cannotReadRun(question.jobId, question.session) &&
+            groups.roomForDraft(state.privateDraftSlot(question.profile)) == null
 
     fun openScheduledInquiry(
         question: ScheduledInquiry,
@@ -282,16 +291,16 @@ private fun rememberRootForkAndInquiryCoordinator(
     ): Boolean {
         if (!canPrepareInquiry(question, auth)) return false
         val target = question.profile
-        val editor = runtime.state.composerFor(target)
-        if (runtime.groups.roomForDraft(editor.composerSlot) != null || !runtime.access.canEditTarget(editor)) return false
-        val placement = editor.prepareInquiry(question, runtime.accountKey, runtime.prefs)
+        val editor = state.composerFor(target)
+        if (groups.roomForDraft(editor.composerSlot) != null || !access.canEditTarget(editor)) return false
+        val placement = editor.prepareInquiry(question, identity.accountKey, identity.prefs)
         if (placement == InquiryDestination.Unavailable) return false
-        runtime.botPreferences.select(target)
-        runtime.botPreferences.selectOrClear(target)
-        runtime.state.nextBot = target
-        runtime.state.openComposer()
-        runtime.persistence.persist()
-        runtime.wave2.closeSplit()
+        identity.botPreferences.select(target)
+        identity.botPreferences.selectOrClear(target)
+        state.nextBot = target
+        state.openComposer()
+        persistence.persist()
+        wave2.closeSplit()
         revealDestinationChat()
         navigation.scheduleReturn = returnTo
         return true
@@ -302,14 +311,14 @@ private fun rememberRootForkAndInquiryCoordinator(
         uiAuth: Int,
     ) {
         insertConfirmedInquiryIfAllowed(
-            state = runtime.state,
+            state = state,
             session = session,
             request = request,
             uiAuth = uiAuth,
-            accountKey = runtime.accountKey,
-            prefs = runtime.prefs,
+            accountKey = identity.accountKey,
+            prefs = identity.prefs,
             canPrepareInquiry = ::canPrepareInquiry,
-            onPersist = runtime.persistence::persist,
+            onPersist = persistence::persist,
         )
     }
 
@@ -336,28 +345,37 @@ internal class RootForkHost(
 
 @Composable
 internal fun rememberRootForkHost(
-    runtime: RootAccountRuntime,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    directory: DirectoryReadHandle,
+    groups: HostedGroups,
     session: SessionState,
     navigation: MobileNavigation,
     turnRuntime: RootTurnRuntime,
     sessionOpener: WorkspaceSessionOpener,
     revealDestinationChat: () -> Unit,
-    handle401: (Int) -> Unit,
 ): RootForkHost {
-    val libraryRoute = runtime.access.nextRoute().takeIf(runtime.access::canDisplayProfile)
-    var branchCount by remember(runtime.state, runtime.state.authGeneration) { mutableIntStateOf(0) }
+    val state = identity.state
+    val api = identity.api
+    val profiles = workspace.profiles
+    val access = workspace.access
+    val taskAccess = workspace.taskAccess
+    val persistence = workspace.persistence
+    val directoryOwner = directory.directoryOwner
+    val libraryRoute = access.nextRoute().takeIf(access::canDisplayProfile)
+    var branchCount by remember(state, state.authGeneration) { mutableIntStateOf(0) }
     LaunchedEffect(
-        runtime.state.logged,
-        runtime.state.authGeneration,
+        state.logged,
+        state.authGeneration,
         libraryRoute,
-        runtime.profiles.directoryVerified,
-        runtime.profiles.directoryDenied,
+        profiles.directoryVerified,
+        profiles.directoryDenied,
     ) {
-        if (!runtime.state.logged || !runtime.access.canDisplayProfile(libraryRoute)) {
+        if (!state.logged || !access.canDisplayProfile(libraryRoute)) {
             branchCount = 0
             return@LaunchedEffect
         }
-        val store = ParallelStore(runtime.branchPrefs(libraryRoute))
+        val store = ParallelStore(identity.branchPrefs(libraryRoute))
         ParallelStore.changes.collect {
             branchCount =
                 withContext(Dispatchers.IO) {
@@ -365,31 +383,33 @@ internal fun rememberRootForkHost(
                 }
         }
     }
-    val forkClicks = remember(runtime.state, runtime.state.authGeneration) { ForkClickWindow() }
+    val forkClicks = remember(state, state.authGeneration) { ForkClickWindow() }
     val forkAction =
-        remember(runtime.prefs, session, runtime.state.authGeneration) {
+        remember(identity.prefs, session, state.authGeneration) {
             DirectForkAction(
-                ParallelStore(runtime.branchPrefs(session.botProfile)),
-                runtime.api.parallelBackend(runtime.api.nativeGateway.forSession(session.botProfile)),
+                ParallelStore(identity.branchPrefs(session.botProfile)),
+                api.parallelBackend(api.nativeGateway.forSession(session.botProfile)),
                 forkClicks,
             )
         }
     DisposableEffect(forkAction) { onDispose { forkAction.leave() } }
-    val forkContext = resolveForkContext(session, runtime.forkLinks)
-    val forkState = rememberQuestionForkState(forkAction, runtime.taskAccess, session.historySessionId)
+    val forkContext = resolveForkContext(session, directory.environment.forkLinks)
+    val forkState = rememberQuestionForkState(forkAction, taskAccess, session.historySessionId)
     val planSubmitter =
         remember(
-            runtime.state,
-            runtime.profiles,
-            runtime.taskAccess,
-            runtime.directoryRouter,
-            runtime.persistence,
-            runtime.api,
-            runtime.accountKey,
+            state,
+            profiles,
+            taskAccess,
+            directoryOwner.directoryRouter,
+            persistence,
+            api,
+            identity.accountKey,
             turnRuntime.orchestrator,
         ) {
             createParallelPlanSubmitter(
-                runtime = runtime,
+                identity = identity,
+                workspace = workspace,
+                directoryOwner = directoryOwner,
                 startNative = { target, text, key ->
                     turnRuntime.commands.sendPlainText(target, text, key)
                 },
@@ -397,7 +417,9 @@ internal fun rememberRootForkHost(
         }
     val coordinator =
         rememberRootForkAndInquiryCoordinator(
-            runtime = runtime,
+            identity = identity,
+            workspace = workspace,
+            groups = groups,
             session = session,
             navigation = navigation,
             forkAction = forkAction,
@@ -405,7 +427,6 @@ internal fun rememberRootForkHost(
             forkContext = forkContext,
             sessionOpener = sessionOpener,
             revealDestinationChat = revealDestinationChat,
-            handle401 = handle401,
         )
     return RootForkHost(
         branchCount = branchCount,

@@ -75,7 +75,10 @@ private class WidgetLaunch(
 @Composable
 internal fun WorkspaceWidgetBridge(
     activity: MainActivity,
-    runtime: RootAccountRuntime,
+    dashboardAccount: DashboardAccount?,
+    profiles: BotProfileStore,
+    access: RootSessionAccessPolicy,
+    minimal: Boolean,
     feedController: RootMessageFeedController,
     inbox: List<InboxItem>,
     canOpen: () -> Boolean,
@@ -83,13 +86,12 @@ internal fun WorkspaceWidgetBridge(
     onNewChat: (String) -> Unit,
     visible: Boolean = true,
 ) {
-    val account = runtime.dashboardAccount
+    val account = dashboardAccount
     if (!visible || account == null) return
-    val ready = runtime.profiles.directoryVerified
-    val denied = runtime.profiles.directoryDenied || runtime.profiles.loginExpired
-    val preferred = runtime.access.nextRoute()
-    val minimal = runtime.minimal
-    val bots = feedController.botFilterOptions.filter { runtime.access.canChat(it.profile) }
+    val ready = profiles.directoryVerified
+    val denied = profiles.directoryDenied || profiles.loginExpired
+    val preferred = access.nextRoute()
+    val bots = feedController.botFilterOptions.filter { access.canChat(it.profile) }
     val rows = feedController.feed
     val unread = feedController.totals.count
     val onOpen = feedController.openMessage

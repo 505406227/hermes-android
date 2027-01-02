@@ -29,6 +29,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
@@ -770,8 +771,8 @@ internal fun Root(
         val parity = rememberParityRootState(ctx, api, accountKey, navigation)
         val directoryFilters = rememberSessionDirectoryFilterState(state.authGeneration)
         val clearSearchRef = remember { AtomicReference<((Set<String>, Set<String>) -> Unit)?>(null) }
-        val runtime =
-            rememberRootAccountRuntime(
+        val accountScope =
+            rememberRootAccountScope(
                 dashboard = activity.dashboard,
                 lifecycleOwner = activity.lifecycle,
                 api = api,
@@ -780,7 +781,7 @@ internal fun Root(
                 prefs = prefs,
                 accountKey = accountKey,
                 dashboardAccount = dashboardAccount,
-                accountPreferences = botPreferences,
+                botPreferences = botPreferences,
                 recorder = recorder,
                 includeExternalChannels = directoryFilters.includeExternalChannels,
                 artifactTracker = parity.artifactTracker,
@@ -802,8 +803,12 @@ internal fun Root(
                 onSignOut = onSignOut,
                 clearAssistDraft = { activity.assistDraft = null },
             )
-        val scope = runtime.scope
-        val searchState = rememberRootSearchNavigationState(state, navigation, runtime.localSearch)
+        val identity = accountScope.identity
+        val workspaceHandle = accountScope.workspace
+        val directory = accountScope.directory
+        val collaboration = accountScope.collaboration
+        val scope = identity.scope
+        val searchState = rememberRootSearchNavigationState(state, navigation, directory.localSearch)
         DisposableEffect(clearSearchRef, searchState) {
             val callback = searchState::clearSearchMatchesForKeys
             clearSearchRef.set(callback)
@@ -811,8 +816,8 @@ internal fun Root(
         }
         val groupWorkgroup =
             rememberGroupAndWorkgroupState(
-                profiles = runtime.profiles,
-                taskAccess = runtime.taskAccess,
+                profiles = workspaceHandle.profiles,
+                taskAccess = workspaceHandle.taskAccess,
                 authGeneration = state.authGeneration,
             )
         val multiSelectDeleteMode = navigation.settingsOrigin?.selecting == true
@@ -822,18 +827,19 @@ internal fun Root(
 
         fun revealDestinationChat() = revealWorkspaceDestinationChat(navigation, searchState, drawer, scope)
 
-        val inboxState = rememberRootResultAndInboxState(state, runtime.resultInbox, runtime.groups, minimal)
-        BindResultNotificationIntents(activity, accountKey, state, runtime.resultInbox, runtime.groups, inboxState)
-        BindLifecycleInboxClearer(runtime.lifecycle, inboxState)
+        val inboxState = rememberRootResultAndInboxState(state, directory.resultInbox, collaboration.groups, minimal)
+        BindResultNotificationIntents(activity, accountKey, state, directory.resultInbox, collaboration.groups, inboxState)
+        BindLifecycleInboxClearer(workspaceHandle.lifecycle, inboxState)
         val attachmentIntake =
             rememberComposerAttachmentIntake(
                 state,
-                runtime.attachmentStore,
-                runtime.access::canEditTarget,
-                roomScope = { target -> runtime.access.roomSlot(target)?.let(runtime.groups::attachmentScope) },
+                collaboration.attachmentStore,
+                workspaceHandle.access::canEditTarget,
+                roomScope = { target -> workspaceHandle.access.roomSlot(target)?.let(collaboration.groups::attachmentScope) },
                 profileAccess = { it.botProfile?.let(api.nativeGateway::phoneProfileAccess) },
             ) { owner, files ->
-                runtime.access.canEditTarget(owner) && owner.addDraftAttachments(files, runtime.attachmentStore::hasFile)
+                workspaceHandle.access.canEditTarget(owner) &&
+                    owner.addDraftAttachments(files, collaboration.attachmentStore::hasFile)
             }
         val savedLogins =
             rememberServerLogins(
@@ -843,37 +849,23 @@ internal fun Root(
                 visible = workspace is HermesWorkspace.Settings || groupWorkgroup.showGroupManage,
             )
         val mobileActions =
-            rememberMobileActionChat(
-                dashboardAccount,
-                notice = { showMobileActionNoticeIfLogged(state, it) },
-            ) { profile, newChat ->
-                planRootMobileActionChat(
-                    dashboardAccount = dashboardAccount,
-                    profile = profile,
-                    newChat = newChat,
-                    navigation = navigation,
-                    parity = parity,
-                    inboxState = inboxState,
-                    state = state,
-                    profiles = runtime.profiles,
-                    sprint = runtime.sprint,
-                    groups = runtime.groups,
-                    botPreferences = botPreferences,
-                    persistence = runtime.persistence,
-                    wave2 = runtime.wave2,
-                    drawer = drawer,
-                    scope = scope,
-                    canEditTarget = runtime.access::canEditTarget,
-                    isSessionDenied = runtime.access::isSessionDenied,
-                    revealDestinationChat = ::revealDestinationChat,
-                )
-            }
+            rememberRootMobileActionChat(
+                identity = identity,
+                workspace = workspaceHandle,
+                groups = collaboration.groups,
+                navigation = navigation,
+                parity = parity,
+                inboxState = inboxState,
+                drawer = drawer,
+                revealDestinationChat = ::revealDestinationChat,
+            )
         val turnRuntime =
             rememberRootTurnRuntime(
-                runtime = runtime,
+                identity = identity,
+                workspace = workspaceHandle,
+                directory = directory,
+                collaboration = collaboration,
                 activity = activity,
-                prefs = prefs,
-                minimal = minimal,
                 navigation = navigation,
                 parity = parity,
                 displaySettings = displaySettings,
@@ -883,45 +875,35 @@ internal fun Root(
             )
         val sessionNavigation =
             rememberRootSessionNavigation(
-                state = state,
-                scope = scope,
-                access = runtime.access,
-                directoryOwner = runtime.directoryOwner,
-                taskAccess = runtime.taskAccess,
-                persistence = runtime.persistence,
-                groups = runtime.groups,
-                profiles = runtime.profiles,
-                botPreferences = botPreferences,
-                sprint = runtime.sprint,
+                identity = identity,
+                workspace = workspaceHandle,
+                directory = directory,
+                groups = collaboration.groups,
                 navigation = navigation,
-                conversationReads = runtime.conversationReads.reads,
-                watchSubagents = { s -> runtime.directoryOwner.watchSubagents(s) },
-                observeDirectorySession = turnRuntime.commands::observeDirectorySession,
-                setRequestedLocation = inboxState::requestLocation,
+                turnCommands = turnRuntime.commands,
+                inboxState = inboxState,
                 revealDestinationChat = ::revealDestinationChat,
             )
         val meetingController =
             rememberWorkgroupMeetingController(
                 groupState = groupWorkgroup,
-                workgroupStore = runtime.workgroupStore,
-                groups = runtime.groups,
-                appState = state,
-                canDisplayProfile = runtime.access::canDisplayProfile,
-                openGroup = sessionNavigation::openGroup,
+                identity = identity,
+                workspace = workspaceHandle,
+                collaboration = collaboration,
+                sessionNavigation = sessionNavigation,
                 revealDestinationChat = ::revealDestinationChat,
-                persist = runtime.persistence::persist,
             )
 
         fun showMeeting(
             origin: WorkgroupOrigin,
             suggested: WorkgroupProposal?,
-        ) = meetingController.showMeeting(origin, suggested, runtime.access.roomSlot(state.current))
+        ) = meetingController.showMeeting(origin, suggested, workspaceHandle.access.roomSlot(state.current))
 
         val libraryActions =
             buildRootLibraryActions(
-                accountLibrary = runtime.accountLibrary,
+                accountLibrary = collaboration.accountLibrary,
                 parity = parity,
-                taskAccess = runtime.taskAccess,
+                taskAccess = workspaceHandle.taskAccess,
                 minimal = minimal,
                 openGroup = sessionNavigation::openGroup,
                 inboxState = inboxState,
@@ -931,35 +913,16 @@ internal fun Root(
         val searchHost =
             rememberRootSearchNavigationHost(
                 searchState = searchState,
-                api = api,
-                accountKey = accountKey,
-                state = state,
-                scope = scope,
-                profiles = runtime.profiles,
-                sprint = runtime.sprint,
-                taskAccess = runtime.taskAccess,
-                historyLoader = runtime.historyLoader,
-                localSearch = runtime.localSearch,
-                directoryRouter = runtime.directoryRouter,
-                routes = runtime.access.routes,
-                verifiedRoutes = runtime.access.verifiedRoutes,
-                networkOnline = runtime.networkRoute.networkOnline,
-                networkRestricted = runtime.networkRoute.networkRestricted,
-                instanceUsesRoute = runtime.networkRoute.instanceUsesRoute,
-                networkEpoch = runtime.network.epoch,
-                canListSessions = runtime.access::canListSessions,
-                selectDirectorySession = { entry, skipObserve ->
-                    sessionNavigation.selectDirectorySession(entry, skipObserve = skipObserve)
-                },
-                sessionOpener = sessionNavigation,
+                identity = identity,
+                workspace = workspaceHandle,
+                directory = directory,
+                sessionNavigation = sessionNavigation,
+                inboxState = inboxState,
                 revealDestinationChat = ::revealDestinationChat,
-                requestLocation = inboxState::requestLocation,
-                handle401 = runtime.lifecycle::handle401,
             )
         val selectedOrigin = activity.dashboard.servers.firstOrNull { it.origin == api.origin }
-        RootAccountObserversHost(
+        accountScope.BindRuntimeObservers(
             lifecycleOwner = activity,
-            runtime = runtime,
             turnRuntime = turnRuntime,
             selectedOrigin = selectedOrigin,
             inviteGroup = groupWorkgroup.inviteGroup,
@@ -967,42 +930,40 @@ internal fun Root(
             onClearSelectedBotFilter = directoryFilters::clearBotFilter,
             onClearRevokedSearchMatches = {
                 searchState.clearRevokedSearchMatches(
-                    runtime.access::canDisplayProfile,
-                    runtime.access::canListSessions,
+                    workspaceHandle.access::canDisplayProfile,
+                    workspaceHandle.access::canListSessions,
                 )
             },
             onDirectorySession = sessionNavigation::directorySession,
         )
 
         val session = state.current
-        val webDraft = rememberWebDraftDelivery(accountKey, state, session, runtime.taskAccess, attachmentIntake)
-        val historyVisibility = computeSessionHistoryVisibility(session, runtime.historyLoader, runtime.access)
+        val webDraft = rememberWebDraftDelivery(accountKey, state, session, workspaceHandle.taskAccess, attachmentIntake)
+        val historyVisibility =
+            computeSessionHistoryVisibility(
+                session,
+                directory.directoryOwner.historyLoader,
+                workspaceHandle.access,
+            )
         val showSessionHistory = historyVisibility.showSessionHistory
         val mixedForkHistory = historyVisibility.mixedForkHistory
         val showVerifiedHistory = historyVisibility.showVerifiedHistory
         RootSessionHistorySyncEffects(
+            port = accountScope.chatReadingRestore,
             session = session,
-            state = state,
-            profiles = runtime.profiles,
-            localSearch = runtime.localSearch,
-            historyLoader = runtime.historyLoader,
             coldStartRestore = turnRuntime.coldStartRestore,
-            access = runtime.access,
             visibility = historyVisibility,
         )
-        val currentRoomSlot = runtime.access.roomSlot(session)
-        val currentRoom = currentRoomSlot?.let(runtime.groups::roomForDraft)
+        val currentRoomSlot = workspaceHandle.access.roomSlot(session)
+        val currentRoom = currentRoomSlot?.let(collaboration.groups::roomForDraft)
         val firstQuestionUi =
             evaluateFirstQuestionPlacement(
                 sharedContent = sharedContent,
-                state = state,
-                api = api,
-                dashboardAccount = dashboardAccount,
                 dashboard = activity.dashboard,
-                accountInfo = runtime.connectionState.accountInfo,
-                profiles = runtime.profiles,
-                groups = runtime.groups,
-                access = runtime.access,
+                identity = identity,
+                workspace = workspaceHandle,
+                groups = collaboration.groups,
+                accountInfo = directory.environment.connectionState.accountInfo,
                 navigation = navigation,
                 session = session,
                 currentRoom = currentRoom,
@@ -1011,102 +972,64 @@ internal fun Root(
             groupState = groupWorkgroup,
             appState = state,
             currentRoom = currentRoom,
-            groups = runtime.groups,
-            canDisplayProfile = runtime.access::canDisplayProfile,
+            groups = collaboration.groups,
+            canDisplayProfile = workspaceHandle.access::canDisplayProfile,
         )
-        val phonePersistence =
-            rememberPhoneEditorPersistence(
-                activity = activity,
-                api = api,
-                accountKey = accountKey,
-                prefs = prefs,
-                state = state,
-                session = session,
-                showVerifiedHistory = showVerifiedHistory,
-                groups = runtime.groups,
-                sprint = runtime.sprint,
-                access = runtime.access,
-            )
-        val activeChatProfile = session.botProfile ?: runtime.primaryBot
-        val chatConnection = activeChatProfile?.let(runtime.chatConnections::get)
-        ForegroundCapabilityRefreshEffect(
-            lifecycle = activity.lifecycle,
-            runtime = runtime,
-            activeChatProfile = activeChatProfile,
-            showSessionHistory = showSessionHistory,
-            chatConnection = chatConnection,
-        )
-        val choicesState = rememberRootChatChoicesState(session, state.authGeneration)
+        val activeChatProfile = session.botProfile ?: workspaceHandle.primaryBot
+        val chatConnection = activeChatProfile?.let(directory.environment.chatConnections::get)
         val controlSync =
             rememberRootChatControlSync(
-                choicesState = choicesState,
-                runtime = runtime,
+                lifecycle = activity.lifecycle,
+                port = accountScope.chatSplitTopBar,
+                directoryOwner = directory.directoryOwner,
                 session = session,
                 activeChatProfile = activeChatProfile,
                 currentRoom = currentRoom,
+                showSessionHistory = showSessionHistory,
                 showVerifiedHistory = showVerifiedHistory,
                 chatConnection = chatConnection,
                 resources = activity::currentHermesResources,
             )
-        val toolsEditable = runtime.access.canEditTarget(session) && session.allowsTaskTools()
-        val transcriptAvailable =
-            resolveTranscriptAvailable(
-                currentRoom = currentRoom,
-                showVerifiedHistory = showVerifiedHistory,
-                showSessionHistory = showSessionHistory,
-                canDisplayProfile = runtime.access::canDisplayProfile,
-            )
-        val timelineReading =
-            rememberTimelineReading(
-                runtime = runtime,
+        val toolsEditable = workspaceHandle.access.canEditTarget(session) && session.allowsTaskTools()
+        val readingSession =
+            rememberRootReadingSession(
+                port = accountScope.chatReadingRestore,
                 session = session,
-                showVerifiedHistory = showVerifiedHistory,
-                onUnauthorized = runtime.lifecycle::handle401,
+                currentRoom = currentRoom,
+                currentRoomSlot = currentRoomSlot,
+                visibility = historyVisibility,
                 resources = activity::currentHermesResources,
             )
-        val linkPreviews =
-            rememberSessionLinkPreviews(
-                runtime = runtime,
-                analytics = runtime.wave2.analytics,
-                scope = scope,
-                timelineReading = timelineReading,
-                showVerifiedHistory = showVerifiedHistory,
-                session = session,
-                onUnauthorized = runtime.lifecycle::handle401,
-            )
+        val transcriptAvailable = readingSession.transcriptAvailable
+        val timelineReading = readingSession.timelineReading
+        val transcriptTools = readingSession.transcriptTools
 
         fun revealQuestion(location: TimelineLocation?) {
             timelineReading.revealQuestion(location, inboxState::requestLocation)
         }
 
-        val transcriptTools =
-            rememberRootTranscriptToolController(
-                runtime = runtime,
-                session = session,
-                currentRoom = currentRoom,
-                currentRoomSlot = currentRoomSlot,
-                transcriptAvailable = transcriptAvailable,
-            )
         val inboxItems =
             rememberInboxItems(
                 state,
-                runtime.groups,
-                runtime.access::canDisplayProfile,
-                runtime.taskAccess,
-                runtime.taskAccess::sessionHidden,
+                collaboration.groups,
+                workspaceHandle.access::canDisplayProfile,
+                workspaceHandle.taskAccess,
+                workspaceHandle.taskAccess::sessionHidden,
             )
         val pendingGroups = pendingGroupsFor(inboxItems, minimal)
         val pendingGroupBanner: @Composable () -> Unit = { PendingGroupBanner(pendingGroups, inboxState, minimal) }
-        val scheduleProfile = currentRoom?.profile ?: session.botProfile ?: runtime.access.nextRoute()
+        val scheduleProfile = currentRoom?.profile ?: session.botProfile ?: workspaceHandle.access.nextRoute()
         val forkHost =
             rememberRootForkHost(
-                runtime = runtime,
+                identity = identity,
+                workspace = workspaceHandle,
+                directory = directory,
+                groups = collaboration.groups,
                 session = session,
                 navigation = navigation,
                 turnRuntime = turnRuntime,
                 sessionOpener = sessionNavigation,
                 revealDestinationChat = ::revealDestinationChat,
-                handle401 = runtime.lifecycle::handle401,
             )
         val forkAction = forkHost.forkAction
         val forkContext = forkHost.forkContext
@@ -1114,7 +1037,11 @@ internal fun Root(
         val forkCoordinator = forkHost.coordinator
         val resultHost =
             rememberRootResultAndInboxHost(
-                runtime = runtime,
+                identity = identity,
+                workspace = workspaceHandle,
+                directory = directory,
+                groups = collaboration.groups,
+                accountLibrary = collaboration.accountLibrary,
                 activity = activity,
                 inboxState = inboxState,
                 parity = parity,
@@ -1135,92 +1062,92 @@ internal fun Root(
         val resultCoordinator = resultHost.coordinator
 
         fun entryMatchesCurrent(entry: DirectorySession): Boolean =
-            runtime.directoryRouter.identityIndex().findLocalSession(entry, state.sessions.values) === state.current
+            directory.directoryOwner.directoryRouter
+                .identityIndex()
+                .findLocalSession(entry, state.sessions.values) === state.current
 
         fun localSnapshot(target: SessionState): UnreadSnapshot =
-            resultAccess.localSnapshot(target, state, runtime.directoryRouter, runtime.access::canListSessions)
+            resultAccess.localSnapshot(
+                target,
+                state,
+                directory.directoryOwner.directoryRouter,
+                workspaceHandle.access::canListSessions,
+            )
 
         val memberApprovalState =
-            rememberGroupMemberApprovalState(runtime.profiles, currentRoom?.key) { hint ->
+            rememberGroupMemberApprovalState(workspaceHandle.profiles, currentRoom?.key) { hint ->
                 state.hint = hint
             }
 
-        fun openMemberApproval(member: HostedGroupMember) {
-            memberApprovalState.open(
+        fun openMemberApproval(member: HostedGroupMember) =
+            memberApprovalState.openForSession(
                 member = member,
                 activeRoom = currentRoom,
                 slot = currentRoomSlot,
-                groups = runtime.groups,
-                taskAccess = runtime.taskAccess,
-                isCurrentSession = { state.current === session },
-                onHint = { state.hint = it },
+                groups = collaboration.groups,
+                taskAccess = workspaceHandle.taskAccess,
+                state = state,
+                session = session,
             )
-        }
 
         val approvalActive = memberApprovalState.isActive()
-        val roomProfile = currentRoom?.profile ?: session.botProfile ?: runtime.access.nextRoute() ?: runtime.primaryBot
+        val roomProfile =
+            currentRoom?.profile ?: session.botProfile ?: workspaceHandle.access.nextRoute() ?: workspaceHandle.primaryBot
         val homeMotion = rememberSlidingMotion(navigation.tab.ordinal)
         val homeNav =
             rememberRootHomeNavigationOwner(
                 activity = activity,
-                state = state,
+                identity = identity,
+                workspace = workspaceHandle,
+                accountLibrary = collaboration.accountLibrary,
                 navigation = navigation,
                 scheduleNavigation = scheduleNavigation,
                 searchState = searchState,
                 parity = parity,
-                taskAccess = runtime.taskAccess,
-                accountLibrary = runtime.accountLibrary,
-                botPreferences = botPreferences,
-                wave2 = runtime.wave2,
                 sessionNavigation = sessionNavigation,
-                access = runtime.access,
                 drawer = drawer,
                 inboxState = inboxState,
-                scope = scope,
                 leaveFork = forkAction::leave,
-                switchTo = sessionNavigation::switchTo,
                 revealDestinationChat = ::revealDestinationChat,
             )
         homeNav.PendingStandardModeHost()
         RootHiddenResultAndRoomsHost(
-            runtime = runtime,
-            inboxState = inboxState,
+            resultInbox = directory.resultInbox,
+            groups = collaboration.groups,
+            access = workspaceHandle.access,
+            minimal = identity.minimal,
+            homeNav = homeNav,
             coordinator = resultCoordinator,
-            navigation = navigation,
             pendingGroups = pendingGroups,
-            changeMode = homeNav::changeMode,
-            openGroup = sessionNavigation::openGroup,
         )
         RootStartupEntryEffects(
-            runtime = runtime,
+            identity = identity,
+            workspace = workspaceHandle,
+            groups = collaboration.groups,
             activity = activity,
             session = session,
+            showVerifiedHistory = showVerifiedHistory,
             usageMode = usageMode,
-            navigation = navigation,
-            scheduleNavigation = scheduleNavigation,
+            homeNav = homeNav,
             initialPage = initialPage,
-            inboxState = inboxState,
-            phonePersistence = phonePersistence,
             resultLock = resultCoordinator.resultLock,
-            sessionOpener = sessionNavigation,
-            chooseRecentPrivate = homeNav::chooseRecentPrivate,
         )
-        LaunchedEffect(navigation.page, workspace, runtime.directoryPolling) {
-            val listVisible = navigation.page == HomePage.Messages || navigation.page == HomePage.History
-            val activityVisible = (workspace as? HermesWorkspace.Directory)?.tab == HomeTab.Activity
-            runtime.directoryPolling.drawer(listVisible && workspace == null || activityVisible || drawer.isOpen)
-        }
         val batchAccess =
             conversationBatchAccess(
-                runtime = runtime,
-                expectedAuth = state.authGeneration,
-                artifactTracker = parity.artifactTracker,
-                clearSearchMatchesForKeys = searchState::clearSearchMatchesForKeys,
+                api = identity.api,
+                state = identity.state,
+                profiles = workspaceHandle.profiles,
+                sprint = workspaceHandle.sprint,
+                taskAccess = workspaceHandle.taskAccess,
+                organization = directory.organization,
+                directoryOwner = directory.directoryOwner,
+                onUnauthorized = workspaceHandle.lifecycle::handle401,
+                expectedAuth = identity.state.authGeneration,
                 onNewChat = sessionNavigation::newChat,
             )
         homeNav.BackToMessagesHandler(multiSelectDeleteMode, workspace, drawer, groupWorkgroup)
         val updatePanel = rememberRootUpdatePanelState(api.origin.toString(), state.authGeneration)
-        val taskPreview = rememberWorkspaceTaskPreviewController(navigation, workspace, runtime.taskAccess)
+        val taskPreview = rememberWorkspaceTaskPreviewController(navigation, workspace, workspaceHandle.taskAccess)
         taskPreview.Sheet()
 
         fun hasPendingReview(): Boolean =
@@ -1228,12 +1155,12 @@ internal fun Root(
                 groupWorkgroup.hasPendingOverlay ||
                 activity.pendingParityAction != null ||
                 activity.assistDraft != null ||
-                runtime.accountLibrary.hasPendingDraft ||
+                collaboration.accountLibrary.hasPendingDraft ||
                 sharedContent.receiverVisible(firstQuestionUi.showPicker()) ||
                 memberApprovalState.memberId != null ||
-                runtime.sprint.pendingModelConfirmFor(session) != null ||
+                workspaceHandle.sprint.pendingModelConfirmFor(session) != null ||
                 navigation.pendingStandard != null ||
-                runtime.accountSwitch.isSwitching ||
+                accountScope.accountSwitch.isSwitching ||
                 updatePanel.open ||
                 inboxState.showResults ||
                 inboxState.openResult != null ||
@@ -1242,7 +1169,9 @@ internal fun Root(
 
         val guidance =
             rememberRootGuidanceHost(
-                runtime = runtime,
+                state = identity.state,
+                profiles = workspaceHandle.profiles,
+                wave2 = workspaceHandle.wave2,
                 parity = parity,
                 navigation = navigation,
                 session = session,
@@ -1252,369 +1181,438 @@ internal fun Root(
                 inboxState = inboxState,
                 hasPendingReview = ::hasPendingReview,
             )
-        WorkspaceShell(
-            profiles = runtime.profiles,
-            library = runtime.accountLibrary,
-            mobileActions = mobileActions,
-            guidance = guidance,
-            navigation = navigation,
-            reads = resultAccess.reads,
-            motion = homeMotion,
-            covered =
-                multiSelectDeleteMode ||
-                    taskPreview.isOpen ||
-                    parity.review != null ||
-                    inboxState.openResult != null ||
-                    transcriptTools.isOpen ||
-                    runtime.wave2.splitState.activePane != null ||
-                    minimal &&
-                    workspace == null,
-            onSelect = homeNav::navigateTab,
-            onSearch = homeNav::openSearch,
-            onDirectory = homeNav::openShortcuts,
-            allowShortcuts = {
-                !hasPendingReview() &&
-                    !parity.commandPaletteController.visible &&
-                    parity.review == null &&
-                    parity.stopRequest == null &&
-                    parity.errorRecoveryController.activeReport == null &&
-                    (navigation.page != HomePage.Chat || session.composerEditor.composition == null)
-            },
-            signedIn = state.logged,
-        ) {
-            val uiAuth = state.authGeneration
-            val minimalBlocked =
-                minimal && (currentRoom != null || session.hostedRoomKey != null || isExternalChannelSource(session.sourceChannel))
-            val projectAccess = createRootProjectSessionAccess(runtime, uiAuth)
-            val catalog =
-                rememberInboxProjects(
-                    api.nativeGateway,
-                    runtime.profiles,
-                    runtime.access.verifiedRoutes,
-                    projectAccess,
-                    required = navigation.page == HomePage.Projects || navigation.projectFilter != null || drawer.isOpen,
-                    onUnauthorized = { runtime.lifecycle.handle401(uiAuth) },
-                )
-            DisposableEffect(searchState, catalog) {
-                searchState.bindProjectCatalog(catalog)
-                onDispose { searchState.clearProjectCatalog(catalog) }
-            }
-            val widget = rememberWorkspaceWidgetEnabled(activity, dashboardAccount)
-            val showFeed = navigation.page != HomePage.Chat
-            val wideRecents =
-                supportsPersistentRecents(
-                    HermesDesign.windowProfile.metrics.viewportWidthDp,
-                    minimal,
-                    workspace != null || multiSelectDeleteMode || transcriptTools.isOpen || runtime.wave2.splitState.activePane != null,
-                )
-            val needsDrawerCounts =
-                !minimal &&
-                    (
-                        !compactChat ||
-                            workspace != null ||
-                            drawer.isOpen ||
-                            drawer.targetValue == DrawerValue.Open ||
-                            navigation.adjacentRequest != null
+        accountScope.ProvideAccountClients {
+            WorkspaceShell(
+                profiles = workspaceHandle.profiles,
+                library = collaboration.accountLibrary,
+                mobileActions = mobileActions,
+                guidance = guidance,
+                navigation = navigation,
+                reads = resultAccess.reads,
+                motion = homeMotion,
+                covered =
+                    multiSelectDeleteMode ||
+                        taskPreview.isOpen ||
+                        parity.review != null ||
+                        inboxState.openResult != null ||
+                        transcriptTools.isOpen ||
+                        workspaceHandle.wave2.splitState.activePane != null ||
+                        minimal &&
+                        workspace == null,
+                onSelect = homeNav::navigateTab,
+                onSearch = homeNav::openSearch,
+                onDirectory = homeNav::openShortcuts,
+                allowShortcuts = {
+                    !hasPendingReview() &&
+                        !parity.commandPaletteController.visible &&
+                        parity.review == null &&
+                        parity.stopRequest == null &&
+                        parity.errorRecoveryController.activeReport == null &&
+                        (navigation.page != HomePage.Chat || session.composerEditor.composition == null)
+                },
+                signedIn = state.logged,
+            ) {
+                val uiAuth = state.authGeneration
+                val minimalBlocked =
+                    minimal && (currentRoom != null || session.hostedRoomKey != null || isExternalChannelSource(session.sourceChannel))
+                val projectAccess =
+                    createRootProjectSessionAccess(
+                        api = identity.api,
+                        state = identity.state,
+                        profiles = workspaceHandle.profiles,
+                        sprint = workspaceHandle.sprint,
+                        access = workspaceHandle.access,
+                        wave2 = workspaceHandle.wave2,
+                        onDirectoryChanged = directory.directoryOwner.directoryPolling::changed,
+                        uiAuth = uiAuth,
                     )
-            val feedController =
-                rememberRootMessageFeed(
-                    runtime = runtime,
-                    dashboard = activity.dashboard,
+                val catalog =
+                    rememberInboxProjects(
+                        api.nativeGateway,
+                        workspaceHandle.profiles,
+                        workspaceHandle.access.verifiedRoutes,
+                        projectAccess,
+                        required = navigation.page == HomePage.Projects || navigation.projectFilter != null || drawer.isOpen,
+                        onUnauthorized = { workspaceHandle.lifecycle.handle401(uiAuth) },
+                    )
+                DisposableEffect(searchState, catalog) {
+                    searchState.bindProjectCatalog(catalog)
+                    onDispose { searchState.clearProjectCatalog(catalog) }
+                }
+                val widget = rememberWorkspaceWidgetEnabled(activity, dashboardAccount)
+                val showFeed = navigation.page != HomePage.Chat
+                val wideRecents =
+                    supportsPersistentRecents(
+                        HermesDesign.windowProfile.metrics.viewportWidthDp,
+                        minimal,
+                        workspace != null ||
+                            multiSelectDeleteMode ||
+                            transcriptTools.isOpen ||
+                            workspaceHandle.wave2.splitState.activePane != null,
+                    )
+                val needsDrawerCounts =
+                    !minimal &&
+                        (
+                            !compactChat ||
+                                workspace != null ||
+                                drawer.isOpen ||
+                                drawer.targetValue == DrawerValue.Open ||
+                                navigation.adjacentRequest != null
+                        )
+                val feedController =
+                    rememberRootMessageFeed(
+                        identity = identity,
+                        workspace = workspaceHandle,
+                        directory = directory,
+                        groups = collaboration.groups,
+                        accountSwitch = accountScope.accountSwitch,
+                        dashboard = activity.dashboard,
+                        batchAccess = batchAccess,
+                        searchHost = searchHost,
+                        resultAccess = resultAccess,
+                        sessionNavigation = sessionNavigation,
+                        turnCommands = turnRuntime.commands,
+                        groupWorkgroup = groupWorkgroup,
+                        navigation = navigation,
+                        inboxItems = inboxItems,
+                        inboxState = inboxState,
+                        currentRoom = currentRoom,
+                        needsFeed = widget || showFeed || needsDrawerCounts,
+                        localSnapshot = ::localSnapshot,
+                        entryMatchesCurrent = ::entryMatchesCurrent,
+                        revealDestinationChat = ::revealDestinationChat,
+                        onOpenServerSettings = {
+                            workspace =
+                                HermesWorkspace.Settings(
+                                    profile = botPreferences.activeProfile ?: workspaceHandle.primaryBot,
+                                    initialSection = ConsolidatedSettingsSection.SERVER_ACCOUNT,
+                                )
+                        },
+                    )
+                val currentInbox by rememberUpdatedState(inboxItems)
+                val currentFeed by rememberUpdatedState(feedController.feed)
+                homeNav.KeyboardAdjacentNavigationEffect(
+                    uiAuth = uiAuth,
+                    session = session,
+                    currentFeedProvider = { currentFeed },
+                    hasPendingReview = ::hasPendingReview,
+                    saveReadingPositionNow = workspaceHandle.access::saveReadingPositionNow,
+                    openMessage = feedController.openMessage,
+                )
+                val handoffHost =
+                    rememberRootForegroundHandoffHost(
+                        identity = identity,
+                        workspace = workspaceHandle,
+                        activity = activity,
+                        session = session,
+                        currentRoom = currentRoom,
+                        homeNav = homeNav,
+                        resultLock = resultCoordinator.resultLock,
+                        mobileActions = mobileActions,
+                        multiSelectDeleteMode = multiSelectDeleteMode,
+                        currentFeed = currentFeed,
+                        hasPendingReview = ::hasPendingReview,
+                        leaveFork = forkAction::leave,
+                    )
+                val activityPreview =
+                    RootActivityTaskPreviewOwner(
+                        state = identity.state,
+                        profiles = workspaceHandle.profiles,
+                        access = workspaceHandle.access,
+                        taskAccess = workspaceHandle.taskAccess,
+                        groups = collaboration.groups,
+                        transcriptsProvider = { directory.directoryOwner.transcripts },
+                        controller = taskPreview,
+                        navigation = navigation,
+                        scheduleNavigation = scheduleNavigation,
+                        parity = parity,
+                        inboxState = inboxState,
+                        resultAccess = resultAccess,
+                        resultCoordinator = resultCoordinator,
+                        feedController = feedController,
+                        handoffCoordinator = handoffHost.coordinator,
+                        currentInbox = { currentInbox },
+                        currentFeed = { currentFeed },
+                        hasPendingReview = ::hasPendingReview,
+                        entryMatchesCurrent = ::entryMatchesCurrent,
+                    )
+                val directoryContent: @Composable (HomeTab) -> Unit = { tab ->
+                    RootDirectoryWorkspaceHost(
+                        tab = tab,
+                        services = identity.api.services,
+                        profiles = workspaceHandle.profiles,
+                        artifacts = collaboration.accountLibrary.visible,
+                        feedController = feedController,
+                        homeNav = homeNav,
+                        inboxItems = inboxItems,
+                        mobileHandoffs = handoffHost.mobileHandoffs,
+                        results = resultAccess.resultEntries,
+                        activityPreview = activityPreview,
+                        onOpenResult = resultCoordinator::showResultDetails,
+                    )
+                }
+                WorkspaceWidgetBridge(
+                    activity = activity,
+                    dashboardAccount = identity.dashboardAccount,
+                    profiles = workspaceHandle.profiles,
+                    access = workspaceHandle.access,
+                    minimal = identity.minimal,
+                    feedController = feedController,
+                    inbox = inboxItems,
+                    canOpen = homeNav::canChangeTab,
+                    onMessages = {
+                        homeNav.backToMessages()
+                        homeNav.navigateTab(HomeTab.Conversations)
+                    },
+                    onNewChat = { sessionNavigation.openBotDraft(it, uiAuth) },
+                    visible = widget,
+                )
+                RootHomeAndDrawerHost(
+                    palette = p,
+                    identity = identity,
+                    workspace = workspaceHandle,
+                    directory = directory,
+                    collaboration = collaboration,
+                    botCreator = accountScope.botCreator,
+                    usageMode = usageMode,
+                    homeState = homeState,
+                    feedController = feedController,
+                    homeNav = homeNav,
+                    handoffHost = handoffHost,
+                    directoryFilters = directoryFilters,
                     batchAccess = batchAccess,
                     searchHost = searchHost,
                     resultAccess = resultAccess,
-                    sessionNavigation = sessionNavigation,
-                    turnCommands = turnRuntime.commands,
-                    groupWorkgroup = groupWorkgroup,
-                    navigation = navigation,
-                    inboxItems = inboxItems,
-                    inboxState = inboxState,
-                    currentRoom = currentRoom,
-                    needsFeed = widget || showFeed || needsDrawerCounts,
-                    localSnapshot = ::localSnapshot,
-                    entryMatchesCurrent = ::entryMatchesCurrent,
-                    revealDestinationChat = ::revealDestinationChat,
-                    onOpenServerSettings = {
-                        workspace =
-                            HermesWorkspace.Settings(
-                                profile = botPreferences.activeProfile ?: runtime.primaryBot,
-                                initialSection = ConsolidatedSettingsSection.SERVER_ACCOUNT,
-                            )
-                    },
-                )
-            val currentInbox by rememberUpdatedState(inboxItems)
-            val currentFeed by rememberUpdatedState(feedController.feed)
-            homeNav.KeyboardAdjacentNavigationEffect(
-                uiAuth = uiAuth,
-                session = session,
-                currentFeedProvider = { currentFeed },
-                hasPendingReview = ::hasPendingReview,
-                saveReadingPositionNow = runtime.access::saveReadingPositionNow,
-                openMessage = feedController.openMessage,
-            )
-            val handoffHost =
-                rememberRootForegroundHandoffHost(
-                    runtime = runtime,
-                    activity = activity,
-                    session = session,
-                    currentRoom = currentRoom,
-                    navigation = navigation,
-                    scheduleNavigation = scheduleNavigation,
-                    parity = parity,
-                    drawer = drawer,
-                    inboxState = inboxState,
-                    resultLock = resultCoordinator.resultLock,
-                    mobileActions = mobileActions,
-                    sessionNavigation = sessionNavigation,
-                    multiSelectDeleteMode = multiSelectDeleteMode,
-                    currentFeed = currentFeed,
-                    canChangeTab = homeNav::canChangeTab,
-                    hasPendingReview = ::hasPendingReview,
-                    leaveFork = forkAction::leave,
-                    revealDestinationChat = ::revealDestinationChat,
-                )
-            val activityPreview =
-                RootActivityTaskPreviewOwner(
-                    runtime = runtime,
-                    controller = taskPreview,
-                    navigation = navigation,
-                    scheduleNavigation = scheduleNavigation,
-                    parity = parity,
-                    inboxState = inboxState,
-                    resultAccess = resultAccess,
                     resultCoordinator = resultCoordinator,
-                    feedController = feedController,
-                    handoffCoordinator = handoffHost.coordinator,
-                    currentInbox = { currentInbox },
-                    currentFeed = { currentFeed },
-                    hasPendingReview = ::hasPendingReview,
-                    entryMatchesCurrent = ::entryMatchesCurrent,
-                )
-            val directoryContent: @Composable (HomeTab) -> Unit = { tab ->
-                RootDirectoryWorkspaceHost(
-                    tab = tab,
-                    runtime = runtime,
-                    feedController = feedController,
-                    homeNav = homeNav,
-                    navigation = navigation,
-                    parity = parity,
                     inboxItems = inboxItems,
-                    mobileHandoffs = handoffHost.mobileHandoffs,
-                    results = resultAccess.resultEntries,
-                    activityPreview = activityPreview,
-                    onOpenResult = resultCoordinator::showResultDetails,
+                    catalog = catalog,
+                    projectAccess = projectAccess,
+                    minimalBlocked = minimalBlocked,
+                    wideRecents = wideRecents,
+                    onLeaveFork = forkAction::leave,
+                    showMeeting = ::showMeeting,
+                    pendingGroupBanner = pendingGroupBanner,
+                ) { openSidebar ->
+                    ChatTopBarAndSplitChrome(
+                        session = session,
+                        uiAuth = uiAuth,
+                        activeChatProfile = activeChatProfile,
+                        currentRoom = currentRoom,
+                        currentRoomSlot = currentRoomSlot,
+                        roomProfile = roomProfile,
+                        showSessionHistory = showSessionHistory,
+                        showVerifiedHistory = showVerifiedHistory,
+                        mixedForkHistory = mixedForkHistory,
+                        toolsEditable = toolsEditable,
+                        transcriptAvailable = transcriptAvailable,
+                        scheduleProfile = scheduleProfile,
+                        controlSync = controlSync,
+                        port = accountScope.chatSplitTopBar,
+                        inputTask = accountScope.chatInputTask,
+                        historyLoader = directory.directoryOwner.historyLoader,
+                        activity = activity,
+                        homeNav = homeNav,
+                        attachmentIntake = attachmentIntake,
+                        turnCommands = turnRuntime.commands,
+                        displaySettings = displaySettings,
+                        transcriptTools = transcriptTools,
+                        forkContext = forkContext,
+                        forkCoordinator = forkCoordinator,
+                        groupWorkgroup = groupWorkgroup,
+                        firstQuestionUi = firstQuestionUi,
+                        sharedContent = sharedContent,
+                        searchHost = searchHost,
+                        timelineReading = timelineReading,
+                        feedController = feedController,
+                        resultAccess = resultAccess,
+                        resultCoordinator = resultCoordinator,
+                        libraryActions = libraryActions,
+                        openSidebar = openSidebar,
+                        hasPendingReview = ::hasPendingReview,
+                        localSnapshot = ::localSnapshot,
+                        revealQuestion = ::revealQuestion,
+                        showMeeting = ::showMeeting,
+                    ) { chrome ->
+                        ChatReadingAndBannersHost(
+                            target = chrome.target,
+                            port = accountScope.chatReadingRestore,
+                            readingSession = readingSession,
+                            activity = activity,
+                            chatHeight = chrome.chatHeight,
+                            mixedForkHistory = mixedForkHistory,
+                            panelVisible = chrome.panelVisible,
+                            homeNav = homeNav,
+                            wave2 = workspaceHandle.wave2,
+                            referenceControls = chrome.draftTargets.referenceControls,
+                            mobileActions = mobileActions,
+                            handoffHost = handoffHost,
+                            feedController = feedController,
+                            resultAccess = resultAccess,
+                            resultCoordinator = resultCoordinator,
+                            displayChoice = displaySettings.choice,
+                            hasPendingReview = ::hasPendingReview,
+                            onRetryHistory = turnRuntime.coldStartRestore::retryHistory,
+                            pendingGroupBanner = pendingGroupBanner,
+                            directoryOwner = directory.directoryOwner,
+                            personalAccess = workspaceHandle.personalAccess,
+                            persistence = workspaceHandle.persistence,
+                            localSnapshot = ::localSnapshot,
+                        ) { readingState ->
+                            ChatConversationBodyHost(
+                                chrome = chrome,
+                                port = accountScope.chatInputTask,
+                                sessionControlPort = accountScope.chatSplitTopBar,
+                                turnCommands = turnRuntime.commands,
+                                homeNav = homeNav,
+                                readingState = readingState,
+                                readingSession = readingSession,
+                                attachmentIntake = attachmentIntake,
+                                accountLibrary = collaboration.accountLibrary,
+                                feedController = feedController,
+                                resultCoordinator = resultCoordinator,
+                                approvalJobSelections = approvalJobSelections,
+                                webDraft = webDraft,
+                                forkAction = forkAction,
+                                forkContext = forkContext,
+                                forkCoordinator = forkCoordinator,
+                                libraryActions = libraryActions,
+                                hasPendingReview = ::hasPendingReview,
+                                onRetryHistory = turnRuntime.coldStartRestore::retryHistory,
+                                openMemberApproval = ::openMemberApproval,
+                                showMeeting = ::showMeeting,
+                                onSwitchServer = onSwitchServer,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+                ArchiveUndoBar(
+                    directory.archives,
+                    feedController.shelves,
+                    session,
+                    visible = !minimal && workspace == null && !inboxState.showResults && inboxState.openResult == null,
+                    list = navigation.page != HomePage.Chat || drawer.currentValue == DrawerValue.Open,
+                    botLabels = workspaceHandle.profiles.summaries.mapValues { (k, v) -> v.label.ifBlank { k } },
                 )
-            }
-            WorkspaceWidgetBridge(
-                activity = activity,
-                runtime = runtime,
-                feedController = feedController,
-                inbox = inboxItems,
-                canOpen = homeNav::canChangeTab,
-                onMessages = {
-                    homeNav.backToMessages()
-                    homeNav.navigateTab(HomeTab.Conversations)
-                },
-                onNewChat = { sessionNavigation.openBotDraft(it, uiAuth) },
-                visible = widget,
-            )
-            RootHomeAndDrawerHost(
-                palette = p,
-                runtime = runtime,
-                navigation = navigation,
-                parity = parity,
-                usageMode = usageMode,
-                homeState = homeState,
-                feedController = feedController,
-                homeNav = homeNav,
-                handoffHost = handoffHost,
-                directoryFilters = directoryFilters,
-                drawer = drawer,
-                batchAccess = batchAccess,
-                searchHost = searchHost,
-                searchState = searchState,
-                resultAccess = resultAccess,
-                resultCoordinator = resultCoordinator,
-                inboxState = inboxState,
-                sessionNavigation = sessionNavigation,
-                inboxItems = inboxItems,
-                catalog = catalog,
-                projectAccess = projectAccess,
-                scheduleNavigation = scheduleNavigation,
-                minimalBlocked = minimalBlocked,
-                wideRecents = wideRecents,
-                onLeaveFork = forkAction::leave,
-                onRevealDestination = ::revealDestinationChat,
-                showMeeting = ::showMeeting,
-                pendingGroupBanner = pendingGroupBanner,
-            ) { openSidebar ->
-                RootChatSurfaceHost(
-                    runtime = runtime,
-                    turnRuntime = turnRuntime,
-                    activity = activity,
-                    palette = p,
+                CollaborationOverlaysHost(
+                    groupState = groupWorkgroup,
+                    identity = identity,
+                    workspace = workspaceHandle,
+                    groups = collaboration.groups,
+                    workgroupStore = collaboration.workgroupStore,
+                    turnCommands = turnRuntime.commands,
                     session = session,
-                    uiAuth = uiAuth,
-                    activeChatProfile = activeChatProfile,
+                    sessionOpener = sessionNavigation,
+                    revealDestinationChat = ::revealDestinationChat,
+                )
+                WorkgroupInviteHost(
+                    groupState = groupWorkgroup,
+                    meetingController = meetingController,
+                    state = identity.state,
+                    profiles = workspaceHandle.profiles,
+                    access = workspaceHandle.access,
+                    groups = collaboration.groups,
+                    workgroupStore = collaboration.workgroupStore,
+                    attachmentStore = collaboration.attachmentStore,
+                    session = session,
+                )
+                CurrentGroupRoomSheetsHost(
+                    groupState = groupWorkgroup,
+                    state = identity.state,
+                    profiles = workspaceHandle.profiles,
+                    access = workspaceHandle.access,
+                    lifecycle = workspaceHandle.lifecycle,
+                    groups = collaboration.groups,
+                    groupPeers = collaboration.groupPeers,
+                    session = session,
                     currentRoom = currentRoom,
-                    currentRoomSlot = currentRoomSlot,
-                    roomProfile = roomProfile,
-                    showSessionHistory = showSessionHistory,
-                    showVerifiedHistory = showVerifiedHistory,
-                    mixedForkHistory = mixedForkHistory,
-                    toolsEditable = toolsEditable,
-                    transcriptAvailable = transcriptAvailable,
-                    scheduleProfile = scheduleProfile,
+                    memberApprovalState = memberApprovalState,
+                    approvalActive = approvalActive,
+                    openMemberApproval = ::openMemberApproval,
+                    onNewChat = sessionNavigation::newChat,
+                )
+                DetachedSearchMatchOverlay(
+                    searchState = searchState,
+                    access = workspaceHandle.access,
+                )
+                RootWorkspaceLayerHost(
+                    identity = identity,
+                    workspace = workspaceHandle,
+                    directory = directory,
+                    collaboration = collaboration,
+                    botCreator = accountScope.botCreator,
+                    accountSwitch = accountScope.accountSwitch,
                     navigation = navigation,
                     scheduleNavigation = scheduleNavigation,
-                    drawer = drawer,
+                    sessionNavigation = sessionNavigation,
                     parity = parity,
-                    searchState = searchState,
-                    searchHost = searchHost,
-                    inboxState = inboxState,
-                    groupWorkgroup = groupWorkgroup,
+                    dashboard = activity.dashboard,
+                    loginTabs = activity.loginTabs,
                     displaySettings = displaySettings,
+                    themePreferences = activity.themePreferences,
+                    savedLogins = savedLogins,
+                    onSwitchServer = onSwitchServer,
+                    onClaimLegacy = onClaimLegacy,
+                    onChangeMode = { homeNav.changeMode(it) },
+                    libraryActions = libraryActions,
+                    openScheduledInquiry = forkCoordinator::openScheduledInquiry,
+                    planSubmitter = planSubmitter,
                     approvalJobSelections = approvalJobSelections,
+                    agentActions = resultCoordinator.agentActions,
+                    homeState = homeState,
+                    directoryContent = directoryContent,
+                )
+                RootTransferDestinationOverlay(
+                    identity = identity,
+                    workspace = workspaceHandle,
+                    collaboration = collaboration,
+                    sessionNavigation = sessionNavigation,
+                    scheduleNavigation = scheduleNavigation,
+                    libraryActions = libraryActions,
+                    attachmentIntake = attachmentIntake,
                     sharedContent = sharedContent,
-                    firstQuestionUi = firstQuestionUi,
+                    currentAssistDraft = { activity.assistDraft },
+                    clearAssistDraft = { activity.assistDraft = null },
+                    showFirstQuestion = firstQuestionUi.showPicker(),
+                    firstQuestionHost = firstQuestionUi.host,
+                    currentRoom = currentRoom,
+                    isSameDashboardAccount = {
+                        dashboardAccount == null || activity.dashboard.account === dashboardAccount
+                    },
+                    canReadAssistPage = {
+                        dashboardAccount == null ||
+                            (activity.dashboard.account === dashboardAccount && PhoneAssist.policy(activity).canRead)
+                    },
+                    shareAccountLabel = firstQuestionUi::shareAccountLabel,
+                    privateDraftRecipient = resultCoordinator::privateDraftRecipient,
+                    revealDestinationChat = ::revealDestinationChat,
+                )
+                RootParityAndDeepLinkTailHost(
+                    identity = identity,
+                    workspace = workspaceHandle,
+                    directory = directory,
+                    collaboration = collaboration,
+                    turnCommands = turnRuntime.commands,
+                    coldStartRestore = turnRuntime.coldStartRestore,
+                    subagentControlClient = accountScope.subagentControlClient,
+                    activity = activity,
+                    searchHost = searchHost,
+                    updatePanel = updatePanel,
                     attachmentIntake = attachmentIntake,
                     webDraft = webDraft,
-                    mobileActions = mobileActions,
-                    libraryActions = libraryActions,
-                    choicesState = choicesState,
-                    controlSync = controlSync,
-                    timelineReading = timelineReading,
-                    linkPreviews = linkPreviews,
-                    transcriptTools = transcriptTools,
                     resultAccess = resultAccess,
                     resultCoordinator = resultCoordinator,
-                    forkAction = forkAction,
-                    forkContext = forkContext,
+                    transcriptTools = transcriptTools,
+                    timelineReading = timelineReading,
                     forkCoordinator = forkCoordinator,
+                    batchAccess = batchAccess,
                     homeNav = homeNav,
-                    sessionNavigation = sessionNavigation,
-                    feedController = feedController,
-                    handoffHost = handoffHost,
-                    openSidebar = openSidebar,
-                    hasPendingReview = ::hasPendingReview,
-                    localSnapshot = ::localSnapshot,
-                    revealDestinationChat = ::revealDestinationChat,
+                    session = session,
+                    currentRoom = currentRoom,
                     revealQuestion = ::revealQuestion,
-                    showMeeting = ::showMeeting,
-                    openMemberApproval = ::openMemberApproval,
                     onSwitchServer = onSwitchServer,
-                    pendingGroupBanner = pendingGroupBanner,
                 )
             }
-            ArchiveUndoBar(
-                runtime.archives,
-                feedController.shelves,
-                session,
-                visible = !minimal && workspace == null && !inboxState.showResults && inboxState.openResult == null,
-                list = navigation.page != HomePage.Chat || drawer.currentValue == DrawerValue.Open,
-                botLabels = runtime.profiles.summaries.mapValues { (k, v) -> v.label.ifBlank { k } },
-            )
-            CollaborationOverlaysHost(
-                groupState = groupWorkgroup,
-                runtime = runtime,
-                turnRuntime = turnRuntime,
-                session = session,
-                sessionOpener = sessionNavigation,
-                revealDestinationChat = ::revealDestinationChat,
-            )
-            WorkgroupInviteHost(
-                groupState = groupWorkgroup,
-                meetingController = meetingController,
-                runtime = runtime,
-                session = session,
-            )
-            CurrentGroupRoomSheetsHost(
-                groupState = groupWorkgroup,
-                runtime = runtime,
-                session = session,
-                currentRoom = currentRoom,
-                memberApprovalState = memberApprovalState,
-                approvalActive = approvalActive,
-                openMemberApproval = ::openMemberApproval,
-                onNewChat = sessionNavigation::newChat,
-            )
-            DetachedSearchMatchOverlay(
-                searchState = searchState,
-                access = runtime.access,
-            )
-            RootWorkspaceLayerHost(
-                runtime = runtime,
-                navigation = navigation,
-                scheduleNavigation = scheduleNavigation,
-                sessionNavigation = sessionNavigation,
-                parity = parity,
-                dashboard = activity.dashboard,
-                loginTabs = activity.loginTabs,
-                displaySettings = displaySettings,
-                themePreferences = activity.themePreferences,
-                savedLogins = savedLogins,
-                onSwitchServer = onSwitchServer,
-                onClaimLegacy = onClaimLegacy,
-                onChangeMode = { homeNav.changeMode(it) },
-                libraryActions = libraryActions,
-                openScheduledInquiry = forkCoordinator::openScheduledInquiry,
-                planSubmitter = planSubmitter,
-                approvalJobSelections = approvalJobSelections,
-                agentActions = resultCoordinator.agentActions,
-                homeState = homeState,
-                directoryContent = directoryContent,
-            )
-            RootTransferDestinationOverlay(
-                runtime = runtime,
-                sessionNavigation = sessionNavigation,
-                scheduleNavigation = scheduleNavigation,
-                libraryActions = libraryActions,
-                attachmentIntake = attachmentIntake,
-                sharedContent = sharedContent,
-                currentAssistDraft = { activity.assistDraft },
-                clearAssistDraft = { activity.assistDraft = null },
-                showFirstQuestion = firstQuestionUi.showPicker(),
-                firstQuestionHost = firstQuestionUi.host,
-                currentRoom = currentRoom,
-                isSameDashboardAccount = {
-                    dashboardAccount == null || activity.dashboard.account === dashboardAccount
-                },
-                canReadAssistPage = {
-                    dashboardAccount == null ||
-                        (activity.dashboard.account === dashboardAccount && PhoneAssist.policy(activity).canRead)
-                },
-                shareAccountLabel = firstQuestionUi::shareAccountLabel,
-                privateDraftRecipient = resultCoordinator::privateDraftRecipient,
-                revealDestinationChat = ::revealDestinationChat,
-            )
-            RootParityAndDeepLinkTailHost(
-                runtime = runtime,
-                turnRuntime = turnRuntime,
-                activity = activity,
-                parity = parity,
-                navigation = navigation,
-                scheduleNavigation = scheduleNavigation,
-                sessionNavigation = sessionNavigation,
-                searchState = searchState,
-                searchHost = searchHost,
-                drawer = drawer,
-                updatePanel = updatePanel,
-                attachmentIntake = attachmentIntake,
-                webDraft = webDraft,
-                resultAccess = resultAccess,
-                resultCoordinator = resultCoordinator,
-                noticeOpenings = inboxState.noticeOpenings,
-                transcriptTools = transcriptTools,
-                timelineReading = timelineReading,
-                forkCoordinator = forkCoordinator,
-                batchAccess = batchAccess,
-                homeNav = homeNav,
-                session = session,
-                currentRoom = currentRoom,
-                revealQuestion = ::revealQuestion,
-                revealDestinationChat = ::revealDestinationChat,
-                onSwitchServer = onSwitchServer,
-            )
         }
     }
 }

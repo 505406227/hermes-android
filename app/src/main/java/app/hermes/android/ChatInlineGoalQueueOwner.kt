@@ -1,16 +1,13 @@
 package app.hermes.android
 
-import android.content.SharedPreferences
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
@@ -266,10 +263,45 @@ internal class ChatInlineGoalQueueOwner(
     internal var onFollowGoalTurnProvider: () -> Unit = {},
     private val attachAction: InlineGoalAttach? = null,
     private val readGoalAction: (suspend (SessionActionOwner, Boolean) -> SessionGoalSnapshot?)? = null,
+    initialServerQueueUnconfirmed: Boolean = false,
+    initialServerQueueResuming: Boolean = false,
+    initialServerQueueError: String? = null,
+    private val liveQueueReview: (() -> QueueReview?)? = null,
+    private val liveServerQueueHeld: (() -> Boolean)? = null,
+    private val liveServerQueueUnconfirmed: (() -> Boolean)? = null,
+    private val liveServerQueueResuming: (() -> Boolean)? = null,
+    private val liveServerQueueError: (() -> String?)? = null,
 ) {
-    internal var queueReview: QueueReview? by mutableStateOf(initialQueueReview)
-    var serverQueueHeld: Boolean by mutableStateOf(initialHeld)
-        internal set
+    private var backingQueueReview: QueueReview? by mutableStateOf(initialQueueReview)
+    internal var queueReview: QueueReview?
+        get() = liveQueueReview?.invoke() ?: backingQueueReview
+        set(value) {
+            backingQueueReview = value
+        }
+    private var backingServerQueueHeld: Boolean by mutableStateOf(initialHeld)
+    var serverQueueHeld: Boolean
+        get() = liveServerQueueHeld?.invoke() ?: backingServerQueueHeld
+        internal set(value) {
+            backingServerQueueHeld = value
+        }
+    private var backingServerQueueUnconfirmed: Boolean by mutableStateOf(initialServerQueueUnconfirmed)
+    var serverQueueUnconfirmed: Boolean
+        get() = liveServerQueueUnconfirmed?.invoke() ?: backingServerQueueUnconfirmed
+        internal set(value) {
+            backingServerQueueUnconfirmed = value
+        }
+    private var backingServerQueueResuming: Boolean by mutableStateOf(initialServerQueueResuming)
+    var serverQueueResuming: Boolean
+        get() = liveServerQueueResuming?.invoke() ?: backingServerQueueResuming
+        internal set(value) {
+            backingServerQueueResuming = value
+        }
+    private var backingServerQueueError: String? by mutableStateOf(initialServerQueueError)
+    var serverQueueError: String?
+        get() = liveServerQueueError?.invoke() ?: backingServerQueueError
+        internal set(value) {
+            backingServerQueueError = value
+        }
     var goalSnapshot: SessionGoalSnapshot? by mutableStateOf(null)
         private set
     var goalDismissedRev: String? by mutableStateOf(null)
@@ -297,9 +329,31 @@ internal class ChatInlineGoalQueueOwner(
     val canMutateQueue: Boolean
         get() = queueReview?.writable == true
 
-    val onFollowGoalTurn: () -> Unit = {
-        if (owner?.allowed() == true) onFollowGoalTurnProvider()
-    }
+    val onFollowGoalTurn: () -> Unit
+        get() {
+            val lockedOwner = owner ?: return {}
+            val lockedRoute = lockedOwner.controlRoute
+            return {
+                if (owner === lockedOwner &&
+                    lockedOwner.allowed() &&
+                    lockedOwner.controlRoute == lockedRoute
+                ) {
+                    onFollowGoalTurnProvider()
+                }
+            }
+        }
+
+    fun queueControlsSlice(): ChatQueueControlsSlice =
+        ChatQueueControlsSlice(
+            serverQueue =
+                serverQueueControls(
+                    unconfirmed = serverQueueUnconfirmed,
+                    resuming = serverQueueResuming,
+                    error = serverQueueError,
+                ),
+            detachedHold = detachedHoldControls(),
+            goalStrip = goalStripControls(),
+        )
 
     fun serverQueueControls(
         unconfirmed: Boolean,
@@ -374,13 +428,48 @@ internal class ChatInlineGoalQueueOwner(
         }
 
     val onRecheckDetachedHold: (() -> Unit)?
-        get() = if (owner != null) ::recheckDetachedHold else null
+        get() {
+            val lockedOwner = owner ?: return null
+            val lockedRoute = lockedOwner.controlRoute
+            return {
+                if (owner === lockedOwner &&
+                    lockedOwner.allowed() &&
+                    lockedOwner.controlRoute == lockedRoute
+                ) {
+                    recheckDetachedHold()
+                }
+            }
+        }
 
     val onInspectDetachedProgress: (() -> Unit)?
-        get() = if (owner != null) ({ inspectDetachedProgressProvider() }) else null
+        get() {
+            val lockedOwner = owner ?: return null
+            val lockedRoute = lockedOwner.controlRoute
+            return {
+                if (owner === lockedOwner &&
+                    lockedOwner.allowed() &&
+                    lockedOwner.controlRoute == lockedRoute
+                ) {
+                    inspectDetachedProgressProvider()
+                }
+            }
+        }
 
     val onKeepDetachedPaused: (() -> Unit)?
-        get() = if (detachedHold != null) ::keepDetachedPaused else null
+        get() {
+            val lockedHold = detachedHold ?: return null
+            val lockedOwner = owner ?: return null
+            val lockedRoute = lockedOwner.controlRoute
+            return {
+                if (owner === lockedOwner &&
+                    lockedOwner.allowed() &&
+                    lockedOwner.controlRoute == lockedRoute &&
+                    detachedHold == lockedHold
+                ) {
+                    keepDetachedPaused()
+                }
+            }
+        }
 
     val onPauseGoal: (() -> Unit)?
         get() {
@@ -591,7 +680,7 @@ internal class ChatInlineGoalQueueOwner(
         expectedSnapshot: SessionGoalSnapshot? = visibleGoal,
         expectedRoute: Long? = expectedOwner?.controlRoute,
     ) {
-        if (owner !== expectedOwner || expectedOwner?.controlRoute != expectedRoute) return
+        if (owner !== expectedOwner || expectedOwner?.allowed() != true || expectedOwner.controlRoute != expectedRoute) return
         val shown = visibleGoal ?: return
         if (expectedSnapshot == null || shown != expectedSnapshot) return
         goalDismissedRev = shown.revision
@@ -607,7 +696,8 @@ internal class ChatInlineGoalQueueOwner(
         val review = queueReview ?: return
         if (!serverQueueHeld ||
             owner !== expectedOwner ||
-            expectedOwner?.controlRoute != expectedRoute ||
+            expectedOwner?.allowed() != true ||
+            expectedOwner.controlRoute != expectedRoute ||
             review !== expectedReview ||
             review.snapshot != expectedSnapshot
         ) {
@@ -632,35 +722,40 @@ internal class ChatInlineGoalQueueOwner(
 @Composable
 internal fun rememberChatInlineGoalQueueOwner(
     target: ActiveChatSessionTarget,
-    sprint: SprintWorkspaceController,
-    prefs: SharedPreferences,
-    taskAccess: TaskAccess,
-    observationCoordinator: SessionObservationCoordinator,
+    port: ChatInputTaskPort,
     features: HermesFeatures,
-    onUnauthorized: (Int) -> Unit,
-    isCurrentTarget: (profile: String) -> Boolean = { profile ->
-        target.isCurrentUnforked() && target.canChatNow(profile)
-    },
     onInspectDetachedProgress: () -> Unit,
     onFollowGoalTurn: () -> Unit = {},
-    scope: CoroutineScope = rememberCoroutineScope(),
+    scope: CoroutineScope = port.scope,
 ): ChatInlineGoalQueueOwner {
-    val session = target.session
-    val activeChatProfile = target.profile
-    val authGeneration = target.capturedAuth
-    val isPrivateAuthority = target.isPrivateAuthority
+    val lockedTarget = target
+    val session = lockedTarget.session
+    val activeChatProfile = lockedTarget.profile
+    val authGeneration = lockedTarget.capturedAuth
+    val isPrivateAuthority = lockedTarget.isPrivateAuthority
     val latestFeatures by rememberUpdatedState(features)
     val latestOnInspectDetachedProgress by rememberUpdatedState(onInspectDetachedProgress)
     val latestOnFollowGoalTurn by rememberUpdatedState(onFollowGoalTurn)
-    val latestIsCurrentTarget by rememberUpdatedState(isCurrentTarget)
+    val latestGroups by rememberUpdatedState(port.groups)
     val inlineOwner =
         remember(
-            sprint,
+            port,
+            port.sprint,
+            port.prefs,
+            port.historyLoader,
             session,
             activeChatProfile,
             authGeneration,
             isPrivateAuthority,
             session.sessionId,
+            session.placeholderSid,
+            lockedTarget.sessionBotProfile,
+            lockedTarget.composerSlot,
+            lockedTarget.roomSlot,
+            lockedTarget.room?.key,
+            lockedTarget.accessRevision,
+            port.sprint.captureSessionEpoch(session.key),
+            activeChatProfile?.let(port.sprint::captureProfileEpoch),
         ) {
             if (isPrivateAuthority &&
                 activeChatProfile != null &&
@@ -671,25 +766,38 @@ internal fun rememberChatInlineGoalQueueOwner(
             ) {
                 val lockedProfile = activeChatProfile
                 SessionActionOwner(
-                    controller = sprint,
+                    controller = port.sprint,
                     session = session,
                     profile = lockedProfile,
                     auth = authGeneration,
-                    prefs = prefs,
-                    onUnauthorized = onUnauthorized,
-                    current = { latestIsCurrentTarget(lockedProfile) },
+                    prefs = port.prefs,
+                    onUnauthorized = port::onUnauthorized,
+                    current = {
+                        lockedTarget.isLockedTargetCurrent(latestGroups) &&
+                            lockedTarget.isCurrentUnforked(requirePrivateRoom = true) &&
+                            lockedTarget.canChatNow(lockedProfile) &&
+                            isPrivateAuthorityContract(port.chatContracts[lockedProfile])
+                    },
                 )
             } else {
                 null
             }
         }
     val inlineQueueReview =
-        remember(inlineOwner, taskAccess) {
-            inlineOwner?.let { QueueReview(it, sprint, taskAccess) }
+        remember(inlineOwner, port.taskAccess) {
+            inlineOwner?.let { QueueReview(it, port.sprint, port.taskAccess) }
         }
-    val inlineHeld = isPrivateAuthority && sprint.serverQueueHeld[session.key] == true
+    val inlineHeld = isPrivateAuthority && port.sprint.serverQueueHeld[session.key] == true
+    val inlineUnconfirmed = isPrivateAuthority && port.sprint.serverQueueUnconfirmed[session.key] == true
+    val inlineResuming = isPrivateAuthority && port.sprint.serverQueueResuming[session.key] == true
+    val inlineError = if (isPrivateAuthority) port.sprint.serverQueueError[session.key] else null
+    val latestQueueReview by rememberUpdatedState(inlineQueueReview)
+    val latestHeld by rememberUpdatedState(inlineHeld)
+    val latestUnconfirmed by rememberUpdatedState(inlineUnconfirmed)
+    val latestResuming by rememberUpdatedState(inlineResuming)
+    val latestError by rememberUpdatedState(inlineError)
     val holder =
-        remember(inlineOwner) {
+        remember(inlineOwner, session.key, isPrivateAuthority, scope) {
             ChatInlineGoalQueueOwner(
                 owner = inlineOwner,
                 initialQueueReview = inlineQueueReview,
@@ -698,16 +806,16 @@ internal fun rememberChatInlineGoalQueueOwner(
                 featuresProvider = { latestFeatures },
                 inspectDetachedProgressProvider = { latestOnInspectDetachedProgress() },
                 onFollowGoalTurnProvider = { latestOnFollowGoalTurn() },
+                initialServerQueueUnconfirmed = inlineUnconfirmed,
+                initialServerQueueResuming = inlineResuming,
+                initialServerQueueError = inlineError,
+                liveQueueReview = { latestQueueReview },
+                liveServerQueueHeld = { latestHeld },
+                liveServerQueueUnconfirmed = { latestUnconfirmed },
+                liveServerQueueResuming = { latestResuming },
+                liveServerQueueError = { latestError },
             )
         }
-    SideEffect {
-        if (holder.queueReview !== inlineQueueReview) holder.queueReview = inlineQueueReview
-        if (holder.serverQueueHeld != inlineHeld) holder.serverQueueHeld = inlineHeld
-        holder.scope = scope
-        holder.featuresProvider = { latestFeatures }
-        holder.inspectDetachedProgressProvider = { latestOnInspectDetachedProgress() }
-        holder.onFollowGoalTurnProvider = { latestOnFollowGoalTurn() }
-    }
 
     LaunchedEffect(inlineOwner, inlineHeld, session.historyEpoch) {
         val owner = inlineOwner ?: return@LaunchedEffect
@@ -727,7 +835,7 @@ internal fun rememberChatInlineGoalQueueOwner(
         val owner = inlineOwner ?: return@LaunchedEffect
         val review = inlineQueueReview ?: return@LaunchedEffect
         val explicit = holder.refreshTick > holder.consumedRefreshTick
-        if (observationCoordinator.inlineQueueFetchMode(
+        if (port.observationCoordinator.inlineQueueFetchMode(
                 holder.refreshTick,
                 explicitUserAction = explicit,
             ) != InlineQueueFetchMode.ExplicitUserRefresh

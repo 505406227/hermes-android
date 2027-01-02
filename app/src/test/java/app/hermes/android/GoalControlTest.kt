@@ -1143,4 +1143,79 @@ class GoalControlTest {
         assertFalse(owner.hasGoalContinuationRecord())
         assertEquals(revBefore + 1, owner.session.workflow.revision)
     }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun queueControlsSliceGatesServerQueueFlagsByAuthorityAndLocksDetachedCallbacks() =
+        runTest {
+            var allowed = true
+            var inspectCalls = 0
+            var followCalls = 0
+            val owner = inlineOwner(allowed = { allowed })
+            val holder =
+                ChatInlineGoalQueueOwner(
+                    owner = owner,
+                    initialQueueReview = null,
+                    initialHeld = true,
+                    scope = this,
+                    featuresProvider = { modern },
+                    inspectDetachedProgressProvider = { inspectCalls++ },
+                    onFollowGoalTurnProvider = { followCalls++ },
+                    initialServerQueueUnconfirmed = true,
+                    initialServerQueueResuming = true,
+                    initialServerQueueError = "queue error",
+                )
+
+            val activeSlice = holder.queueControlsSlice()
+            assertTrue(activeSlice.serverQueue.held)
+            assertTrue(activeSlice.serverQueue.unconfirmed)
+            assertTrue(activeSlice.serverQueue.resuming)
+            assertEquals("queue error", activeSlice.serverQueue.error)
+
+            holder.syncDetachedHold(active = true, nowMs = 1_000L)
+            val recheck = requireNotNull(holder.onRecheckDetachedHold)
+            val inspect = requireNotNull(holder.onInspectDetachedProgress)
+            val keepPaused = requireNotNull(holder.onKeepDetachedPaused)
+            val follow = holder.onFollowGoalTurn
+            val initialTick = holder.refreshTick
+
+            // Revoked owner blocks all four detached/goal callbacks.
+            allowed = false
+            recheck()
+            inspect()
+            keepPaused()
+            follow()
+            assertEquals(initialTick, holder.refreshTick)
+            assertEquals(0, inspectCalls)
+            assertNotNull(holder.detachedHold)
+            assertEquals(0, followCalls)
+
+            // Valid owner runs recheck/inspect/follow; stale keepPaused cannot dismiss a replaced hold.
+            allowed = true
+            recheck()
+            inspect()
+            follow()
+            assertEquals(initialTick + 1, holder.refreshTick)
+            assertEquals(1, inspectCalls)
+            assertEquals(1, followCalls)
+
+            holder.keepDetachedPaused()
+            holder.syncDetachedHold(active = true, nowMs = 9_000L)
+            val newerHold = requireNotNull(holder.detachedHold)
+            keepPaused()
+            assertEquals(newerHold, holder.detachedHold)
+            requireNotNull(holder.onKeepDetachedPaused).invoke()
+            assertNull(holder.detachedHold)
+
+            // Non-private authority clears all four synced server-queue flags.
+            holder.serverQueueHeld = false
+            holder.serverQueueUnconfirmed = false
+            holder.serverQueueResuming = false
+            holder.serverQueueError = null
+            val clearedSlice = holder.queueControlsSlice()
+            assertFalse(clearedSlice.serverQueue.held)
+            assertFalse(clearedSlice.serverQueue.unconfirmed)
+            assertFalse(clearedSlice.serverQueue.resuming)
+            assertNull(clearedSlice.serverQueue.error)
+        }
 }

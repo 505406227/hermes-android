@@ -2,7 +2,6 @@ package app.hermes.android
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.Dp
-import kotlinx.coroutines.CoroutineScope
 
 internal fun buildChatSessionAccess(
     target: ActiveChatSessionTarget,
@@ -75,27 +74,22 @@ internal fun readStateForActiveChat(
 
 internal fun buildChatHistoryPaging(
     target: ActiveChatSessionTarget,
-    loadScope: CoroutineScope,
-    historyLoader: SessionHistoryLoader,
-    taskAccess: TaskAccess,
+    port: ChatReadingRestorePort,
     searchState: RootSearchNavigationState,
     inboxState: RootResultAndInboxState,
-    markers: MessageReadState,
     mayRead: Boolean,
     navigation: MobileNavigation,
     sessionKeys: Set<String>,
     resultEntries: List<TaskResult>,
-    resultInbox: ResultInboxStore,
     displayChoice: TranscriptDisplayChoice?,
     onRetryHistory: (SessionState) -> Unit,
     onConversationDisplayed: @Composable (Boolean) -> Unit,
-    messageAttachments: (ChatMsg) -> List<UserBubbleAttachment>,
 ): ChatHistoryPaging {
     val session = target.session
     return ChatHistoryPaging(
-        loadScope = loadScope,
+        loadScope = port.state.appScope,
         loadPage = { sid, offset ->
-            historyLoader.loadHistoryPage(
+            port.historyLoader.loadHistoryPage(
                 profileSessionKey(session.botProfile, sid),
                 offset,
                 pagination = session,
@@ -104,7 +98,7 @@ internal fun buildChatHistoryPaging(
         onRetryHistory =
             buildRetryHistoryAction(
                 target = target,
-                taskAccess = taskAccess,
+                taskAccess = port.taskAccess,
                 onRetryHistory = onRetryHistory,
             ),
         cachedMatch =
@@ -125,7 +119,7 @@ internal fun buildChatHistoryPaging(
         readState =
             readStateForActiveChat(
                 target = target,
-                markers = markers,
+                markers = port.markers,
                 mayRead = mayRead,
                 navigation = navigation,
             ),
@@ -134,9 +128,67 @@ internal fun buildChatHistoryPaging(
                 sessionKeys = sessionKeys,
                 entries = resultEntries,
             ),
-        resultInbox = resultInbox.takeIf { mayRead && target.room == null },
+        resultInbox = port.resultInbox.takeIf { mayRead && target.room == null },
         onConversationDisplayed = onConversationDisplayed,
         displayChoice = displayChoice,
-        messageAttachments = messageAttachments,
+        messageAttachments = { msg -> port.sprint.messageAttachmentsFor(session, msg) },
     )
 }
+
+internal fun buildChatSurfaceAccountsSlice(
+    target: ActiveChatSessionTarget,
+    dashboardAccount: DashboardAccount?,
+    mayRead: Boolean,
+    groups: HostedGroups,
+    libraryActions: LibraryActions?,
+    linkPreviews: SessionLinkPreviews?,
+): ChatSurfaceAccountsSlice =
+    ChatSurfaceAccountsSlice(
+        toolAccount = dashboardAccount.takeIf { target.canUseToolAccountNow(groups) },
+        phoneAssistAccount = dashboardAccount.takeIf { target.canUsePhoneAssistAccountNow(mayRead, groups) },
+        libraryActions = libraryActions,
+        linkPreviews = linkPreviews,
+    )
+
+internal fun buildChatTranscriptToolsSlice(
+    target: ActiveChatSessionTarget,
+    transcriptTools: TranscriptToolController,
+    sharing: TranscriptSharing?,
+    timelineReading: TimelineReading,
+    inboxState: RootResultAndInboxState,
+    parity: ParityRootState,
+): ChatTranscriptToolsSlice =
+    ChatTranscriptToolsSlice(
+        transcriptRequest = transcriptTools.request,
+        sharing = sharing,
+        onCloseTranscriptTool = transcriptTools::close,
+        timelineRemoteEntries = timelineReading.index?.entries.orEmpty(),
+        timelineBookmarkedIds = timelineReading.bookmarks,
+        questionsOnlyReadingMode = timelineReading.navigator.questionsOnlyReadingMode,
+        onExitQuestionsOnly = {
+            if (target.isCurrent()) {
+                timelineReading.navigator.questionsOnlyReadingMode = false
+            }
+        },
+        onOpenTimelineSheet = {
+            parity.commandPaletteController.open(
+                initialQuestionFilter = TopSearchQuestionFilter.QuestionsOnly,
+            )
+        },
+        onTimelineJumpToNode = { node ->
+            if (target.canReadHistoryNow()) {
+                timelineReading.revealQuestion(
+                    location = timelineReading.locate(node),
+                    onRequestLocation = inboxState::requestLocation,
+                )
+            }
+        },
+        onReplyJump = { location ->
+            handleChatReplyJump(
+                target = target,
+                location = location,
+                timelineReading = timelineReading,
+                inboxState = inboxState,
+            )
+        },
+    )

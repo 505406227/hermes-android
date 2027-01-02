@@ -27,7 +27,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
 @Stable
-internal class PhoneEditorPersistenceOwner(
+private class PhoneEditorPersistenceOwner(
     val startupProfiles: BotProfileCache?,
     val savePhoneEditor: () -> Unit,
 )
@@ -74,7 +74,7 @@ internal fun flushPhoneEditorAndReadingPositionOnStop(
 }
 
 @Composable
-internal fun rememberPhoneEditorPersistence(
+private fun rememberPhoneEditorPersistence(
     activity: MainActivity,
     api: Api,
     accountKey: String,
@@ -150,12 +150,13 @@ internal class RootStartupModeState {
 }
 
 @Composable
-private fun rememberRootStartupModeState(runtime: RootAccountRuntime): RootStartupModeState =
-    remember(runtime.state, runtime.accountKey, runtime.state.authGeneration) { RootStartupModeState() }
+private fun rememberRootStartupModeState(identity: AccountIdentityHandle): RootStartupModeState =
+    remember(identity.state, identity.accountKey, identity.state.authGeneration) { RootStartupModeState() }
 
 @Composable
 private fun MinimalStartupModeEffect(
-    runtime: RootAccountRuntime,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
     startupModeState: RootStartupModeState,
     usageMode: UsageMode,
     navigation: MobileNavigation,
@@ -164,30 +165,32 @@ private fun MinimalStartupModeEffect(
     chooseRecentPrivate: () -> Unit,
     savePhoneEditor: () -> Unit,
 ) {
+    val state = identity.state
+    val profiles = workspace.profiles
     val minimal = usageMode == UsageMode.Minimal
     val latestChooseRecentPrivate by rememberUpdatedState(chooseRecentPrivate)
     val latestSavePhoneEditor by rememberUpdatedState(savePhoneEditor)
     LaunchedEffect(
-        runtime.state.restored,
-        runtime.profiles.directoryVerified,
+        state.restored,
+        profiles.directoryVerified,
         usageMode,
-        runtime.state.directory.hasResult,
-        runtime.state.directory.error,
+        state.directory.hasResult,
+        state.directory.error,
     ) {
-        if (!startupModeState.checked && runtime.state.restored && runtime.profiles.directoryVerified) {
+        if (!startupModeState.checked && state.restored && profiles.directoryVerified) {
             val savedNewChat =
-                runtime.prefs.getString("mo_current_editor:${runtime.accountKey}", null) != null &&
-                    runtime.state.current === runtime.state.composer
+                identity.prefs.getString("mo_current_editor:${identity.accountKey}", null) != null &&
+                    state.current === state.composer
             if (minimal &&
                 navigation.page == HomePage.Chat &&
                 initialPage == null &&
                 !savedNewChat &&
                 !inboxState.hasColdStartPendingTarget
             ) {
-                if (!runtime.state.directory.hasResult &&
-                    runtime.state.directory.error == null &&
-                    runtime.state.current === runtime.state.composer &&
-                    !runtime.state.composer.hasComposerDraft
+                if (!state.directory.hasResult &&
+                    state.directory.error == null &&
+                    state.current === state.composer &&
+                    !state.composer.hasComposerDraft
                 ) {
                     return@LaunchedEffect
                 }
@@ -197,14 +200,14 @@ private fun MinimalStartupModeEffect(
         }
     }
     LaunchedEffect(
-        runtime.state.logged,
-        runtime.state.queueRestoreReady,
+        state.logged,
+        state.queueRestoreReady,
         startupModeState.checked,
-        runtime.state.currentKey,
-        runtime.state.composer.botProfile,
-        runtime.state.composer.hasComposerDraft,
+        state.currentKey,
+        state.composer.botProfile,
+        state.composer.hasComposerDraft,
     ) {
-        if (startupModeState.checked || runtime.state.composer.hasComposerDraft) latestSavePhoneEditor()
+        if (startupModeState.checked || state.composer.hasComposerDraft) latestSavePhoneEditor()
     }
 }
 
@@ -300,23 +303,28 @@ internal fun isComposerAwaitingBot(
 
 @Composable
 private fun PhoneStartupHandoffEffect(
-    runtime: RootAccountRuntime,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
     activity: MainActivity,
     session: SessionState,
     startupProfiles: BotProfileCache?,
     resultLock: AndroidPhoneLock,
 ) {
+    val dashboardAccount = identity.dashboardAccount
+    val api = identity.api
+    val state = identity.state
+    val profiles = workspace.profiles
     val foreground by activity.lifecycle.currentStateFlow.collectAsState()
-    val latestAccess by rememberUpdatedState(runtime.access)
-    val openedAtInteraction = remember(runtime.dashboardAccount, activity) { activity.lastInteractionAt }
+    val latestAccess by rememberUpdatedState(workspace.access)
+    val openedAtInteraction = remember(dashboardAccount, activity) { activity.lastInteractionAt }
     val lifecycleGate =
-        remember(runtime.dashboardAccount, activity) {
+        remember(dashboardAccount, activity) {
             StartupHandoffLifecycleGate(StartupHandoffLifecycleState().onState(activity.lifecycle.currentState))
         }
-    DisposableEffect(runtime.dashboardAccount, activity, runtime.api, resultLock) {
-        val account = runtime.dashboardAccount ?: return@DisposableEffect onDispose {}
+    DisposableEffect(dashboardAccount, activity, api, resultLock) {
+        val account = dashboardAccount ?: return@DisposableEffect onDispose {}
         val lockWatch =
-            if (runtime.api.phone != null) {
+            if (api.phone != null) {
                 resultLock.observe {
                     lifecycleGate.state = lifecycleGate.state.copy(leftForeground = true)
                     account.startupHandoff = null
@@ -360,24 +368,24 @@ private fun PhoneStartupHandoffEffect(
     LaunchedEffect(
         activity,
         foreground,
-        runtime.dashboardAccount,
-        runtime.state.logged,
-        runtime.state.queueRestoreReady,
-        runtime.state.currentKey,
-        runtime.state.current.botProfile,
-        runtime.profiles.directoryVerified,
-        runtime.profiles.directoryDenied,
+        dashboardAccount,
+        state.logged,
+        state.queueRestoreReady,
+        state.currentKey,
+        state.current.botProfile,
+        profiles.directoryVerified,
+        profiles.directoryDenied,
     ) {
-        val account = runtime.dashboardAccount ?: return@LaunchedEffect
+        val account = dashboardAccount ?: return@LaunchedEffect
         val handoff = account.startupHandoff ?: return@LaunchedEffect
         val effectiveForeground = activity.lifecycle.currentState
         lifecycleGate.state = lifecycleGate.state.onState(effectiveForeground)
         val decision =
             evaluateStartupHandoffGate(
-                logged = runtime.state.logged,
+                logged = state.logged,
                 sameAccount = activity.dashboard.account === account,
                 sameHome =
-                    runtime.api.phone
+                    api.phone
                         ?.identity
                         ?.userId == handoff.home,
                 interacted = activity.lastInteractionAt != openedAtInteraction,
@@ -385,12 +393,12 @@ private fun PhoneStartupHandoffEffect(
                 unlocked = resultLock.unlocked(),
                 lifecycleState = lifecycleGate.state,
                 foreground = effectiveForeground,
-                queueRestoreReady = runtime.state.queueRestoreReady,
-                currentMatchesSession = runtime.state.current === session,
+                queueRestoreReady = state.queueRestoreReady,
+                currentMatchesSession = state.current === session,
                 composerAwaitingBot =
                     isComposerAwaitingBot(
-                        state = runtime.state,
-                        directoryDenied = runtime.profiles.directoryDenied,
+                        state = state,
+                        directoryDenied = profiles.directoryDenied,
                     ),
             )
         when (decision) {
@@ -405,20 +413,20 @@ private fun PhoneStartupHandoffEffect(
                     applyPhoneStartupHandoff(
                         handoff = handoff,
                         accountKey = account.storage.key,
-                        current = runtime.state.current,
-                        isComposer = runtime.state.current === runtime.state.composer,
+                        current = state.current,
+                        isComposer = state.current === state.composer,
                         canDisplay = { bot ->
                             bot != null &&
                                 latestAccess.canDisplayProfile(bot) &&
                                 bot in
-                                runtime.api.nativeGateway.knownDirectory
+                                api.nativeGateway.knownDirectory
                                     ?.profiles
                                     .orEmpty() &&
                                 latestAccess.canListSessions(bot)
                         },
                         sessionDenied = latestAccess::isStartupHandoffSessionDenied,
                     )
-                if (readingApplied) latestAccess.saveReadingPositionNow(runtime.state.current)
+                if (readingApplied) latestAccess.saveReadingPositionNow(state.current)
             }
         }
     }
@@ -426,7 +434,8 @@ private fun PhoneStartupHandoffEffect(
 
 @Composable
 private fun StartupTaskDestinationEffect(
-    runtime: RootAccountRuntime,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
     currentDashboardAccount: () -> DashboardAccount?,
     startupModeChecked: Boolean,
     navigation: MobileNavigation,
@@ -434,21 +443,26 @@ private fun StartupTaskDestinationEffect(
     inboxState: RootResultAndInboxState,
     sessionOpener: WorkspaceSessionOpener,
 ) {
+    val dashboardAccount = identity.dashboardAccount
+    val state = identity.state
+    val profiles = workspace.profiles
+    val taskAccess = workspace.taskAccess
+    val access = workspace.access
     val latestCurrentAccount by rememberUpdatedState(currentDashboardAccount)
     val latestSessionOpener by rememberUpdatedState(sessionOpener)
-    LaunchedEffect(runtime.dashboardAccount, startupModeChecked, runtime.profiles.directoryVerified) {
-        val account = runtime.dashboardAccount ?: return@LaunchedEffect
+    LaunchedEffect(dashboardAccount, startupModeChecked, profiles.directoryVerified) {
+        val account = dashboardAccount ?: return@LaunchedEffect
         val destination = account.taskDestination ?: return@LaunchedEffect
-        if (!startupModeChecked || !runtime.profiles.directoryVerified || latestCurrentAccount() !== account) {
+        if (!startupModeChecked || !profiles.directoryVerified || latestCurrentAccount() !== account) {
             return@LaunchedEffect
         }
         account.taskDestination = null
         val profile = destination.owner.profile
         val sid = destination.sessionId
-        val owner = runtime.taskAccess.owner(profile)
+        val owner = taskAccess.owner(profile)
         if (owner == null ||
             owner.account != destination.owner.account ||
-            !runtime.taskAccess.retains(owner, sid) ||
+            !taskAccess.retains(owner, sid) ||
             navigation.workspace != null ||
             navigation.overlay != null ||
             !scheduleNavigation.canLeavePane() ||
@@ -457,7 +471,7 @@ private fun StartupTaskDestinationEffect(
             inboxState.requestedPrompt != null ||
             inboxState.openResult != null
         ) {
-            runtime.state.hint = "未打开原任务。请在动态中重新选择。"
+            state.hint = "未打开原任务。请在动态中重新选择。"
             return@LaunchedEffect
         }
         val opened =
@@ -466,57 +480,71 @@ private fun StartupTaskDestinationEffect(
                 profile = profile,
                 sourceHint = if (destination.scheduled) "cron" else null,
             ) { target, entry ->
-                runtime.taskAccess.retains(owner, sid) &&
+                taskAccess.retains(owner, sid) &&
                     target.botProfile == profile &&
-                    !runtime.access.isSessionDenied(target) &&
+                    !access.isSessionDenied(target) &&
                     !target.previewUnavailable &&
-                    entry?.allKnownKeys()?.none { runtime.taskAccess.sessionHidden(profile, it) } != false
+                    entry?.allKnownKeys()?.none { taskAccess.sessionHidden(profile, it) } != false
             }
-        if (!opened) runtime.state.hint = "无法核对原任务。请在动态中刷新。"
+        if (!opened) state.hint = "无法核对原任务。请在动态中刷新。"
     }
 }
 
 @Composable
 internal fun RootStartupEntryEffects(
-    runtime: RootAccountRuntime,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    groups: HostedGroups,
     activity: MainActivity,
     session: SessionState,
+    showVerifiedHistory: Boolean,
     usageMode: UsageMode,
-    navigation: MobileNavigation,
-    scheduleNavigation: ScheduleNavigation,
+    homeNav: RootHomeNavigationOwner,
     initialPage: HomePage?,
-    inboxState: RootResultAndInboxState,
-    phonePersistence: PhoneEditorPersistenceOwner,
     resultLock: AndroidPhoneLock,
-    sessionOpener: WorkspaceSessionOpener,
-    chooseRecentPrivate: () -> Unit,
 ) {
-    val startupModeState = rememberRootStartupModeState(runtime)
+    val phonePersistence =
+        rememberPhoneEditorPersistence(
+            activity = activity,
+            api = identity.api,
+            accountKey = identity.accountKey,
+            prefs = identity.prefs,
+            state = identity.state,
+            session = session,
+            showVerifiedHistory = showVerifiedHistory,
+            groups = groups,
+            sprint = workspace.sprint,
+            access = workspace.access,
+        )
+    val startupModeState = rememberRootStartupModeState(identity)
     MinimalStartupModeEffect(
-        runtime = runtime,
+        identity = identity,
+        workspace = workspace,
         startupModeState = startupModeState,
         usageMode = usageMode,
-        navigation = navigation,
+        navigation = homeNav.navigation,
         initialPage = initialPage,
-        inboxState = inboxState,
-        chooseRecentPrivate = chooseRecentPrivate,
+        inboxState = homeNav.inboxState,
+        chooseRecentPrivate = homeNav::chooseRecentPrivate,
         savePhoneEditor = phonePersistence.savePhoneEditor,
     )
     PhoneStartupHandoffEffect(
-        runtime = runtime,
+        identity = identity,
+        workspace = workspace,
         activity = activity,
         session = session,
         startupProfiles = phonePersistence.startupProfiles,
         resultLock = resultLock,
     )
     StartupTaskDestinationEffect(
-        runtime = runtime,
+        identity = identity,
+        workspace = workspace,
         currentDashboardAccount = { activity.dashboard.account },
         startupModeChecked = startupModeState.checked,
-        navigation = navigation,
-        scheduleNavigation = scheduleNavigation,
-        inboxState = inboxState,
-        sessionOpener = sessionOpener,
+        navigation = homeNav.navigation,
+        scheduleNavigation = homeNav.scheduleNavigation,
+        inboxState = homeNav.inboxState,
+        sessionOpener = homeNav.sessionNavigation,
     )
 }
 
@@ -757,34 +785,34 @@ internal class RootForegroundHandoffHost(
 
 @Composable
 internal fun rememberRootForegroundHandoffHost(
-    runtime: RootAccountRuntime,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
     activity: MainActivity,
     session: SessionState,
     currentRoom: HostedGroupRoom?,
-    navigation: MobileNavigation,
-    scheduleNavigation: ScheduleNavigation,
-    parity: ParityRootState,
-    drawer: DrawerState,
-    inboxState: RootResultAndInboxState,
+    homeNav: RootHomeNavigationOwner,
     resultLock: AndroidPhoneLock,
     mobileActions: MobileActionChat?,
-    sessionNavigation: SessionNavigationCoordinator,
     multiSelectDeleteMode: Boolean,
     currentFeed: List<MessageFeedRow>,
-    canChangeTab: () -> Boolean,
     hasPendingReview: () -> Boolean,
     leaveFork: () -> Unit,
-    revealDestinationChat: () -> Unit,
 ): RootForegroundHandoffHost {
-    val scope = runtime.scope
-    val dashboardAccount = runtime.dashboardAccount
-    val api = runtime.api
-    val state = runtime.state
-    val profiles = runtime.profiles
-    val taskAccess = runtime.taskAccess
-    val wave2 = runtime.wave2
-    val access = runtime.access
-    val minimal = runtime.minimal
+    val scope = identity.scope
+    val dashboardAccount = identity.dashboardAccount
+    val api = identity.api
+    val state = identity.state
+    val minimal = identity.minimal
+    val profiles = workspace.profiles
+    val taskAccess = workspace.taskAccess
+    val wave2 = workspace.wave2
+    val access = workspace.access
+    val navigation = homeNav.navigation
+    val scheduleNavigation = homeNav.scheduleNavigation
+    val parity = homeNav.parity
+    val drawer = homeNav.drawer
+    val inboxState = homeNav.inboxState
+    val sessionNavigation = homeNav.sessionNavigation
     val context = LocalContext.current
     val foreground by activity.lifecycle.currentStateFlow.collectAsState()
     val uiAuth = state.authGeneration
@@ -800,15 +828,14 @@ internal fun rememberRootForegroundHandoffHost(
     val latestSessionNavigation by rememberUpdatedState(sessionNavigation)
     val latestWave2 by rememberUpdatedState(wave2)
     val latestInboxState by rememberUpdatedState(inboxState)
+    val latestHomeNav by rememberUpdatedState(homeNav)
     val latestWorkspace by rememberUpdatedState(navigation.workspace)
     val latestMinimal by rememberUpdatedState(minimal)
     val latestUiAuth by rememberUpdatedState(uiAuth)
     val latestMultiSelectDeleteMode by rememberUpdatedState(multiSelectDeleteMode)
     val latestCurrentFeed by rememberUpdatedState(currentFeed)
-    val latestCanChangeTab by rememberUpdatedState(canChangeTab)
     val latestHasPendingReview by rememberUpdatedState(hasPendingReview)
     val latestLeaveFork by rememberUpdatedState(leaveFork)
-    val latestRevealDestinationChat by rememberUpdatedState(revealDestinationChat)
 
     fun handoffAccountReady(): Boolean =
         isHandoffAccountReady(
@@ -888,11 +915,13 @@ internal fun rememberRootForegroundHandoffHost(
         )
     val coordinator =
         remember(navigation, uiAuth, dashboardAccount) {
+            val capturedUiAuth = uiAuth
+            val capturedAccount = dashboardAccount
             RootForegroundHandoffCoordinator(
                 context = context,
                 scope = scope,
                 lifecycleState = { activity.lifecycle.currentState },
-                dashboardAccount = { latestDashboardAccount },
+                dashboardAccount = { capturedAccount },
                 state = state,
                 navigation = navigation,
                 scheduleNavigation = scheduleNavigation,
@@ -904,18 +933,26 @@ internal fun rememberRootForegroundHandoffHost(
                 sessionState = { latestSession },
                 workspaceState = { latestWorkspace },
                 minimalState = { latestMinimal },
-                uiAuthState = { latestUiAuth },
+                uiAuthState = { capturedUiAuth },
                 multiSelectDeleteModeState = { latestMultiSelectDeleteMode },
                 currentFeedState = { latestCurrentFeed },
-                handoffAccountReady = ::handoffAccountReady,
+                handoffAccountReady = {
+                    state.authGeneration == capturedUiAuth &&
+                        latestDashboardAccount === capturedAccount &&
+                        handoffAccountReady()
+                },
                 handoffPrivateChat = ::handoffPrivateChat,
                 canShowHandoff = ::canShowHandoff,
-                canChangeTab = { latestCanChangeTab() },
+                canChangeTab = { latestHomeNav.canChangeTab() },
                 hasPendingReview = { latestHasPendingReview() },
                 saveReadingPositionNow = { latestAccess.saveReadingPositionNow(it) },
-                openBotDraft = { target, auth -> latestSessionNavigation.openBotDraft(target, auth) },
+                openBotDraft = { target, auth ->
+                    if (state.authGeneration == capturedUiAuth && auth == capturedUiAuth) {
+                        latestSessionNavigation.openBotDraft(target, auth)
+                    }
+                },
                 leaveFork = { latestLeaveFork() },
-                revealDestinationChat = { latestRevealDestinationChat() },
+                revealDestinationChat = { latestHomeNav.revealDestinationChat() },
             )
         }
     LaunchedEffect(navigation.page) {

@@ -1221,28 +1221,28 @@ internal class WorkgroupMeetingController(
 @Composable
 internal fun rememberWorkgroupMeetingController(
     groupState: GroupAndWorkgroupState,
-    workgroupStore: WorkgroupDraftStore,
-    groups: HostedGroups,
-    appState: ChatState,
-    canDisplayProfile: (String?) -> Boolean,
-    openGroup: (HostedGroupRoom) -> Unit,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    collaboration: CollaborationStoresHandle,
+    sessionNavigation: SessionNavigationCoordinator,
     revealDestinationChat: () -> Unit,
-    persist: () -> Unit,
 ): WorkgroupMeetingController {
-    val latestCanDisplayProfile by rememberUpdatedState(canDisplayProfile)
-    val latestOpenGroup by rememberUpdatedState(openGroup)
+    val workgroupStore = collaboration.workgroupStore
+    val groups = collaboration.groups
+    val appState = identity.state
+    val latestWorkspace by rememberUpdatedState(workspace)
+    val latestSessionNavigation by rememberUpdatedState(sessionNavigation)
     val latestRevealDestinationChat by rememberUpdatedState(revealDestinationChat)
-    val latestPersist by rememberUpdatedState(persist)
     return remember(groupState, workgroupStore, groups, appState) {
         WorkgroupMeetingController(
             groupState = groupState,
             workgroupStore = workgroupStore,
             groups = groups,
             appState = appState,
-            canDisplayProfile = { latestCanDisplayProfile(it) },
-            openGroup = { latestOpenGroup(it) },
+            canDisplayProfile = { latestWorkspace.access.canDisplayProfile(it) },
+            openGroup = { latestSessionNavigation.openGroup(it) },
             revealDestinationChat = { latestRevealDestinationChat() },
-            persist = { latestPersist() },
+            persist = { latestWorkspace.persistence.persist() },
         )
     }
 }
@@ -1250,34 +1250,36 @@ internal fun rememberWorkgroupMeetingController(
 @Composable
 internal fun CollaborationOverlaysHost(
     groupState: GroupAndWorkgroupState,
-    runtime: RootAccountRuntime,
-    turnRuntime: RootTurnRuntime,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    groups: HostedGroups,
+    workgroupStore: WorkgroupDraftStore,
+    turnCommands: RootTurnCommands,
     session: SessionState,
     sessionOpener: WorkspaceSessionOpener,
     revealDestinationChat: () -> Unit,
 ) {
-    val api = runtime.api
-    val appState = runtime.state
-    val profiles = runtime.profiles
-    val groups = runtime.groups
-    val workgroupStore = runtime.workgroupStore
-    val workspaces = runtime.workspaces
-    val taskAccess = runtime.taskAccess
-    val chatContracts = runtime.chatContracts
-    val latestRuntime by rememberUpdatedState(runtime)
-    val latestTurnRuntime by rememberUpdatedState(turnRuntime)
+    val api = identity.api
+    val appState = identity.state
+    val profiles = workspace.profiles
+    val workspaces = workspace.workspaces
+    val taskAccess = workspace.taskAccess
+    val chatContracts = workspace.chatContracts
+    val latestIdentity by rememberUpdatedState(identity)
+    val latestWorkspace by rememberUpdatedState(workspace)
+    val latestTurnCommands by rememberUpdatedState(turnCommands)
     val latestSessionOpener by rememberUpdatedState(sessionOpener)
     val latestRevealDestinationChat by rememberUpdatedState(revealDestinationChat)
 
     fun canUseCollaboration(target: TaskLocation): Boolean =
         canUseCollaborationTarget(
-            minimal = latestRuntime.botPreferences.activeMode == UsageMode.Minimal,
+            minimal = latestIdentity.botPreferences.activeMode == UsageMode.Minimal,
             isCurrentSession = appState.current === session,
             matchesTaskAccess = taskAccess.resolve(target) === session,
-            canEdit = latestRuntime.access.canEditTarget(session),
+            canEdit = latestWorkspace.access.canEditTarget(session),
             stale = session.stale,
             hostedRoomKey = session.hostedRoomKey,
-            hasBoundRoom = latestRuntime.access.roomSlot(session)?.let(groups::roomForDraft) != null,
+            hasBoundRoom = latestWorkspace.access.roomSlot(session)?.let(groups::roomForDraft) != null,
         )
 
     fun appendCollaboration(
@@ -1326,7 +1328,7 @@ internal fun CollaborationOverlaysHost(
                     try {
                         if (reviewer.fitsComposerAttachments(files)) {
                             started =
-                                latestTurnRuntime.commands.startNative(
+                                latestTurnCommands.startNative(
                                     s = reviewer,
                                     text = question,
                                     key = lane.submission,
@@ -1354,7 +1356,7 @@ internal fun CollaborationOverlaysHost(
                 },
                 onReturn = { appendCollaboration(target, it) },
                 onUnauthorized = {
-                    if (taskAccess.active) latestRuntime.lifecycle.handle401(target.owner.login)
+                    if (taskAccess.active) latestWorkspace.lifecycle.handle401(target.owner.login)
                 },
                 onDismiss = groupState::dismissIndependentReview,
                 onOpenReviewer = { lane ->
@@ -1363,7 +1365,7 @@ internal fun CollaborationOverlaysHost(
                         appState.sessions.values.singleOrNull {
                             it.botProfile == lane.profile &&
                                 it.lastCreateKey == lane.submission &&
-                                !latestRuntime.access.isSessionDenied(it)
+                                !latestWorkspace.access.isSessionDenied(it)
                         }
                     val opened =
                         when {
@@ -1388,21 +1390,21 @@ internal fun CollaborationOverlaysHost(
 internal fun WorkgroupInviteHost(
     groupState: GroupAndWorkgroupState,
     meetingController: WorkgroupMeetingController,
-    runtime: RootAccountRuntime,
+    state: ChatState,
+    profiles: BotProfileStore,
+    access: RootSessionAccessPolicy,
+    groups: HostedGroups,
+    workgroupStore: WorkgroupDraftStore,
+    attachmentStore: ComposerAttachmentStore,
     session: SessionState,
 ) {
     val palette = LocalPalette.current
-    val appState = runtime.state
-    val groups = runtime.groups
-    val profiles = runtime.profiles
-    val workgroupStore = runtime.workgroupStore
-    val attachmentStore = runtime.attachmentStore
-    val preferredMember = session.botProfile ?: runtime.primaryBot
+    val preferredMember = session.botProfile ?: profiles.directory?.defaultProfile
     val inviteSession = groupState.activeInvite
-    if (appState.logged && groupState.inviteGroup && inviteSession != null) {
+    if (state.logged && groupState.inviteGroup && inviteSession != null) {
         key(inviteSession) {
             val origin = inviteSession.origin
-            val inviteAuth = remember(inviteSession) { appState.authGeneration }
+            val inviteAuth = remember(inviteSession) { state.authGeneration }
             val materialActions =
                 rememberWorkgroupMaterialActions(origin, workgroupStore, attachmentStore)
             HostedGroupInvite(
@@ -1438,12 +1440,12 @@ internal fun WorkgroupInviteHost(
                     canCommitInviteDraftBinding(
                         meeting = groupState.meeting,
                         inviteSession = inviteSession,
-                        logged = appState.logged,
+                        logged = state.logged,
                         capturedAuth = inviteAuth,
-                        currentAuth = appState.authGeneration,
-                        currentRoomSlot = runtime.access.roomSlot(appState.current),
+                        currentAuth = state.authGeneration,
+                        currentRoomSlot = access.roomSlot(state.current),
                         nextRoom = nextRoom,
-                        canDisplayProfile = runtime.access::canDisplayProfile,
+                        canDisplayProfile = access::canDisplayProfile,
                     )
                 },
                 onDismiss = { groupState.dismissInvite(inviteSession) },
@@ -1490,7 +1492,12 @@ internal fun GroupRoomSheetSyncEffect(
 @Composable
 internal fun CurrentGroupRoomSheetsHost(
     groupState: GroupAndWorkgroupState,
-    runtime: RootAccountRuntime,
+    state: ChatState,
+    profiles: BotProfileStore,
+    access: RootSessionAccessPolicy,
+    lifecycle: RootWorkspaceLifecycleOwner,
+    groups: HostedGroups,
+    groupPeers: GroupPeerCoordinator,
     session: SessionState,
     currentRoom: HostedGroupRoom?,
     memberApprovalState: GroupMemberApprovalState,
@@ -1499,13 +1506,10 @@ internal fun CurrentGroupRoomSheetsHost(
     onNewChat: () -> Unit,
 ) {
     val palette = LocalPalette.current
-    val appState = runtime.state
-    val profiles = runtime.profiles
-    val groups = runtime.groups
-    val groupPeers = runtime.groupPeers
-    val canDisplayProfile: (String?) -> Boolean = runtime.access::canDisplayProfile
+    val appState = state
+    val canDisplayProfile: (String?) -> Boolean = access::canDisplayProfile
     val latestOnNewChat by rememberUpdatedState(onNewChat)
-    val latestRuntime by rememberUpdatedState(runtime)
+    val latestLifecycle by rememberUpdatedState(lifecycle)
     if (!appState.logged || currentRoom == null) return
 
     val groupAuth = appState.authGeneration
@@ -1546,7 +1550,7 @@ internal fun CurrentGroupRoomSheetsHost(
             capturedAuth = capturedAuth,
             isLogged = { appState.logged },
             currentAuth = { appState.authGeneration },
-            onUnauthorized = { latestRuntime.lifecycle.handle401(it) },
+            onUnauthorized = { latestLifecycle.handle401(it) },
             onSuccess = onSuccess,
             action = action,
         )

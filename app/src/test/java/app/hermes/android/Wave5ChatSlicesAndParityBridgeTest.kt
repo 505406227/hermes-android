@@ -526,20 +526,21 @@ class Wave5ChatSlicesAndParityBridgeTest {
                         mode: Int,
                     ): SharedPreferences = device.getSharedPreferences(name, mode)
                 }
+            val wave2 =
+                Wave2WorkspaceController(
+                    context = wave2Device,
+                    api = api,
+                    sprint = sprint,
+                    accountKey = account,
+                    scope = state.appScope,
+                    currentAuthGeneration = { state.authGeneration },
+                    isLogged = { state.logged },
+                    isProfileAllowed = { true },
+                    directoryGrant = profiles::avatarGrant,
+                )
             val library =
                 AccountLibrary(
-                    controller =
-                        Wave2WorkspaceController(
-                            context = wave2Device,
-                            api = api,
-                            sprint = sprint,
-                            accountKey = account,
-                            scope = state.appScope,
-                            currentAuthGeneration = { state.authGeneration },
-                            isLogged = { state.logged },
-                            isProfileAllowed = { true },
-                            directoryGrant = profiles::avatarGrant,
-                        ),
+                    controller = wave2,
                     groups = seededGroups,
                     current = { true },
                     canDisplay = { true },
@@ -575,27 +576,160 @@ class Wave5ChatSlicesAndParityBridgeTest {
             assertEquals(0, kept)
             assertEquals("", state.hint)
 
+            val historyLoader =
+                SessionHistoryLoader(
+                    api = api,
+                    state = state,
+                    scope = state.appScope,
+                    authGeneration = state.authGeneration,
+                    localSearch = Wave8NoopHistorySearch(),
+                    canDisplayProfile = access::canDisplayProfile,
+                    onUnauthorized = {},
+                    archivedEntries = { sprint.archivedEntries.values.flatten() },
+                )
+            val groupPort =
+                object : ChatInputTaskPort {
+                    override val api: Api = this@Wave5ChatSlicesAndParityBridgeTest.api
+                    override val accountKey: String = account
+                    override val dashboardAccount: DashboardAccount? = null
+                    override val state: ChatState = this@Wave5ChatSlicesAndParityBridgeTest.state
+                    override val prefs: SharedPreferences = this@Wave5ChatSlicesAndParityBridgeTest.prefs
+                    override val scope = this@Wave5ChatSlicesAndParityBridgeTest.state.appScope
+                    override val profiles: BotProfileStore = this@Wave5ChatSlicesAndParityBridgeTest.profiles
+                    override val groups: HostedGroups = seededGroups
+                    override val workgroupStore: WorkgroupDraftStore = WorkgroupDraftStore(device, account)
+                    override val attachmentStore: ComposerAttachmentStore = ComposerAttachmentStore(device)
+                    override val sprint: SprintWorkspaceController = this@Wave5ChatSlicesAndParityBridgeTest.sprint
+                    override val wave2: Wave2WorkspaceController = wave2
+                    override val taskAccess: TaskAccess = this@Wave5ChatSlicesAndParityBridgeTest.taskAccess
+                    override val chatContracts: Map<String, NativeChatContract> = emptyMap()
+                    override val referenceAccess: ReferenceAccess = ReferenceAccess(api, taskAccess) { emptyList() }
+                    override val foregroundReplies: ForegroundVoiceReplies =
+                        ForegroundVoiceReplies(account, state.appScope) { _, _, _ -> }
+                    override val artifactReconciler: SessionArtifactReconciler =
+                        SessionArtifactReconciler(index, ConfirmedDeliveries(index::sourceOwner))
+                    override val historyLoader: SessionHistoryLoader = historyLoader
+                    override val observationCoordinator: SessionObservationCoordinator =
+                        SessionObservationCoordinator(
+                            readStoredReceipt = { _, _, _, _ -> error("No stored receipt") },
+                            onClearedStaleObserved = { _, _ -> },
+                            onTerminalObserved = { _, _, _ -> },
+                            onUnauthorized = {},
+                        )
+                    override val markers: MessageReadState = this@Wave5ChatSlicesAndParityBridgeTest.markers
+
+                    override fun runningInput(): RunningInput = RunningInput.Queue
+
+                    override fun inputHistoryFor(session: SessionState): ComposerHistory? = null
+
+                    override fun notifyDirectoryChanged(profile: String?) = Unit
+
+                    override fun onUnauthorized(authGeneration: Int) = Unit
+                }
+            val groupTurnCommands = createWave8TestTurnCommands(state, prefs, account, historyLoader)
+            val groupSessionNavigation =
+                SessionNavigationCoordinator(
+                    state = state,
+                    scope = state.appScope,
+                    directoryRouter =
+                        DirectorySessionRouter(
+                            state = state,
+                            archivedEntries = { sprint.archivedEntries.values.flatten() },
+                            forkLinks = { state.knownForkLinks },
+                            routinesSnapshots = { sprint.routinesSnapshots },
+                            isProfileActive = access::canDisplayProfile,
+                            canListSessions = access::canListSessions,
+                            isSessionDenied = access::isSessionDenied,
+                            isPhysicalDenied = taskAccess::sessionHidden,
+                        ),
+                    access =
+                        object : SessionNavigationAccess {
+                            override fun nextRoute(): String? = profile
+
+                            override fun canStartChat(profile: String?): Boolean = access.canChat(profile)
+
+                            override fun canDisplayProfile(profile: String?): Boolean = access.canDisplayProfile(profile)
+
+                            override fun canListSessions(profile: String?): Boolean = access.canListSessions(profile)
+
+                            override fun isSessionDenied(session: SessionState): Boolean = access.isSessionDenied(session)
+
+                            override fun isPhysicalDenied(
+                                profile: String?,
+                                sessionId: String?,
+                            ): Boolean = taskAccess.sessionHidden(profile, sessionId)
+
+                            override fun crossesForkBoundary(session: SessionState): Boolean = access.crossesForkBoundary(session)
+                        },
+                    persistence =
+                        object : SessionNavigationPersistence {
+                            override fun persist(): Boolean = true
+
+                            override fun quarantineForkSession(session: SessionState) = Unit
+                        },
+                    groups =
+                        object : SessionNavigationGroups {
+                            override fun bind(
+                                draftKey: String,
+                                room: HostedGroupRoom,
+                            ) = Unit
+
+                            override fun roomForDraft(draftKey: String): HostedGroupRoom? = seededGroups.roomForDraft(draftKey)
+                        },
+                    reading =
+                        object : SessionNavigationReading {
+                            override fun hydrate(
+                                session: SessionState,
+                                touch: Boolean,
+                            ) = Unit
+
+                            override fun touch(session: SessionState) = Unit
+
+                            override fun saveNow(session: SessionState) = Unit
+
+                            override fun enteringRead(entry: ConversationReads.Entry) = Unit
+                        },
+                    sync =
+                        object : SessionNavigationSync {
+                            override fun requestHistory(session: SessionState) = Unit
+
+                            override fun watchSubagents(session: SessionState) = Unit
+
+                            override fun observeDirectorySession(session: SessionState) = Unit
+
+                            override suspend fun reconcileObservedCheckpoint(
+                                session: SessionState,
+                                profile: String,
+                                authGen: Int,
+                                current: () -> Boolean,
+                            ): ObservationReconcileOutcome = ObservationReconcileOutcome.Unconfirmed
+                        },
+                    destination =
+                        object : SessionNavigationDestination {
+                            override fun selectBotProfile(profile: String) = Unit
+
+                            override fun setNextProfile(profile: String?) = Unit
+
+                            override fun setRequestedLocation(location: TimelineLocation?) = Unit
+
+                            override fun setBotReturn(returnTo: HermesWorkspace.Settings?) = Unit
+
+                            override fun revealDestinationChat() = Unit
+                        },
+                )
             val groupSlice =
                 buildChatGroupSlice(
                     target = roomTarget,
-                    transcriptAvailable = false,
-                    p = LightPalette,
-                    groups = seededGroups,
-                    workgroupStore = WorkgroupDraftStore(device, account),
-                    attachmentStore = ComposerAttachmentStore(device),
-                    markers = markers,
+                    port = groupPort,
+                    turnCommands = groupTurnCommands,
+                    palette = LightPalette,
                     mayRead = true,
                     sharing = null,
-                    state = state,
                     accountLibrary = library,
                     inboxState = inboxState,
-                    profiles = profiles,
-                    primaryBot = profile,
-                    openGroup = { kept++ },
+                    sessionNavigation = groupSessionNavigation,
                     openMemberApproval = {},
-                    sendGroup = { _, _, _, _ -> },
                     showMeeting = { _, _ -> error("Should not show meeting for group room") },
-                    handle401 = {},
                 )
             inboxState.clearGroupEvent()
             groupSlice.onRevealGroupEvent("evt-revoked")
@@ -1160,130 +1294,159 @@ class Wave5ChatSlicesAndParityBridgeTest {
                     mode: Int,
                 ): SharedPreferences = device.getSharedPreferences(name, mode)
             }
+        val wave2 =
+            Wave2WorkspaceController(
+                context = wave2Device,
+                api = api,
+                sprint = sprint,
+                accountKey = account,
+                scope = state.appScope,
+                currentAuthGeneration = { state.authGeneration },
+                isLogged = { state.logged },
+                isProfileAllowed = { true },
+                directoryGrant = profiles::avatarGrant,
+            )
         val library =
             AccountLibrary(
-                controller =
-                    Wave2WorkspaceController(
-                        context = wave2Device,
-                        api = api,
-                        sprint = sprint,
-                        accountKey = account,
-                        scope = state.appScope,
-                        currentAuthGeneration = { state.authGeneration },
-                        isLogged = { state.logged },
-                        isProfileAllowed = { true },
-                        directoryGrant = profiles::avatarGrant,
-                    ),
+                controller = wave2,
                 groups = seededGroups,
                 current = { true },
                 canDisplay = { true },
                 denied = { _, _ -> false },
                 aliases = { _, _ -> emptySet() },
             )
-        val privateTarget = makeTarget()
-        assertNull(
-            buildTranscriptSharing(
-                target = makeTarget(minimal = true),
-                transcriptAvailable = true,
-                mayRead = true,
-                state = state,
+        val shareHistoryLoader =
+            SessionHistoryLoader(
                 api = api,
-                groups = seededGroups,
-                taskAccess = taskAccess,
-                accountLibrary = library,
-                sprint = sprint,
-                transcriptTools = transcriptTools,
-            ),
-        )
-        assertNull(
-            buildTranscriptSharing(
-                target = privateTarget,
-                transcriptAvailable = false,
-                mayRead = true,
                 state = state,
-                api = api,
-                groups = seededGroups,
-                taskAccess = taskAccess,
-                accountLibrary = library,
-                sprint = sprint,
-                transcriptTools = transcriptTools,
-            ),
-        )
+                scope = state.appScope,
+                authGeneration = state.authGeneration,
+                localSearch = Wave8NoopHistorySearch(),
+                canDisplayProfile = access::canDisplayProfile,
+                onUnauthorized = {},
+                archivedEntries = { sprint.archivedEntries.values.flatten() },
+            )
+        val shareResultInbox = ResultInboxStore.get(wave2Device, account)
+        val sharePort =
+            object : ChatReadingRestorePort {
+                override val api: Api = this@Wave5ChatSlicesAndParityBridgeTest.api
+                override val accountKey: String = account
+                override val dashboardAccount: DashboardAccount? = null
+                override val state: ChatState = this@Wave5ChatSlicesAndParityBridgeTest.state
+                override val scope = this@Wave5ChatSlicesAndParityBridgeTest.state.appScope
+                override val profiles: BotProfileStore = this@Wave5ChatSlicesAndParityBridgeTest.profiles
+                override val access: RootSessionAccessPolicy = this@Wave5ChatSlicesAndParityBridgeTest.access
+                override val sprint: SprintWorkspaceController = this@Wave5ChatSlicesAndParityBridgeTest.sprint
+                override val taskAccess: TaskAccess = this@Wave5ChatSlicesAndParityBridgeTest.taskAccess
+                override val groups: HostedGroups = seededGroups
+                override val markers: MessageReadState = this@Wave5ChatSlicesAndParityBridgeTest.markers
+                override val resultInbox: ResultInboxStore = shareResultInbox
+                override val accountLibrary: AccountLibrary = library
+                override val localSearch: LocalSessionSearch = LocalSessionSearch.forTesting(owner = account)
+                override val historyLoader: SessionHistoryLoader = shareHistoryLoader
+                override val directoryRouter: DirectorySessionRouter =
+                    DirectorySessionRouter(
+                        state = state,
+                        archivedEntries = { sprint.archivedEntries.values.flatten() },
+                        forkLinks = { state.knownForkLinks },
+                        routinesSnapshots = { sprint.routinesSnapshots },
+                        isProfileActive = access::canDisplayProfile,
+                        canListSessions = access::canListSessions,
+                        isSessionDenied = access::isSessionDenied,
+                        isPhysicalDenied = taskAccess::sessionHidden,
+                    )
+                override val analyticsClient: AnalyticsAndPreviewClient = wave2.analytics
 
-        val sharing =
-            requireNotNull(
+                override fun onUnauthorized(authGeneration: Int) = Unit
+            }
+        try {
+            val privateTarget = makeTarget()
+            assertNull(
+                buildTranscriptSharing(
+                    target = makeTarget(minimal = true),
+                    port = sharePort,
+                    transcriptAvailable = true,
+                    mayRead = true,
+                    transcriptTools = transcriptTools,
+                ),
+            )
+            assertNull(
                 buildTranscriptSharing(
                     target = privateTarget,
-                    transcriptAvailable = true,
+                    port = sharePort,
+                    transcriptAvailable = false,
                     mayRead = true,
-                    state = state,
-                    api = api,
-                    groups = seededGroups,
-                    taskAccess = taskAccess,
-                    accountLibrary = library,
-                    sprint = sprint,
                     transcriptTools = transcriptTools,
                 ),
             )
-        assertTrue(sharing.allowed())
-        assertNotNull(sharing.keep)
-        assertNotNull(sharing.open)
-        val anchor = ShareAnchor.Group("evt-share-anchor")
-        sharing.open?.invoke(anchor)
-        assertTrue(transcriptTools.isShareActive)
-        transcriptTools.close()
 
-        val other = state.trackSession("sid-share-other", profile, fromNativeCreate = true)
-        state.currentKey = other.key
-        assertFalse(sharing.allowed())
-        state.hint = "unchanged"
-        val sampleMsg = ChatMsg(role = "assistant", parts = listOf(Part.Text("hi")))
-        sharing.keep?.invoke(sampleMsg, "hi", null)
-        assertEquals("unchanged", state.hint)
-        sharing.open?.invoke(anchor)
-        assertFalse(transcriptTools.isShareActive)
+            val sharing =
+                requireNotNull(
+                    buildTranscriptSharing(
+                        target = privateTarget,
+                        port = sharePort,
+                        transcriptAvailable = true,
+                        mayRead = true,
+                        transcriptTools = transcriptTools,
+                    ),
+                )
+            assertTrue(sharing.allowed())
+            assertNotNull(sharing.keep)
+            assertNotNull(sharing.open)
+            val anchor = ShareAnchor.Group("evt-share-anchor")
+            sharing.open?.invoke(anchor)
+            assertTrue(transcriptTools.isShareActive)
+            transcriptTools.close()
 
-        state.currentKey = session.key
-        session.forkQuarantined = true
-        assertFalse(sharing.allowed())
-        session.forkQuarantined = false
+            val other = state.trackSession("sid-share-other", profile, fromNativeCreate = true)
+            state.currentKey = other.key
+            assertFalse(sharing.allowed())
+            state.hint = "unchanged"
+            val sampleMsg = ChatMsg(role = "assistant", parts = listOf(Part.Text("hi")))
+            sharing.keep?.invoke(sampleMsg, "hi", null)
+            assertEquals("unchanged", state.hint)
+            sharing.open?.invoke(anchor)
+            assertFalse(transcriptTools.isShareActive)
 
-        state.authGeneration += 1
-        assertFalse(sharing.allowed())
-        state.authGeneration = privateTarget.capturedAuth
+            state.currentKey = session.key
+            session.forkQuarantined = true
+            assertFalse(sharing.allowed())
+            session.forkQuarantined = false
 
-        state.logged = false
-        assertFalse(sharing.allowed())
-        state.logged = true
+            state.authGeneration += 1
+            assertFalse(sharing.allowed())
+            state.authGeneration = privateTarget.capturedAuth
 
-        val roomSession =
-            state.trackSession("sid-share-room", profile, fromNativeCreate = true).apply {
-                hostedRoomKey = room.key
-            }
-        state.currentKey = roomSession.key
-        val roomSharing =
-            requireNotNull(
-                buildTranscriptSharing(
-                    target = makeTarget(session = roomSession, room = room),
-                    transcriptAvailable = true,
-                    mayRead = true,
-                    state = state,
-                    api = api,
-                    groups = seededGroups,
-                    taskAccess = taskAccess,
-                    accountLibrary = library,
-                    sprint = sprint,
-                    transcriptTools = transcriptTools,
-                ),
-            )
-        assertNull(roomSharing.keep)
-        assertTrue(roomSharing.allowed())
-        seededGroups.retainProfiles(setOf("other"))
-        assertFalse(roomSharing.allowed())
+            state.logged = false
+            assertFalse(sharing.allowed())
+            state.logged = true
 
-        state.currentKey = session.key
-        sprint.markPhysicalSessionDenied(profileSessionKey(profile, "sid-1"))
-        assertFalse(sharing.allowed())
+            val roomSession =
+                state.trackSession("sid-share-room", profile, fromNativeCreate = true).apply {
+                    hostedRoomKey = room.key
+                }
+            state.currentKey = roomSession.key
+            val roomSharing =
+                requireNotNull(
+                    buildTranscriptSharing(
+                        target = makeTarget(session = roomSession, room = room),
+                        port = sharePort,
+                        transcriptAvailable = true,
+                        mayRead = true,
+                        transcriptTools = transcriptTools,
+                    ),
+                )
+            assertNull(roomSharing.keep)
+            assertTrue(roomSharing.allowed())
+            seededGroups.retainProfiles(setOf("other"))
+            assertFalse(roomSharing.allowed())
+
+            state.currentKey = session.key
+            sprint.markPhysicalSessionDenied(profileSessionKey(profile, "sid-1"))
+            assertFalse(sharing.allowed())
+        } finally {
+            shareResultInbox.deactivate()
+        }
     }
 
     @Test
@@ -1321,18 +1484,18 @@ class Wave5ChatSlicesAndParityBridgeTest {
             buildRootStructuredActions(
                 target = target,
                 state = state,
+                groups = groups,
+                currentRoomSlot = null,
+                roomProfile = profile,
                 toolsEditable = true,
                 forkContext = null,
-                canInviteGroup = false,
-                canViewGroup = false,
-                groupManage = HostedGroupManageCapabilities(),
                 destination = destination,
                 referenceControls = referenceControls,
                 transcriptTools = transcriptTools,
                 forkCoordinator = forkCoordinator,
                 groupWorkgroup = groupWorkgroup,
                 taskAccess = taskAccess,
-                openInviteGroup = {},
+                showMeeting = { _, _ -> },
             )
         val byId = actions.associateBy { it.id }
         assertTrue(ConversationActionId.Reference in byId)
@@ -1391,18 +1554,18 @@ class Wave5ChatSlicesAndParityBridgeTest {
             buildRootStructuredActions(
                 target = makeTarget(minimal = true),
                 state = state,
+                groups = groups,
+                currentRoomSlot = null,
+                roomProfile = profile,
                 toolsEditable = true,
                 forkContext = null,
-                canInviteGroup = false,
-                canViewGroup = false,
-                groupManage = HostedGroupManageCapabilities(),
                 destination = destination,
                 referenceControls = referenceControls,
                 transcriptTools = transcriptTools,
                 forkCoordinator = forkCoordinator,
                 groupWorkgroup = groupWorkgroup,
                 taskAccess = taskAccess,
-                openInviteGroup = {},
+                showMeeting = { _, _ -> },
             ).map { it.id }
         assertFalse(ConversationActionId.Reference in minimalActions)
         assertFalse(ConversationActionId.IndependentReview in minimalActions)
@@ -1413,18 +1576,18 @@ class Wave5ChatSlicesAndParityBridgeTest {
             buildRootStructuredActions(
                 target = makeTarget(room = room),
                 state = state,
+                groups = groups,
+                currentRoomSlot = room.key,
+                roomProfile = room.profile,
                 toolsEditable = true,
                 forkContext = null,
-                canInviteGroup = false,
-                canViewGroup = true,
-                groupManage = HostedGroupManageCapabilities(),
                 destination = null,
                 referenceControls = referenceControls,
                 transcriptTools = transcriptTools,
                 forkCoordinator = forkCoordinator,
                 groupWorkgroup = groupWorkgroup,
                 taskAccess = taskAccess,
-                openInviteGroup = {},
+                showMeeting = { _, _ -> },
             ).map { it.id }
         assertFalse(ConversationActionId.Reference in roomActions)
         assertFalse(ConversationActionId.IndependentReview in roomActions)

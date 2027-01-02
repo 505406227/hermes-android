@@ -220,15 +220,17 @@ internal class ParallelPlanSubmitter(
 }
 
 internal fun createParallelPlanSubmitter(
-    runtime: RootAccountRuntime,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    directoryOwner: SessionDirectoryObservationOwner,
     startNative: suspend (SessionState, String, String) -> Boolean,
 ): ParallelPlanSubmitter {
-    val state = runtime.state
-    val profiles = runtime.profiles
-    val taskAccess = runtime.taskAccess
-    val directoryRouter = runtime.directoryRouter
-    val persistence = runtime.persistence
-    val checkCanChat = runtime.access::canChat
+    val state = identity.state
+    val profiles = workspace.profiles
+    val taskAccess = workspace.taskAccess
+    val directoryRouter = directoryOwner.directoryRouter
+    val persistence = workspace.persistence
+    val checkCanChat = workspace.access::canChat
     val launchNative = startNative
     return ParallelPlanSubmitter(
         object : ParallelPlanSubmitPorts {
@@ -249,7 +251,7 @@ internal fun createParallelPlanSubmitter(
                 key: String,
             ): Boolean =
                 withContext(Dispatchers.IO) {
-                    ParallelStore(runtime.branchPrefs(profile)).list().any { plan ->
+                    ParallelStore(identity.branchPrefs(profile)).list().any { plan ->
                         plan.lanes.any { it.child == id && it.submissionId == key }
                     }
                 }

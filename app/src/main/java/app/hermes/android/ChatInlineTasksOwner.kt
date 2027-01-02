@@ -5,12 +5,8 @@ import androidx.compose.runtime.Composable
 @Composable
 internal fun rememberChatInlineTasksSlice(
     target: ActiveChatSessionTarget,
-    sprint: SprintWorkspaceController,
-    wave2: Wave2WorkspaceController,
-    taskAccess: TaskAccess,
-    canChangeTab: () -> Boolean,
-    openBotDraft: (String, Int) -> Boolean,
-    handle401: (Int) -> Unit,
+    port: ChatInputTaskPort,
+    homeNav: RootHomeNavigationOwner,
 ): ChatInlineTasksSlice {
     val session = target.session
     val activeChatProfile = target.profile
@@ -20,23 +16,23 @@ internal fun rememberChatInlineTasksSlice(
             rememberToolFullOutputMap(
                 session.displayHistory,
                 session.live,
-                sprint.visibleToolOutput(session),
+                port.sprint.visibleToolOutput(session),
             ),
         onLoadToolFullOutput =
             activeChatProfile?.takeIf { target.room == null }?.let { profile ->
                 val bound = TimelineLocation(session.key, null).boundTo(session)
-                val location = taskAccess.locate(session)
+                val location = port.taskAccess.locate(session)
                 val read: (Part.Tool) -> Unit = { part ->
                     if (target.isCurrent() &&
                         bound.belongsTo(session) &&
-                        target.ownsTask(taskAccess, location, requireActionable = false)
+                        target.ownsTask(port.taskAccess, location, requireActionable = false)
                     ) {
-                        sprint.loadToolFullOutput(
+                        port.sprint.loadToolFullOutput(
                             session,
                             profile,
                             part,
                             target.capturedAuth,
-                            handle401,
+                            port::onUnauthorized,
                         )
                     }
                 }
@@ -44,10 +40,10 @@ internal fun rememberChatInlineTasksSlice(
             },
         subagentRoster =
             if (isPrivateAuthority && activeChatProfile != null) {
-                sprint.subagentRosters[activeChatProfile]
+                port.sprint.subagentRosters[activeChatProfile]
                     .orEmpty()
                     .filterNot {
-                        taskAccess.sessionHidden(
+                        port.taskAccess.sessionHidden(
                             activeChatProfile,
                             it.sessionId,
                         )
@@ -57,7 +53,7 @@ internal fun rememberChatInlineTasksSlice(
             },
         teammateWaits =
             if (isPrivateAuthority && activeChatProfile != null) {
-                sprint.teammateWaits[activeChatProfile].orEmpty()
+                port.sprint.teammateWaits[activeChatProfile].orEmpty()
             } else {
                 emptyList()
             },
@@ -67,29 +63,35 @@ internal fun rememberChatInlineTasksSlice(
                 expectedAuth = target.capturedAuth,
                 currentAuth = { target.capturedAuth },
                 isLogged = target::isAuthCurrent,
-                canChangeTab = canChangeTab,
+                canChangeTab = homeNav::canChangeTab,
                 canDisplayProfile = { target.canDisplayProfileNow(it) },
-                openBotDraft = openBotDraft,
+                openBotDraft = { botProfile, auth ->
+                    if (target.isAuthCurrent() && auth == target.capturedAuth) {
+                        homeNav.sessionNavigation.openBotDraft(botProfile, auth)
+                    } else {
+                        false
+                    }
+                },
             )
         },
         btwExchanges =
             if (isPrivateAuthority) {
-                sprint.btwExchanges[session.key].orEmpty()
+                port.sprint.btwExchanges[session.key].orEmpty()
             } else {
                 emptyList()
             },
-        onDismissBtw = { taskId -> sprint.dismissBtw(session.key, taskId) },
+        onDismissBtw = { taskId -> port.sprint.dismissBtw(session.key, taskId) },
         backgroundTasks =
             if (isPrivateAuthority) {
-                wave2.backgroundTasksBySession[session.key].orEmpty()
+                port.wave2.backgroundTasksBySession[session.key].orEmpty()
             } else {
                 emptyList()
             },
         onDismissBackgroundTask = { taskId ->
-            wave2.dismissBackgroundTask(session.key, taskId)
+            port.wave2.dismissBackgroundTask(session.key, taskId)
         },
-        moaProgress = wave2.moaProgressBySession[session.key] ?: MoaTurnProgress(),
-        moaReferencesByRowId = wave2.moaReferencesBySession[session.key].orEmpty(),
-        moaAggregatorByRowId = wave2.moaAggregatorBySession[session.key].orEmpty(),
+        moaProgress = port.wave2.moaProgressBySession[session.key] ?: MoaTurnProgress(),
+        moaReferencesByRowId = port.wave2.moaReferencesBySession[session.key].orEmpty(),
+        moaAggregatorByRowId = port.wave2.moaAggregatorBySession[session.key].orEmpty(),
     )
 }

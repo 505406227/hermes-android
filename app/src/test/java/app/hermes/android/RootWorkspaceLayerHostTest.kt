@@ -1008,7 +1008,9 @@ class RootWorkspaceLayerHostTest {
         assertTrue(methods.isNotEmpty())
         methods.forEach { method ->
             assertFalse(method.parameterTypes.any { it == Boolean::class.javaPrimitiveType })
-            assertTrue(method.parameterTypes.any { it.name == "app.hermes.android.RootAccountRuntime" })
+            assertFalse(method.parameterTypes.any { it.name == "app.hermes.android.RootAccountRuntime" })
+            assertTrue(method.parameterTypes.any { it.name == "app.hermes.android.AccountIdentityHandle" })
+            assertTrue(method.parameterTypes.any { it.name == "app.hermes.android.WorkspaceSessionHandle" })
         }
         assertTrue(hostClass.declaredMethods.none { it.name == "RootWorkspaceLayerHost\$default" })
         assertTrue(runCatching { Class.forName("app.hermes.android.WorkspaceDirectoryLocals") }.isFailure)
@@ -1166,6 +1168,7 @@ class RootWorkspaceLayerHostTest {
                 } finally {
                     scope.cancel()
                     state.appScope.cancel()
+                    groups.close()
                     profiles.close()
                 }
             }

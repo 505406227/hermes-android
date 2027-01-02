@@ -135,12 +135,13 @@ internal data class SplitWorkspaceAvailability(
 @Composable
 internal fun rememberSplitWorkspaceAvailability(
     target: ActiveChatSessionTarget,
+    port: ChatSplitTopBarPort,
     maxWidthDp: Float,
     maxHeightDp: Float,
-    chatContracts: Map<String, NativeChatContract>,
-    wave2: Wave2WorkspaceController,
-    handle401: (Int) -> Unit,
 ): SplitWorkspaceAvailability {
+    val wave2 = port.wave2
+    val chatContracts = port.chatContracts
+    val handle401 = port::onUnauthorized
     val session = target.session
     val activeChatProfile = target.profile
     val uiAuth = target.capturedAuth
@@ -533,7 +534,7 @@ internal fun SplitWorkspaceLayout(
                 secondaryCollapsedToSummary = collapsedToSummary,
             )
 
-        if (!effectiveSplitOpen || effectivePane == null) {
+        if (effectivePane == null) {
             Box(Modifier.fillMaxSize()) {
                 primarySlot(metrics)
             }

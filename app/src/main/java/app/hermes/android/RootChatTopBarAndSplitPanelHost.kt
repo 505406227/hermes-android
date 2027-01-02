@@ -1,15 +1,20 @@
 package app.hermes.android
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.DrawerState
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.material3.DrawerValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -19,11 +24,68 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.isActive
+
+@Stable
+internal interface ChatSplitTopBarPort : ChatSessionControlPort {
+    val accountKey: String
+    val dashboardAccount: DashboardAccount?
+    val groups: HostedGroups
+    val wave2: Wave2WorkspaceController
+    val organization: SessionOrganization
+    val accountLibrary: AccountLibrary
+    val scheduledDrafts: ScheduledDraftStore
+    val cronClientKey: Any
+
+    fun hermesFeatures(): HermesFeatures
+
+    fun directoryIdentityIndex(): SessionIdentityIndex
+
+    fun displayStatus(
+        session: SessionState,
+        activity: NativeSessionActivity?,
+    ): SessionDisplayStatus
+
+    suspend fun loadHistoryPage(
+        sid: String,
+        offset: Int,
+        pagination: SessionState? = null,
+        stillCurrent: () -> Boolean = { true },
+    ): HistoryPage?
+
+    fun refreshLibraryDirectory()
+
+    fun workspaceCacheFor(profile: String?): WorkspaceReadCache
+
+    fun createCronClient(
+        profile: String,
+        authorizedRoomDeliveries: () -> Set<String>,
+    ): ScheduledTaskClient
+
+    suspend fun loadMultiBotCron(
+        excludeProfile: String,
+        authorizedBots: List<Pair<String, String>>,
+        force: Boolean,
+        onAvailable: (String, List<MultiBotCronJobItem>) -> Unit,
+    ): Result<MultiBotCronOverviewResult>
+}
+
+@Stable
+internal class ChatTopBarAndSplitChromeState(
+    val target: ActiveChatSessionTarget,
+    val authority: ChatSessionAuthoritySnapshot,
+    val choices: RootChatChoicesHandle,
+    val draftTargets: ChatDraftTargets,
+    val chatHeight: Dp,
+    val availableSplitPanes: Set<SplitSecondaryPane>,
+    val sidePanel: ChatPanelMotion?,
+    val panelVisible: Boolean,
+    val topBarActions: RootChatTopBarActions,
+)
 
 internal class RootChatTopBarActions(
     val currentChatItem: () -> SessionSidebarItem?,
@@ -31,46 +93,6 @@ internal class RootChatTopBarActions(
     val openTitleRenameOrNotice: (ComposerCommand, () -> Boolean) -> Unit,
     val openAgentsDestination: (ChatPanelMotion?) -> Unit,
     val openSubagentRequest: (ChatPanelMotion?, SubagentReadingRequest) -> Unit,
-)
-
-internal class ChatSplitPanelActions(
-    val openAgentsDestination: (ChatPanelMotion?) -> Unit,
-    val openSubagentRequest: (ChatPanelMotion?, SubagentReadingRequest) -> Unit,
-)
-
-internal class ChatSidePanelConfig(
-    val owner: String,
-    val sessionKey: String,
-    val requestKey: Any = sessionKey,
-    val enabled: Boolean,
-    val availablePanes: Set<SplitSecondaryPane>,
-    val contextSummary: SessionContextSummary?,
-    val contextLoading: Boolean,
-    val onOpenPanel: (() -> Unit)?,
-    val onCompactContextAccepted: (() -> Boolean)?,
-    val compactingContext: Boolean,
-    val onOpenUsageAnalytics: () -> Unit,
-    val btwExchanges: List<BtwExchange>,
-    val onDismissBtw: (String) -> Unit,
-    val backgroundTasks: List<BackgroundTaskItem>,
-    val onDismissBackgroundTask: (String) -> Unit,
-    val onSelectSubagentPane: () -> Unit,
-    val onOpenCommandCenter: () -> Unit,
-)
-
-internal class SplitLayoutState(
-    val accountKey: String,
-    val activePane: SplitSecondaryPane?,
-    val availablePanes: Set<SplitSecondaryPane>,
-    val secondaryRatio: Float,
-    val composerFocused: Boolean,
-    val manualExpandedOverride: Boolean?,
-    val onSelectPane: (SplitSecondaryPane) -> Unit,
-    val onRatioChange: (Float) -> Unit,
-    val onResetRatio: () -> Unit,
-    val onCloseSplit: () -> Unit,
-    val onManualExpandedOverrideChange: (Boolean) -> Unit,
-    val secondarySummaryText: (SplitSecondaryPane) -> String,
 )
 
 internal class ChatTitleState(
@@ -88,624 +110,873 @@ internal class ChatTitleState(
     val onOpenBotQuickPanel: ((String) -> Unit)?,
 )
 
-internal class ChatRenameActions(
-    val currentItem: () -> SessionSidebarItem?,
-    val mutations: SidebarMutationCallbacks,
-    val avatarGrant: (String) -> Any?,
-    val canChat: (String?) -> Boolean,
-    val canShowInlineRename: Boolean,
-)
-
-internal class ChatOverflowActions(
-    val onNewChat: () -> Unit,
-    val onDirectory: () -> Unit,
-    val onRecents: () -> Unit,
-    val onNavigateTab: (HomeTab) -> Unit,
-    val actions: List<ConversationAction>,
-    val organization: SessionOrganization,
-    val forkChildKeys: Set<String>,
-    val displaySettings: TranscriptDisplaySettings,
-    val parameterState: SessionParameterState?,
-    val onOpenModelParameters: (() -> Unit)?,
-    val contextSummary: SessionContextSummary?,
-    val onOpenContextUsage: (() -> Unit)?,
-    val rememberBubbleAction: (@Composable () -> (() -> Unit)?)? = null,
-    val toolsSheetExtras: @Composable (dismiss: () -> Unit) -> Unit = {},
-)
-
-internal class ChatTopBarNav(
-    val openSidebar: () -> Unit,
-    val openSearch: () -> Unit,
-    val onBackToMessages: (() -> Unit)?,
-    val searchController: CommandPaletteController,
-)
-
-internal class SplitToggleState(
-    val open: Boolean,
-    val canToggle: Boolean,
-    val onToggle: () -> Unit,
-)
-
-/**
- * Owns side-panel and split-workspace state (including `subagentRequest` and btw/background auto-reveal).
- * Individual secondary panes subscribe only inside their own `*SplitPaneOwner` branch.
- */
 @Composable
-internal fun ChatSplitPanelOwner(
-    scheduleNavigation: ScheduleNavigation,
-    panel: ChatSidePanelConfig,
-    split: SplitLayoutState,
-    backEnabled: Boolean,
-    secondaryPane: @Composable (
-        pane: SplitSecondaryPane,
-        subagentRequest: SubagentReadingRequest?,
-        consumeSubagentRequest: () -> Unit,
-        closePane: () -> Unit,
-    ) -> Unit,
-    content: @Composable (ChatPanelMotion?, Boolean, ChatSplitPanelActions) -> Unit,
+private fun SplitSecondaryPaneContent(
+    port: ChatSplitTopBarPort,
+    target: ActiveChatSessionTarget,
+    pane: SplitSecondaryPane,
+    subagentRequest: SubagentReadingRequest?,
+    consumeSubagentRequest: () -> Unit,
+    closePane: () -> Unit,
+    homeNav: RootHomeNavigationOwner,
+    scheduleProfile: String?,
+    authorizedBotPairs: List<Pair<String, String>>,
+    authority: ChatSessionAuthoritySnapshot,
+    controlTarget: TaskLocation?,
+    libraryActions: LibraryActions,
+    openScheduledInquiry: (ScheduledInquiry, Int, String?) -> Boolean,
 ) {
-    var subagentRequest by remember(panel.owner, panel.requestKey) {
-        mutableStateOf<SubagentReadingRequest?>(null)
-    }
-    val renderPane: @Composable (SplitSecondaryPane, () -> Unit) -> Unit = { pane, closePane ->
-        secondaryPane(pane, subagentRequest, { subagentRequest = null }, closePane)
-    }
-    val splitActions =
-        remember(panel, split.activePane, split.availablePanes) {
-            ChatSplitPanelActions(
-                openAgentsDestination = { targetPanel ->
-                    when {
-                        targetPanel?.showTasks() == true -> Unit
-                        split.activePane != null && SplitSecondaryPane.SUBAGENT in panel.availablePanes ->
-                            panel.onSelectSubagentPane()
-                        else -> panel.onOpenCommandCenter()
+    val primaryBot = port.profiles.directory?.defaultProfile
+    val verifiedRoutes = port.access.verifiedRoutes
+    when (pane) {
+        SplitSecondaryPane.KANBAN -> {
+            val paneScope = rememberCoroutineScope()
+            val visible by rememberUpdatedState(LocalPaneBackEnabled.current)
+            val drawer = homeNav.drawer
+            ParityKanbanSplitPane(
+                wave2 = port.wave2,
+                uiAuth = target.capturedAuth,
+                authorizedBots = authorizedBotPairs,
+                isSplitSecondary = true,
+                onBack = closePane,
+                onQuoteToChat = { quote ->
+                    if (paneScope.isActive &&
+                        visible &&
+                        drawer.currentValue == DrawerValue.Closed &&
+                        drawer.targetValue == DrawerValue.Closed
+                    ) {
+                        homeNav.addKanbanQuote(
+                            null,
+                            target.session,
+                            quote,
+                            target.ownsTask(port.taskAccess, controlTarget, requireActionable = false),
+                        )
                     }
                 },
-                openSubagentRequest = { targetPanel, request ->
-                    if (targetPanel != null) {
-                        if (targetPanel.showTasks()) subagentRequest = request
-                    } else if (split.activePane != null) {
-                        panel.onSelectSubagentPane()
-                        subagentRequest = request
-                    }
-                },
+                onUnauthorized = port::onUnauthorized,
             )
         }
-    ChatSidePanel(
-        scheduleNavigation = scheduleNavigation,
-        owner = panel.owner,
-        enabled = panel.enabled,
-        panes = panel.availablePanes,
-        secondary = renderPane,
-        contextSummary = panel.contextSummary,
-        contextLoading = panel.contextLoading,
-        onOpenPanel = panel.onOpenPanel,
-        onCompactContextAccepted = panel.onCompactContextAccepted,
-        compactingContext = panel.compactingContext,
-        onOpenUsageAnalytics = panel.onOpenUsageAnalytics,
-        btwExchanges = panel.btwExchanges,
-        onDismissBtw = panel.onDismissBtw,
-        backgroundTasks = panel.backgroundTasks,
-        onDismissBackgroundTask = panel.onDismissBackgroundTask,
-    ) { sidePanel, panelVisible ->
-        val chatBtwCount = panel.btwExchanges.size
-        val chatBgCount = panel.backgroundTasks.size
-        var seenBtwCount by remember(panel.sessionKey) { mutableIntStateOf(chatBtwCount) }
-        var seenBgCount by remember(panel.sessionKey) { mutableIntStateOf(chatBgCount) }
-        LaunchedEffect(panel.sessionKey, chatBtwCount, chatBgCount) {
-            val added = chatBtwCount > seenBtwCount || chatBgCount > seenBgCount
-            seenBtwCount = chatBtwCount
-            seenBgCount = chatBgCount
-            if (added) sidePanel?.showTasks()
+        SplitSecondaryPane.ANALYTICS -> {
+            val analyticsProfile = target.profile ?: primaryBot
+            val splitMetrics =
+                resolveActiveChatLiveMetrics(
+                    activeChatProfile = target.profile,
+                    primaryBot = primaryBot,
+                    activeParamState = authority.activeParamState,
+                    activeContextSummary = authority.activeContextSummary,
+                    sprint = port.sprint,
+                    includeCatalogFallback = false,
+                    defaultProfileFallback = null,
+                )
+            ParityAnalyticsSplitPane(
+                wave2 = port.wave2,
+                profile = analyticsProfile,
+                uiAuth = target.capturedAuth,
+                online = port.profiles.directoryVerified,
+                isSplitPane = true,
+                onBack = closePane,
+                onUnauthorized = port::onUnauthorized,
+                accountKey = port.accountKey,
+                authorizedBots = authorizedBotPairs,
+                liveMetrics = splitMetrics,
+            )
         }
-        SplitWorkspaceLayout(
-            scheduleNavigation = scheduleNavigation,
-            backEnabled = backEnabled && !panelVisible,
-            activePane = split.activePane,
-            availablePanes = split.availablePanes,
-            secondaryRatio = split.secondaryRatio,
-            composerFocused = split.composerFocused,
-            onSelectPane = split.onSelectPane,
-            onRatioChange = split.onRatioChange,
-            onResetRatio = split.onResetRatio,
-            onCloseSplit = split.onCloseSplit,
-            secondarySummaryText = split.secondarySummaryText,
-            secondaryContent = { pane -> renderPane(pane, split.onCloseSplit) },
-            accountKey = split.accountKey,
-            manualExpandedOverride = split.manualExpandedOverride,
-            onManualExpandedOverrideChange = split.onManualExpandedOverrideChange,
-        ) {
-            content(sidePanel, panelVisible, splitActions)
+        SplitSecondaryPane.ROUTINES_INBOX ->
+            ParityRoutinesInboxSplitPane(
+                sprint = port.sprint,
+                authorizedBots = authorizedBotPairs,
+                avatars = port.profiles.avatars,
+                uiAuth = target.capturedAuth,
+                online = port.profiles.directoryVerified,
+                isSplitSecondary = true,
+                onBack = closePane,
+                onContinueInChat = homeNav.sessionNavigation::continueRoutineInChat,
+                onUnauthorized = port::onUnauthorized,
+            )
+        SplitSecondaryPane.SUBAGENT ->
+            if (target.room == null &&
+                target.showVerifiedHistory &&
+                !target.session.previewUnavailable &&
+                target.profile != null &&
+                !target.isDeniedNow()
+            ) {
+                val session = target.session
+                val profile = target.profile
+                val splitSubagentRoster = visibleSplitSubagentRoster(port.sprint, port.taskAccess, profile, session)
+                val splitWorktrees = port.sprint.worktrees[session.key].orEmpty()
+                val parent = session.sessionId ?: session.key
+
+                fun stillCurrent() =
+                    target.isCurrentUnforked() &&
+                        target.canDisplayProfileNow(profile) &&
+                        parent == (session.sessionId ?: session.key) &&
+                        !session.previewUnavailable
+                CompositionLocalProvider(
+                    LocalTeammateTargetOpener provides { wait ->
+                        openTeammateTarget(
+                            wait = wait,
+                            expectedAuth = target.capturedAuth,
+                            currentAuth = { target.capturedAuth },
+                            isLogged = target::isAuthCurrent,
+                            canChangeTab = homeNav::canChangeTab,
+                            canDisplayProfile = { target.canDisplayProfileNow(it) },
+                            openBotDraft = { bot, auth ->
+                                homeNav.sessionNavigation.openBotDraft(bot, auth)
+                            },
+                        )
+                    },
+                ) {
+                    SubagentHistoryPane(
+                        request = subagentRequest,
+                        consumeRequest = consumeSubagentRequest,
+                        session = session,
+                        access = port.taskAccess,
+                        profile = profile,
+                        roster = splitSubagentRoster,
+                        worktrees = splitWorktrees,
+                        controller = port.sprint,
+                        sessionActions = null,
+                        btwExchanges =
+                            if (target.isPrivateAuthority) {
+                                port.sprint.btwExchanges[session.key].orEmpty()
+                            } else {
+                                emptyList()
+                            },
+                        onDismissBtw = { taskId -> port.sprint.dismissBtw(session.key, taskId) },
+                        backgroundTasks =
+                            if (target.isPrivateAuthority) {
+                                port.wave2.backgroundTasksBySession[session.key].orEmpty()
+                            } else {
+                                emptyList()
+                            },
+                        onDismissBackgroundTask = { taskId ->
+                            port.wave2.dismissBackgroundTask(session.key, taskId)
+                        },
+                        load = { part ->
+                            if (stillCurrent() &&
+                                part.childSessionId?.let { !port.taskAccess.sessionHidden(profile, it) } == true
+                            ) {
+                                port.sprint.loadSubagentThread(
+                                    profile,
+                                    parent,
+                                    part,
+                                    target.capturedAuth,
+                                    port::onUnauthorized,
+                                )
+                            }
+                        },
+                        page = { sid, offset ->
+                            if (stillCurrent()) {
+                                port
+                                    .loadHistoryPage(
+                                        profileSessionKey(profile, sid),
+                                        offset,
+                                        pagination = session,
+                                        stillCurrent = ::stillCurrent,
+                                    )?.takeIf { stillCurrent() }
+                            } else {
+                                null
+                            }
+                        },
+                    )
+                }
+            }
+        SplitSecondaryPane.CRON ->
+            (scheduleProfile ?: primaryBot)?.let { cronProfile ->
+                val hostedGroupCronTargets =
+                    port.groups.authorizedCronTargets { target.canDisplayProfileNow(it) }
+                val authorizedCronRoomWires =
+                    hostedGroupCronTargets.mapTo(mutableSetOf()) { it.wireTarget }
+                val splitCronClient =
+                    remember(port.cronClientKey, verifiedRoutes, cronProfile, authorizedCronRoomWires) {
+                        port.createCronClient(cronProfile) { authorizedCronRoomWires }
+                    }
+                ScheduledTasksScreen(
+                    scheduleNavigation = homeNav.scheduleNavigation,
+                    client = splitCronClient,
+                    onBack = closePane,
+                    onUnauthorized = { port.onUnauthorized(target.capturedAuth) },
+                    cache = port.workspaceCacheFor(cronProfile),
+                    drafts = port.scheduledDrafts,
+                    executionBot = cronProfile,
+                    onInquiry = { openScheduledInquiry(it, target.capturedAuth, null) },
+                    cacheForProfile = { port.workspaceCacheFor(it) },
+                    avatars = port.profiles.avatars,
+                    authorizedBots = authorizedBotPairs,
+                    onLoadMultiBotJobs =
+                        if (authorizedBotPairs.size >= 2) {
+                            { force, publish ->
+                                port.loadMultiBotCron(
+                                    excludeProfile = cronProfile,
+                                    authorizedBots = authorizedBotPairs,
+                                    force = force,
+                                    onAvailable = publish,
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                    clientForProfile = { owner ->
+                        port.createCronClient(owner) { authorizedCronRoomWires }
+                    },
+                    hostedGroupTargets = hostedGroupCronTargets,
+                    onLoadCatalog = { owner ->
+                        port.sprint.loadModelCatalog(
+                            owner,
+                            target.capturedAuth,
+                            force = true,
+                            onUnauthorized = port::onUnauthorized,
+                        )
+                    },
+                    catalogForProfile = { owner -> port.sprint.modelCatalogFor(owner) },
+                    isSplitSecondary = true,
+                )
+            }
+        SplitSecondaryPane.LIBRARY -> {
+            LaunchedEffect(Unit) { port.wave2.refreshLibraryArtifacts() }
+            LibraryArtifactsScreen(
+                artifacts = port.accountLibrary.visible,
+                actions = libraryActions,
+                isSplitPane = true,
+                refreshing = port.state.directory.manualRefreshing,
+                onRefresh = {
+                    port.wave2.refreshLibraryArtifacts()
+                    port.refreshLibraryDirectory()
+                },
+                onBack = closePane,
+            )
         }
     }
 }
 
-/**
- * Pure chat top bar & rename owner. Holds zero references to `Activity`, `Api`, `AccountLibrary`,
- * `FirstQuestion`, `HostedGroups`, `SprintWorkspaceController`, or `Wave2WorkspaceController`.
- */
 @Composable
-internal fun ChatTopBarOwner(
+internal fun ChatTopBarAndSplitChrome(
     session: SessionState,
     uiAuth: Int,
-    roomKey: String?,
-    titleUi: ChatTitleState,
-    rename: ChatRenameActions,
-    overflow: ChatOverflowActions,
-    nav: ChatTopBarNav,
+    activeChatProfile: String?,
+    currentRoom: HostedGroupRoom?,
+    currentRoomSlot: String?,
+    roomProfile: String?,
+    showSessionHistory: Boolean,
+    showVerifiedHistory: Boolean,
+    mixedForkHistory: Boolean,
+    toolsEditable: Boolean,
+    transcriptAvailable: Boolean,
+    scheduleProfile: String?,
+    controlSync: RootChatControlSync,
+    port: ChatSplitTopBarPort,
+    inputTask: ChatInputTaskPort,
+    historyLoader: SessionHistoryLoader,
+    activity: MainActivity,
+    homeNav: RootHomeNavigationOwner,
+    attachmentIntake: AttachmentIntake,
+    turnCommands: RootTurnCommands,
+    displaySettings: TranscriptDisplaySettings,
     transcriptTools: TranscriptToolController,
-    splitToggle: SplitToggleState?,
-    splitActions: ChatSplitPanelActions,
-    banner: @Composable ColumnScope.() -> Unit = {},
-    content: @Composable ColumnScope.(RootChatTopBarActions) -> Unit,
+    forkContext: String?,
+    forkCoordinator: RootForkAndInquiryCoordinator,
+    groupWorkgroup: GroupAndWorkgroupState,
+    firstQuestionUi: FirstQuestionPlacementUi,
+    sharedContent: SharedContentInbox?,
+    searchHost: RootSearchNavigationHost,
+    timelineReading: TimelineReading,
+    feedController: RootMessageFeedController,
+    resultAccess: RootResultAndInboxAccess,
+    resultCoordinator: RootResultAndInboxCoordinator,
+    libraryActions: LibraryActions,
+    openSidebar: () -> Unit,
+    hasPendingReview: () -> Boolean,
+    localSnapshot: (SessionState) -> UnreadSnapshot,
+    revealQuestion: (TimelineLocation?) -> Unit,
+    showMeeting: (WorkgroupOrigin, WorkgroupProposal?) -> Unit,
+    content: @Composable ColumnScope.(ChatTopBarAndSplitChromeState) -> Unit,
 ) {
-    val menuRevision = session.accessRevision
-    var renaming by remember(session, uiAuth, menuRevision) {
-        mutableStateOf<ChatTitleRequest?>(null)
-    }
-    renaming?.let { request ->
-        val item = request.current(rename.currentItem())
-        SessionEditDialog(
-            ChatEdit.Rename,
-            item,
-            request.target.physical,
-            rename.mutations,
-            resolveSidebarRowActionPolicy(item, false, rename.mutations, null),
-            initialTitle = request.argument,
-            onSaved = request::clearCommand,
-            recheck = { review ->
-                if (renaming !== request || !rename.canChat(session.botProfile)) {
-                    null
-                } else {
-                    request.current(rename.currentItem())?.takeIf { current ->
-                        review.allows(
-                            current,
-                            resolveSidebarRowActionPolicy(current, false, rename.mutations, null),
-                        )
-                    }
+    val parity = homeNav.parity
+    val navigation = homeNav.navigation
+    val scheduleNavigation = homeNav.scheduleNavigation
+    val drawer = homeNav.drawer
+    val sessionNavigation = homeNav.sessionNavigation
+    val authority =
+        resolveChatSessionAuthority(
+            port = port,
+            session = session,
+            currentRoom = currentRoom,
+            uiAuth = uiAuth,
+            showVerifiedHistory = showVerifiedHistory,
+            showSessionHistory = showSessionHistory,
+            activeChatProfile = activeChatProfile,
+        )
+    val target =
+        rememberActiveChatSessionTarget(
+            state = port.state,
+            session = session,
+            capturedAuth = uiAuth,
+            profile = activeChatProfile,
+            room = currentRoom,
+            minimal = port.botPreferences.activeMode == UsageMode.Minimal,
+            showVerifiedHistory = showVerifiedHistory,
+            showSessionHistory = showSessionHistory,
+            isPrivateAuthority = authority.isPrivateAuthority,
+            access = port.access,
+            historyLoader = historyLoader,
+            roomSlot = currentRoomSlot,
+            toolsEditable = toolsEditable,
+            transcriptAvailable = transcriptAvailable,
+        )
+    val choices =
+        rememberRootChatSessionChoicesHost(
+            target = target,
+            port = port,
+            controlSync = controlSync,
+            authority = authority,
+            parity = parity,
+            navigation = navigation,
+        )
+    val draftTargets =
+        rememberChatDraftTargets(
+            target = target,
+            port = inputTask,
+            homeNav = homeNav,
+            lifecycle = activity.lifecycle,
+            attachmentIntake = attachmentIntake,
+            turnCommands = turnCommands,
+        )
+    val structuredActions =
+        buildRootStructuredActions(
+            target = target,
+            state = port.state,
+            groups = port.groups,
+            currentRoomSlot = currentRoomSlot,
+            roomProfile = roomProfile,
+            toolsEditable = toolsEditable,
+            forkContext = forkContext,
+            destination = draftTargets.destination,
+            referenceControls = draftTargets.referenceControls,
+            transcriptTools = transcriptTools,
+            forkCoordinator = forkCoordinator,
+            groupWorkgroup = groupWorkgroup,
+            taskAccess = port.taskAccess,
+            showMeeting = showMeeting,
+        )
+    val sprint = port.sprint
+    val wave2 = port.wave2
+    val taskAccess = port.taskAccess
+    val verifiedRoutes = port.access.verifiedRoutes
+    val authorizedBotPairs = authorizedBotPairs(verifiedRoutes, port.profiles.summaries)
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .systemBarsPadding()
+            .imePadding()
+            .chatExternalKeyboardShortcuts(
+                target = target,
+                activity = activity,
+                homeNav = homeNav,
+                port = inputTask,
+                transcriptTools = transcriptTools,
+                authorizedBots = authorizedBotPairs,
+                openSidebar = openSidebar,
+                hasPendingReview = hasPendingReview,
+            ),
+    ) {
+        val chatHeight = maxHeight
+        val splitAvailability =
+            rememberSplitWorkspaceAvailability(
+                target = target,
+                port = port,
+                maxWidthDp = maxWidth.value,
+                maxHeightDp = chatHeight.value,
+            )
+        val availableSplitPanes = splitAvailability.availablePanes
+        val targetProfile = target.profile
+        val splitSubagentRoster =
+            visibleSplitSubagentRoster(sprint, taskAccess, targetProfile, session)
+        val currentGroupWorking = target.room?.let { port.groups.history(it).working } == true
+        val controlRoute = taskAccess.routeEpoch
+        val controlTarget = taskAccess.locate(session)
+        val visibleChatTitle =
+            target.room?.name
+                ?: session.visiblePrivateTitle(target.showVerifiedHistory, LocalResources.current)
+        val menuRevision = session.accessRevision
+        val roomKey = target.room?.key
+        val activeSplitPane = wave2.splitState.activePane
+        val canRefreshPanelContext =
+            target.isPrivateAuthority &&
+                targetProfile != null &&
+                session.sessionId != null &&
+                !session.placeholderSid
+        val onOpenPanel: (() -> Unit)? =
+            targetProfile?.takeIf { canRefreshPanelContext }?.let { profile ->
+                { sprint.refreshContextSummary(session, profile, target.capturedAuth, port::onUnauthorized) }
+            }
+        val onCompactContextAccepted: (() -> Boolean)? =
+            choices.compactActiveSession?.let { compact ->
+                {
+                    val accepted =
+                        targetProfile != null &&
+                            target.isCurrent() &&
+                            taskAccess.routeEpoch == controlRoute &&
+                            target.ownsTask(taskAccess, controlTarget, requireActionable = true) &&
+                            port.botPreferences.activeMode != UsageMode.Minimal &&
+                            navigation.page == HomePage.Chat &&
+                            target.canChatNow(targetProfile) &&
+                            session.controlsAvailable(targetProfile) &&
+                            sprint.compactingSessionKey == null &&
+                            !target.isDeniedNow()
+                    if (accepted) compact()
+                    accepted
                 }
-            },
-        ) { renaming = null }
-    }
-    Column(Modifier.fillMaxSize()) {
-        banner()
-        if (!transcriptTools.isShareActive) {
-            val renameItem = rename.currentItem()
-            val renamePolicy = resolveSidebarRowActionPolicy(renameItem, false, rename.mutations, null)
-            val renameKey = renameItem?.let(::resolveSidebarPhysicalSessionId)
-            val renameTitleAction: (suspend (String) -> Result<Unit>)? =
-                if (rename.canShowInlineRename &&
-                    renameItem != null &&
-                    renameKey != null &&
-                    renamePolicy.canRename &&
-                    rename.mutations.onRename != null
-                ) {
-                    { newTitle ->
-                        saveChatTitle(renameItem, rename.currentItem(), rename.mutations, newTitle)
-                    }
-                } else {
-                    null
+            }
+        val btwExchanges =
+            if (target.isPrivateAuthority) sprint.btwExchanges[session.key].orEmpty() else emptyList()
+        val backgroundTasks =
+            if (target.isPrivateAuthority) wave2.backgroundTasksBySession[session.key].orEmpty() else emptyList()
+        val panelOwner = "${target.capturedAuth}:${session.key}:${roomKey.orEmpty()}"
+        val panelRequestKey = Triple(session, target.capturedAuth, menuRevision)
+        var subagentRequest by remember(panelOwner, panelRequestKey) {
+            mutableStateOf<SubagentReadingRequest?>(null)
+        }
+        val renderPane: @Composable (SplitSecondaryPane, () -> Unit) -> Unit = { pane, closePane ->
+            SplitSecondaryPaneContent(
+                port = port,
+                target = target,
+                pane = pane,
+                subagentRequest = subagentRequest,
+                consumeSubagentRequest = { subagentRequest = null },
+                closePane = closePane,
+                homeNav = homeNav,
+                scheduleProfile = scheduleProfile,
+                authorizedBotPairs = authorizedBotPairs,
+                authority = authority,
+                controlTarget = controlTarget,
+                libraryActions = libraryActions,
+                openScheduledInquiry = forkCoordinator::openScheduledInquiry,
+            )
+        }
+        val openAgentsDestination: (ChatPanelMotion?) -> Unit = { targetPanel ->
+            when {
+                targetPanel?.showTasks() == true -> Unit
+                activeSplitPane != null && SplitSecondaryPane.SUBAGENT in availableSplitPanes ->
+                    wave2.selectSplitPane(SplitSecondaryPane.SUBAGENT, availableSplitPanes)
+                else -> parity.openRoute(ParityRoute.CommandCenter)
+            }
+        }
+        val openSubagentRequest: (ChatPanelMotion?, SubagentReadingRequest) -> Unit = { targetPanel, request ->
+            if (targetPanel != null) {
+                if (targetPanel.showTasks()) subagentRequest = request
+            } else if (activeSplitPane != null) {
+                wave2.selectSplitPane(SplitSecondaryPane.SUBAGENT, availableSplitPanes)
+                subagentRequest = request
+            }
+        }
+
+        fun currentChatItem(): SessionSidebarItem? =
+            resolveCurrentChatSidebarItem(
+                target = target,
+                port = port,
+                menuRevision = menuRevision,
+                editRows = feedController.editRows,
+            )
+        ChatSidePanel(
+            scheduleNavigation = scheduleNavigation,
+            owner = panelOwner,
+            enabled =
+                !target.minimal &&
+                    target.historyReady &&
+                    activeSplitPane == null &&
+                    !transcriptTools.isOpen &&
+                    drawer.currentValue == DrawerValue.Closed &&
+                    drawer.targetValue == DrawerValue.Closed &&
+                    navigation.workspace == null,
+            panes = availableSplitPanes,
+            secondary = renderPane,
+            contextSummary = authority.activeContextSummary,
+            contextLoading = canRefreshPanelContext && sprint.contextLoading(session.key),
+            onOpenPanel = onOpenPanel,
+            onCompactContextAccepted = onCompactContextAccepted,
+            compactingContext = sprint.compactingSessionKey == session.key,
+            onOpenUsageAnalytics = { parity.openRoute(ParityRoute.Analytics) },
+            btwExchanges = btwExchanges,
+            onDismissBtw = { taskId -> sprint.dismissBtw(session.key, taskId) },
+            backgroundTasks = backgroundTasks,
+            onDismissBackgroundTask = { taskId -> wave2.dismissBackgroundTask(session.key, taskId) },
+        ) { sidePanel, panelVisible ->
+            val chatBtwCount = btwExchanges.size
+            val chatBgCount = backgroundTasks.size
+            var seenBtwCount by remember(session.key) { mutableIntStateOf(chatBtwCount) }
+            var seenBgCount by remember(session.key) { mutableIntStateOf(chatBgCount) }
+            LaunchedEffect(session.key, chatBtwCount, chatBgCount) {
+                val added = chatBtwCount > seenBtwCount || chatBgCount > seenBgCount
+                seenBtwCount = chatBtwCount
+                seenBgCount = chatBgCount
+                if (added) sidePanel?.showTasks()
+            }
+            SplitWorkspaceLayout(
+                scheduleNavigation = scheduleNavigation,
+                backEnabled =
+                    navigation.workspace == null &&
+                        !drawer.isOpen &&
+                        !transcriptTools.isOpen &&
+                        !panelVisible,
+                activePane = activeSplitPane,
+                availablePanes = availableSplitPanes,
+                secondaryRatio = wave2.splitState.secondaryRatio,
+                composerFocused = wave2.splitState.composerFocused,
+                onSelectPane = { pane -> wave2.selectSplitPane(pane, availableSplitPanes) },
+                onRatioChange = wave2::updateSplitRatio,
+                onResetRatio = wave2::resetSplitRatio,
+                onCloseSplit = wave2::closeSplit,
+                secondarySummaryText = { pane ->
+                    formatSplitPaneCollapsedSummary(
+                        pane = pane,
+                        kanbanSnapshot = wave2.kanbanSnapshot,
+                        subagentRoster = splitSubagentRoster,
+                        routinesUnreadCount =
+                            countRoutinesInboxUnread(sprint.routinesSnapshots, verifiedRoutes.toSet()),
+                        libraryCount = port.accountLibrary.visible.size,
+                        analyticsPeriodDays =
+                            wave2.usage.selectedDays(wave2.analyticsOwner(targetProfile, target.capturedAuth)),
+                    )
+                },
+                secondaryContent = { pane -> renderPane(pane, wave2::closeSplit) },
+                accountKey = port.accountKey,
+                manualExpandedOverride = wave2.splitState.manualExpandedOverride,
+                onManualExpandedOverrideChange = wave2::updateSplitManualExpandedOverride,
+            ) {
+                val renameMutations = feedController.sidebarMutations
+                var renaming by remember(session, uiAuth, menuRevision) {
+                    mutableStateOf<ChatTitleRequest?>(null)
                 }
-            TopBar(
-                title = titleUi.visibleTitle,
-                instance = titleUi.instanceName,
-                minimal = titleUi.minimal,
-                onSearch = nav.openSearch,
-                searchController = nav.searchController,
-                renameSessionKey =
-                    listOf(
-                        session,
-                        uiAuth,
-                        menuRevision,
-                        renameKey,
-                        renameKey?.first?.let(rename.avatarGrant),
-                    ),
-                renamePause = renamePolicy.shelfIssue.renamePause(),
-                renameTitle = renameItem?.title,
-                retainRename = {
-                    val owner = ChatMenuTarget(renameItem, rename.mutations.retainEdit)
-                    val retained = { owner.accepts(rename.currentItem()) }
-                    retained
-                },
-                onRenameTitle = renameTitleAction,
-                botIdentity = {
-                    val bot = titleUi.activeChatProfile
-                    val openPanel = titleUi.onOpenBotQuickPanel
-                    if (titleUi.showPrivateBotIdentity && bot != null && openPanel != null) {
-                        AgentAvatarLongPressTarget(
-                            profileId = bot,
-                            size = 34.dp,
-                            onClick = { openPanel(bot) },
-                            onLongPress = { openPanel(bot) },
-                            modifier = Modifier.size(48.dp).testTag("chat-bot-avatar"),
-                            contentDescription =
-                                LocalHermesLocale.current
-                                    .mobileGrantLabels
-                                    .openPartnerQuickActions,
-                            bitmap = titleUi.avatarBitmap,
-                            working = titleUi.privateWorking,
-                        )
-                    }
-                },
-                botLabel = titleUi.botLabel,
-                execution = titleUi.executionStatus,
-                otherSessionsAttention = titleUi.otherSessionsAttention,
-                onOpenSidebar = nav.openSidebar,
-                onBackToMessages = nav.onBackToMessages,
-                splitOpen = splitToggle?.open == true,
-                onToggleSplit = splitToggle?.takeIf { it.canToggle }?.onToggle,
-                overflow = { showSplitInMenu ->
-                    if (titleUi.minimal) {
-                        MinimalConversationMenu(overflow.onNewChat, overflow.onNavigateTab, overflow.onDirectory)
-                    } else {
-                        key(
-                            uiAuth,
-                            session.key,
-                            roomKey,
-                            menuRevision,
-                            titleUi.activeChatProfile,
-                        ) {
-                            val bubbleAction = overflow.rememberBubbleAction?.invoke()
-                            ChatOverflowMenu(
-                                onNewChat = overflow.onNewChat,
-                                onDirectory = overflow.onDirectory,
-                                onRecents = overflow.onRecents,
-                                splitOpen = splitToggle?.open == true,
-                                onToggleSplit =
-                                    if (showSplitInMenu && splitToggle?.canToggle == true) {
-                                        splitToggle.onToggle
-                                    } else {
-                                        null
-                                    },
-                                bubbleOpen = SessionBubbleHost.current?.session === session,
-                                onBubble = bubbleAction,
-                                actions = overflow.actions,
-                                target = rename.currentItem,
-                                organization = overflow.organization,
-                                mutations = rename.mutations,
-                                forkChildKeys = overflow.forkChildKeys,
-                            ) { tools, dismiss ->
-                                SessionToolsSheet(
-                                    title = titleUi.visibleTitle,
-                                    settings = overflow.displaySettings,
-                                    actions = tools,
-                                    onDismiss = dismiss,
-                                    parameterState = overflow.parameterState,
-                                    onOpenModelParameters = overflow.onOpenModelParameters,
-                                    contextSummary = overflow.contextSummary,
-                                    onOpenContextUsage = overflow.onOpenContextUsage,
-                                ) {
-                                    overflow.toolsSheetExtras(dismiss)
+                renaming?.let { request ->
+                    val item = request.current(currentChatItem())
+                    SessionEditDialog(
+                        ChatEdit.Rename,
+                        item,
+                        request.target.physical,
+                        renameMutations,
+                        resolveSidebarRowActionPolicy(item, false, renameMutations, null),
+                        initialTitle = request.argument,
+                        onSaved = request::clearCommand,
+                        recheck = { review ->
+                            if (renaming !== request || !port.access.canChat(session.botProfile)) {
+                                null
+                            } else {
+                                request.current(currentChatItem())?.takeIf { current ->
+                                    review.allows(
+                                        current,
+                                        resolveSidebarRowActionPolicy(current, false, renameMutations, null),
+                                    )
                                 }
                             }
-                        }
-                    }
-                },
-                compactHeight = titleUi.compactHeight,
-            )
-        }
-
-        fun openTitleRename(
-            request: ComposerCommand,
-            sameEditor: () -> Boolean,
-        ): Boolean {
-            renaming =
-                ChatTitleRequest.open(
-                    request,
-                    rename.currentItem(),
-                    rename.mutations,
-                    sameEditor,
-                )
-            return renaming != null
-        }
-        val actions =
-            RootChatTopBarActions(
-                currentChatItem = rename.currentItem,
-                openTitleRename = ::openTitleRename,
-                openTitleRenameOrNotice = { request, sameEditor ->
-                    if (!openTitleRename(request, sameEditor)) {
-                        session.queueNotice = "请先刷新对话列表，核对当前会话。"
-                    }
-                },
-                openAgentsDestination = splitActions.openAgentsDestination,
-                openSubagentRequest = splitActions.openSubagentRequest,
-            )
-        content(actions)
-    }
-}
-
-@Composable
-internal fun KanbanSplitPaneOwner(
-    wave2: Wave2WorkspaceController,
-    uiAuth: Int,
-    authorizedBots: List<Pair<String, String>>,
-    drawer: DrawerState,
-    onQuote: (String) -> Boolean,
-    onUnauthorized: (Int) -> Unit,
-    onClose: () -> Unit,
-) {
-    val paneScope = rememberCoroutineScope()
-    val visible by rememberUpdatedState(LocalPaneBackEnabled.current)
-    ParityKanbanSplitPane(
-        wave2 = wave2,
-        uiAuth = uiAuth,
-        authorizedBots = authorizedBots,
-        isSplitSecondary = true,
-        onBack = onClose,
-        onQuoteToChat = { quote ->
-            if (paneScope.isActive &&
-                visible &&
-                drawer.currentValue == DrawerValue.Closed &&
-                drawer.targetValue == DrawerValue.Closed
-            ) {
-                onQuote(quote)
-            }
-        },
-        onUnauthorized = onUnauthorized,
-    )
-}
-
-@Composable
-internal fun AnalyticsSplitPaneOwner(
-    wave2: Wave2WorkspaceController,
-    profile: String?,
-    accountKey: String,
-    uiAuth: Int,
-    online: Boolean,
-    authorizedBots: List<Pair<String, String>>,
-    paramState: SessionParameterState?,
-    contextSummary: SessionContextSummary?,
-    onUnauthorized: (Int) -> Unit,
-    onClose: () -> Unit,
-) {
-    val splitMetrics =
-        SessionLiveMetrics(
-            model = paramState?.model?.ifBlank { null } ?: contextSummary?.model?.ifBlank { null },
-            activeProfile = profile,
-            reasoningEffort = paramState?.reasoningEffort,
-            cacheReadTokens = contextSummary?.cacheReadTokens,
-            cacheHitRate = paramState?.promptCacheHitPercent?.let { it / 100.0 },
-            contextUsedTokens = contextSummary?.knownUsedTokens,
-            contextWindowTokens = contextSummary?.maxTokens?.takeIf { it > 0 },
-            contextEstimated = contextSummary?.estimated == true,
-            tokensPerSecond = contextSummary?.tokensPerSecond,
-        )
-    ParityAnalyticsSplitPane(
-        wave2 = wave2,
-        profile = profile,
-        uiAuth = uiAuth,
-        online = online,
-        isSplitPane = true,
-        onBack = onClose,
-        onUnauthorized = onUnauthorized,
-        accountKey = accountKey,
-        authorizedBots = authorizedBots,
-        liveMetrics = splitMetrics,
-    )
-}
-
-@Composable
-internal fun RoutinesSplitPaneOwner(
-    sprint: SprintWorkspaceController,
-    authorizedBots: List<Pair<String, String>>,
-    avatars: Map<String, Bitmap>,
-    uiAuth: Int,
-    online: Boolean,
-    onContinueInChat: RoutineContinuation,
-    onUnauthorized: (Int) -> Unit,
-    onClose: () -> Unit,
-) {
-    ParityRoutinesInboxSplitPane(
-        sprint = sprint,
-        authorizedBots = authorizedBots,
-        avatars = avatars,
-        uiAuth = uiAuth,
-        online = online,
-        isSplitSecondary = true,
-        onBack = onClose,
-        onContinueInChat = onContinueInChat,
-        onUnauthorized = onUnauthorized,
-    )
-}
-
-@Composable
-internal fun SubagentSplitPaneOwner(
-    request: SubagentReadingRequest?,
-    consumeRequest: () -> Unit,
-    state: ChatState,
-    session: SessionState,
-    profile: String,
-    uiAuth: Int,
-    isPrivateAuthority: Boolean,
-    roster: List<SubagentRosterItem>,
-    worktrees: List<SafeWorktreeItem>,
-    sprint: SprintWorkspaceController,
-    wave2: Wave2WorkspaceController,
-    taskAccess: TaskAccess,
-    historyLoader: SessionHistoryLoader,
-    subagentControlClient: SubagentControlClient,
-    canDisplayProfile: (String?) -> Boolean,
-    isSessionDenied: (SessionState) -> Boolean,
-    onOpenTeammateTarget: (TeammateDeliveryWait) -> Unit,
-    onUnauthorized: (Int) -> Unit,
-) {
-    val parent = session.sessionId ?: session.key
-
-    fun stillCurrent() =
-        state.authGeneration == uiAuth &&
-            state.logged &&
-            state.current === session &&
-            canDisplayProfile(profile) &&
-            !isSessionDenied(session) &&
-            !historyLoader.crossesForkBoundary(session) &&
-            parent == (session.sessionId ?: session.key) &&
-            !session.previewUnavailable
-    CompositionLocalProvider(
-        LocalSubagentControlClient provides subagentControlClient,
-        LocalTeammateTargetOpener provides onOpenTeammateTarget,
-    ) {
-        SubagentHistoryPane(
-            request = request,
-            consumeRequest = consumeRequest,
-            session = session,
-            access = taskAccess,
-            profile = profile,
-            roster = roster,
-            worktrees = worktrees,
-            controller = sprint,
-            sessionActions = null,
-            btwExchanges =
-                if (isPrivateAuthority) sprint.btwExchanges[session.key].orEmpty() else emptyList(),
-            onDismissBtw = { taskId -> sprint.dismissBtw(session.key, taskId) },
-            backgroundTasks =
-                if (isPrivateAuthority) {
-                    wave2.backgroundTasksBySession[session.key].orEmpty()
-                } else {
-                    emptyList()
-                },
-            onDismissBackgroundTask = { taskId ->
-                wave2.dismissBackgroundTask(session.key, taskId)
-            },
-            load = { part ->
-                if (stillCurrent() &&
-                    part.childSessionId?.let { !taskAccess.sessionHidden(profile, it) } == true
-                ) {
-                    sprint.loadSubagentThread(profile, parent, part, uiAuth, onUnauthorized)
+                        },
+                    ) { renaming = null }
                 }
-            },
-            page = { sid, offset ->
-                if (stillCurrent()) {
-                    historyLoader
-                        .loadHistoryPage(
-                            profileSessionKey(profile, sid),
-                            offset,
-                            pagination = session,
-                            stillCurrent = ::stillCurrent,
-                        ).takeIf { stillCurrent() }
-                } else {
-                    null
+                val titleUi =
+                    resolveChatTopBarTitleState(
+                        target = target,
+                        port = port,
+                        currentInstanceName = feedController.currentInstanceName,
+                        currentGroupWorking = currentGroupWorking,
+                        compactHeight = splitAvailability.compactHeight,
+                        visibleChatTitle = visibleChatTitle,
+                        taskSnapshot = resultAccess.taskSnapshot,
+                        onOpenBotQuickPanel = { bot ->
+                            parity.openChatOverlay(ParityChatOverlay.AgentQuickPanel(bot))
+                        },
+                    )
+                val closeSplitOrBackInPane: () -> Unit = {
+                    if (!scheduleNavigation.backInPane()) wave2.closeSplit()
                 }
-            },
-        )
-    }
-}
+                val onBackToMessages: (() -> Unit)? =
+                    when {
+                        activeSplitPane != null -> closeSplitOrBackInPane
+                        navigation.canReturnFromChat(target.minimal) -> homeNav::backToMessages
+                        else -> null
+                    }
+                val canToggleSplit = splitAvailability.windowAllowed && availableSplitPanes.isNotEmpty()
+                val onToggleSplit: () -> Unit = {
+                    if (scheduleNavigation.canLeavePane()) wave2.toggleSplit(availableSplitPanes)
+                }
+                val dashboardAccount = port.dashboardAccount
+                Column(Modifier.fillMaxSize()) {
+                    FirstQuestionBannerHost(
+                        placement = firstQuestionUi.host,
+                        sharedContent = sharedContent,
+                        visible = firstQuestionUi.inline,
+                        direct = firstQuestionUi.direct,
+                        shareLocale = firstQuestionUi.shareLocale,
+                        accountLabel = firstQuestionUi::shareAccountLabel,
+                        session = session,
+                        state = port.state,
+                        canPlace = firstQuestionUi::canPlace,
+                    )
+                    if (!transcriptTools.isShareActive) {
+                        val renameItem = currentChatItem()
+                        val renamePolicy =
+                            resolveSidebarRowActionPolicy(renameItem, false, renameMutations, null)
+                        val renameKey = renameItem?.let(::resolveSidebarPhysicalSessionId)
+                        val renameTitleAction: (suspend (String) -> Result<Unit>)? =
+                            if (target.room == null &&
+                                target.showVerifiedHistory &&
+                                renameItem != null &&
+                                renameKey != null &&
+                                renamePolicy.canRename &&
+                                renameMutations.onRename != null
+                            ) {
+                                { newTitle ->
+                                    saveChatTitle(renameItem, currentChatItem(), renameMutations, newTitle)
+                                }
+                            } else {
+                                null
+                            }
+                        TopBar(
+                            title = titleUi.visibleTitle,
+                            instance = titleUi.instanceName,
+                            minimal = titleUi.minimal,
+                            onSearch = homeNav::openSearch,
+                            searchController = parity.commandPaletteController,
+                            renameSessionKey =
+                                listOf(
+                                    session,
+                                    uiAuth,
+                                    menuRevision,
+                                    renameKey,
+                                    renameKey?.first?.let(port.profiles::avatarGrant),
+                                ),
+                            renamePause = renamePolicy.shelfIssue.renamePause(),
+                            renameTitle = renameItem?.title,
+                            retainRename = {
+                                val owner = ChatMenuTarget(renameItem, renameMutations.retainEdit)
+                                val retained = { owner.accepts(currentChatItem()) }
+                                retained
+                            },
+                            onRenameTitle = renameTitleAction,
+                            botIdentity = {
+                                val bot = titleUi.activeChatProfile
+                                val openPanel = titleUi.onOpenBotQuickPanel
+                                if (titleUi.showPrivateBotIdentity && bot != null && openPanel != null) {
+                                    AgentAvatarLongPressTarget(
+                                        profileId = bot,
+                                        size = 34.dp,
+                                        onClick = { openPanel(bot) },
+                                        onLongPress = { openPanel(bot) },
+                                        modifier = Modifier.size(48.dp).testTag("chat-bot-avatar"),
+                                        contentDescription =
+                                            LocalHermesLocale.current
+                                                .mobileGrantLabels
+                                                .openPartnerQuickActions,
+                                        bitmap = titleUi.avatarBitmap,
+                                        working = titleUi.privateWorking,
+                                    )
+                                }
+                            },
+                            botLabel = titleUi.botLabel,
+                            execution = titleUi.executionStatus,
+                            otherSessionsAttention = titleUi.otherSessionsAttention,
+                            onOpenSidebar = openSidebar,
+                            onBackToMessages = onBackToMessages,
+                            splitOpen = activeSplitPane != null,
+                            onToggleSplit = onToggleSplit.takeIf { canToggleSplit },
+                            overflow = { showSplitInMenu ->
+                                if (titleUi.minimal) {
+                                    MinimalConversationMenu(
+                                        sessionNavigation::newChat,
+                                        homeNav::navigateTab,
+                                        homeNav::openDirectory,
+                                    )
+                                } else {
+                                    key(
+                                        uiAuth,
+                                        session.key,
+                                        roomKey,
+                                        menuRevision,
+                                        titleUi.activeChatProfile,
+                                    ) {
+                                        val bubbleAction =
+                                            if (target.room == null && dashboardAccount != null) {
+                                                rememberBubbleAction(
+                                                    activity,
+                                                    port.state,
+                                                    session,
+                                                    preference = port.botPreferences::runningInput,
+                                                    allowed = { s ->
+                                                        target.isAuthCurrent() &&
+                                                            activity.dashboard.account === dashboardAccount &&
+                                                            target.canChatNow(s.botProfile) &&
+                                                            target.canEditTargetNow(s) &&
+                                                            !target.isDeniedNow(s) &&
+                                                            s.projectStart == null &&
+                                                            s.pendingInquiry == null &&
+                                                            target.roomSlotOf(s)?.let(port.groups::roomForDraft) == null
+                                                    },
+                                                    send = { s, text ->
+                                                        deliverBubbleText(
+                                                            s,
+                                                            text,
+                                                            port.botPreferences.runningInput(),
+                                                            steer = { turn, card ->
+                                                                steerPrompt(port.state, s, turn, text, card) {
+                                                                    target.isAuthCurrent() &&
+                                                                        target.canChatNow(s.botProfile) &&
+                                                                        !target.isDeniedNow(s)
+                                                                }
+                                                            },
+                                                        ) { message ->
+                                                            turnCommands.sendPlainText(
+                                                                s,
+                                                                message,
+                                                                Api.newIdempotencyKey(),
+                                                            )
+                                                        }
+                                                    },
+                                                    visit = { s ->
+                                                        val snapshot = localSnapshot(s)
+                                                        sessionNavigation.switchTo(s.key)
+                                                        homeNav.revealDestinationChat()
+                                                        if (port.state.current === s) {
+                                                            resultAccess.reads.entering(s, snapshot)
+                                                        }
+                                                    },
+                                                )
+                                            } else {
+                                                null
+                                            }
+                                        ChatOverflowMenu(
+                                            onNewChat = sessionNavigation::newChat,
+                                            onDirectory = homeNav::openDirectory,
+                                            onRecents = openSidebar,
+                                            splitOpen = activeSplitPane != null,
+                                            onToggleSplit =
+                                                if (showSplitInMenu && canToggleSplit) {
+                                                    onToggleSplit
+                                                } else {
+                                                    null
+                                                },
+                                            bubbleOpen = SessionBubbleHost.current?.session === session,
+                                            onBubble = bubbleAction,
+                                            actions = structuredActions,
+                                            target = ::currentChatItem,
+                                            organization = port.organization,
+                                            mutations = renameMutations,
+                                            forkChildKeys = feedController.archivedForkChildKeys,
+                                        ) { tools, dismiss ->
+                                            SessionToolsSheet(
+                                                title = titleUi.visibleTitle,
+                                                settings = displaySettings,
+                                                actions = tools,
+                                                onDismiss = dismiss,
+                                                parameterState = authority.activeParamState,
+                                                onOpenModelParameters = choices.openModelParameters,
+                                                contextSummary = authority.activeContextSummary,
+                                                onOpenContextUsage = choices.openContextUsage,
+                                            ) {
+                                                val roomReview = resultAccess.roomResultReview()
+                                                if (roomReview != null) {
+                                                    RoomResultTool(roomReview, resultAccess.resultEntries) { result ->
+                                                        resultCoordinator.showResultDetails(result, dismiss)
+                                                    }
+                                                }
+                                                val editable = port.access.canEditTarget(session)
+                                                ConversationTools(
+                                                    profile =
+                                                        targetProfile?.takeIf {
+                                                            target.historyReady && target.canDisplayProfileNow(it)
+                                                        },
+                                                    review = resultAccess.privateChatReview(),
+                                                    editable = editable,
+                                                    canUseQueue = target.room == null && editable,
+                                                    openOverlay = { targetOverlay ->
+                                                        dismiss()
+                                                        if (target.isCurrent()) parity.openChatOverlay(targetOverlay)
+                                                    },
+                                                    openPage = { targetRoute ->
+                                                        dismiss()
+                                                        if (target.isCurrent()) parity.openRoute(targetRoute)
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            compactHeight = titleUi.compactHeight,
+                        )
+                    }
 
-@Composable
-internal fun CronSplitPaneOwner(
-    api: Api,
-    cronProfile: String,
-    verifiedRoutes: List<String>,
-    authorizedBotPairs: List<Pair<String, String>>,
-    authorizedCronRoomWires: Set<String>,
-    hostedGroupCronTargets: List<CronRoomDeliveryOption>,
-    uiAuth: Int,
-    profiles: BotProfileStore,
-    sprint: SprintWorkspaceController,
-    workspaces: WorkspaceReadStores,
-    scheduledDrafts: ScheduledDraftStore,
-    scheduleNavigation: ScheduleNavigation,
-    onInquiry: (ScheduledInquiry, Int, String?) -> Boolean,
-    onUnauthorized: (Int) -> Unit,
-    onClose: () -> Unit,
-) {
-    val splitCronClient =
-        remember(api, verifiedRoutes, cronProfile, authorizedCronRoomWires) {
-            api.scheduledTasks(
-                profile = cronProfile,
-                grant = { profiles.profileGrant(cronProfile) },
-                authorizedRoomDeliveries = { authorizedCronRoomWires },
-            )
-        }
-    ScheduledTasksScreen(
-        scheduleNavigation = scheduleNavigation,
-        client = splitCronClient,
-        onBack = onClose,
-        onUnauthorized = { onUnauthorized(uiAuth) },
-        cache = workspaces.forProfile(cronProfile),
-        drafts = scheduledDrafts,
-        executionBot = cronProfile,
-        onInquiry = { onInquiry(it, uiAuth, null) },
-        cacheForProfile = workspaces::forProfile,
-        avatars = profiles.avatars,
-        authorizedBots = authorizedBotPairs,
-        onLoadMultiBotJobs =
-            if (authorizedBotPairs.size >= 2) {
-                { force, publish ->
-                    try {
-                        val res =
-                            loadMultiBotCronOverview(
-                                origin = api.origin,
-                                client = api.authenticatedHttpClient,
-                                authorizedBots =
-                                    authorizedBotPairs.filterNot {
-                                        it.first == cronProfile
-                                    },
-                                cacheForProfile = workspaces::forProfile,
-                                force = force,
-                                onAvailable = publish,
+                    fun openTitleRename(
+                        request: ComposerCommand,
+                        sameEditor: () -> Boolean,
+                    ): Boolean {
+                        renaming =
+                            ChatTitleRequest.open(
+                                request,
+                                currentChatItem(),
+                                renameMutations,
+                                sameEditor,
                             )
-                        Result.success(res)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: ApiException) {
-                        Result.failure(error)
-                    } catch (error: Exception) {
-                        Result.failure(error)
+                        return renaming != null
+                    }
+                    val topBarActions =
+                        RootChatTopBarActions(
+                            currentChatItem = ::currentChatItem,
+                            openTitleRename = ::openTitleRename,
+                            openTitleRenameOrNotice = { request, sameEditor ->
+                                if (!openTitleRename(request, sameEditor)) {
+                                    session.queueNotice = "请先刷新对话列表，核对当前会话。"
+                                }
+                            },
+                            openAgentsDestination = openAgentsDestination,
+                            openSubagentRequest = openSubagentRequest,
+                        )
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        Column(Modifier.fillMaxSize()) {
+                            content(
+                                ChatTopBarAndSplitChromeState(
+                                    target = target,
+                                    authority = authority,
+                                    choices = choices,
+                                    draftTargets = draftTargets,
+                                    chatHeight = chatHeight,
+                                    availableSplitPanes = availableSplitPanes,
+                                    sidePanel = sidePanel,
+                                    panelVisible = panelVisible,
+                                    topBarActions = topBarActions,
+                                ),
+                            )
+                        }
+                        RootTopSearchDropdownHost(
+                            controller = parity.commandPaletteController,
+                            searchState = homeNav.searchState,
+                            searchHost = searchHost,
+                            navigation = navigation,
+                            state = port.state,
+                            session = port.state.current,
+                            profiles = port.profiles,
+                            taskAccess = taskAccess,
+                            minimal = target.minimal,
+                            scheduleNavigation = scheduleNavigation,
+                            scope = port.scope,
+                            drawer = drawer,
+                            timelineReading = timelineReading,
+                            revealQuestion = revealQuestion,
+                        )
                     }
                 }
-            } else {
-                null
-            },
-        clientForProfile = { owner ->
-            api.scheduledTasks(
-                profile = owner,
-                grant = { profiles.profileGrant(owner) },
-                authorizedRoomDeliveries = { authorizedCronRoomWires },
-            )
-        },
-        hostedGroupTargets = hostedGroupCronTargets,
-        onLoadCatalog = { owner ->
-            sprint.loadModelCatalog(owner, uiAuth, force = true, onUnauthorized = onUnauthorized)
-        },
-        catalogForProfile = { owner -> sprint.modelCatalogFor(owner) },
-        isSplitSecondary = true,
-    )
-}
-
-@Composable
-internal fun LibrarySplitPaneOwner(
-    wave2: Wave2WorkspaceController,
-    accountLibrary: AccountLibrary,
-    libraryActions: LibraryActions,
-    directoryPolling: DirectoryPolling,
-    refreshing: Boolean,
-    onClose: () -> Unit,
-) {
-    LaunchedEffect(Unit) { wave2.refreshLibraryArtifacts() }
-    LibraryArtifactsScreen(
-        artifacts = accountLibrary.visible,
-        actions = libraryActions,
-        isSplitPane = true,
-        refreshing = refreshing,
-        onRefresh = {
-            wave2.refreshLibraryArtifacts()
-            directoryPolling.pull()
-        },
-        onBack = onClose,
-    )
+            }
+        }
+    }
 }
 
 internal fun resolveCurrentChatSidebarItem(
     target: ActiveChatSessionTarget,
-    state: ChatState,
+    port: ChatSplitTopBarPort,
     menuRevision: Long,
-    routes: List<String>,
-    profiles: BotProfileStore,
-    directoryRouter: DirectorySessionRouter,
-    taskAccess: TaskAccess,
     editRows: SessionEditRows,
 ): SessionSidebarItem? {
     val session = target.session
+    val state = port.state
+    val profiles = port.profiles
+    val routes = port.access.routes
     return if (!target.isAuthCurrent() ||
         profiles.loginExpired ||
         profiles.directoryDenied ||
@@ -725,42 +996,39 @@ internal fun resolveCurrentChatSidebarItem(
             onRemote = {},
             forkLinks = state.knownForkLinks,
             canDisplayProfile = { target.canListSessionsNow(it) },
-            index = directoryRouter.identityIndex(),
+            index = port.directoryIdentityIndex(),
         ).singleOrNull { it.selected }
             ?.takeIf {
                 it.targetsHistory(session) &&
-                    it.allowsSessionAccess(session.botProfile, taskAccess::sessionHidden)
+                    it.allowsSessionAccess(session.botProfile, port.taskAccess::sessionHidden)
             }?.withCurrentChatStatus(editRows)
     }
 }
 
 internal fun resolveChatTopBarTitleState(
     target: ActiveChatSessionTarget,
+    port: ChatSplitTopBarPort,
     currentInstanceName: String,
     currentGroupWorking: Boolean,
     compactHeight: Boolean,
     visibleChatTitle: String,
-    profiles: BotProfileStore,
-    groups: HostedGroups,
-    state: ChatState,
-    directoryRouter: DirectorySessionRouter,
-    observationCoordinator: SessionObservationCoordinator,
     taskSnapshot: CommandCenterSnapshot,
-    taskAccess: TaskAccess,
     onOpenBotQuickPanel: ((String) -> Unit)?,
 ): ChatTitleState {
     val session = target.session
     val currentRoom = target.room
     val activeChatProfile = target.profile
+    val profiles = port.profiles
+    val groups = port.groups
     val privateStatus =
         if (currentRoom == null && target.showVerifiedHistory && !session.previewUnavailable) {
             val activityStatus =
                 activeChatProfile?.takeIf { target.canDisplayProfileNow(it) }?.let {
-                    directoryRouter
-                        .identityIndex()
-                        .sessionActivity(session, state.directory.activities)
+                    port
+                        .directoryIdentityIndex()
+                        .sessionActivity(session, port.state.directory.activities)
                 }
-            observationCoordinator.displayStatus(session, activityStatus)
+            port.displayStatus(session, activityStatus)
         } else {
             SessionDisplayStatus.Idle
         }
@@ -768,7 +1036,7 @@ internal fun resolveChatTopBarTitleState(
         !target.minimal &&
             taskSnapshot.items.any { item ->
                 item.needsAttention &&
-                    taskAccess.resolve(item.source.location, sameTurn = true) !== session
+                    port.taskAccess.resolve(item.source.location, sameTurn = true) !== session
             }
     val identityBot =
         if (!target.minimal &&
@@ -818,138 +1086,6 @@ internal fun resolveChatTopBarTitleState(
     )
 }
 
-internal fun resolveChatBackToMessagesAction(
-    splitActive: Boolean,
-    scheduleNavigation: ScheduleNavigation,
-    closeSplit: () -> Unit,
-    canReturnFromChat: Boolean,
-    backToMessages: () -> Unit,
-): (() -> Unit)? =
-    when {
-        splitActive -> (
-            {
-                if (!scheduleNavigation.backInPane()) closeSplit()
-            }
-        )
-        canReturnFromChat -> backToMessages
-        else -> null
-    }
-
-@Composable
-internal fun ChatSessionToolsExtras(
-    target: ActiveChatSessionTarget,
-    roomReview: RoomResultReview?,
-    resultEntries: List<TaskResult>,
-    onShowResult: (TaskResult, () -> Unit) -> Boolean,
-    privateChatReview: ChatReview?,
-    editable: Boolean,
-    allowOpen: () -> Boolean,
-    onOpenOverlay: (ParityChatOverlay) -> Unit,
-    onOpenRoute: (ParityRoute) -> Unit,
-    dismiss: () -> Unit,
-) {
-    if (roomReview != null) {
-        RoomResultTool(roomReview, resultEntries) { result ->
-            onShowResult(result, dismiss)
-        }
-    }
-    ConversationTools(
-        profile =
-            target.profile?.takeIf {
-                target.historyReady && target.canDisplayProfileNow(it)
-            },
-        review = privateChatReview,
-        editable = editable,
-        canUseQueue = target.room == null && editable,
-        openOverlay = { targetOverlay ->
-            dismiss()
-            if (allowOpen()) onOpenOverlay(targetOverlay)
-        },
-        openPage = { targetRoute ->
-            dismiss()
-            if (allowOpen()) onOpenRoute(targetRoute)
-        },
-    )
-}
-
-internal fun buildPrivateChatBubbleActionProvider(
-    target: ActiveChatSessionTarget,
-    activity: MainActivity,
-    state: ChatState,
-    dashboardAccount: DashboardAccount?,
-    botPreferences: BotProfilePreferences,
-    groups: HostedGroups,
-    turnCommands: RootTurnCommands,
-    resultAccess: RootResultAndInboxAccess,
-    localSnapshot: (SessionState) -> UnreadSnapshot,
-    switchTo: (String) -> Unit,
-    revealDestinationChat: () -> Unit,
-): (@Composable () -> (() -> Unit)?)? {
-    if (target.room != null || dashboardAccount == null) return null
-    return {
-        rememberBubbleAction(
-            activity,
-            state,
-            target.session,
-            preference = botPreferences::runningInput,
-            allowed = { s ->
-                target.isAuthCurrent() &&
-                    activity.dashboard.account === dashboardAccount &&
-                    target.canChatNow(s.botProfile) &&
-                    target.canEditTargetNow(s) &&
-                    !target.isDeniedNow(s) &&
-                    s.projectStart == null &&
-                    s.pendingInquiry == null &&
-                    target.roomSlotOf(s)?.let(groups::roomForDraft) == null
-            },
-            send = { s, text ->
-                deliverBubbleText(
-                    s,
-                    text,
-                    botPreferences.runningInput(),
-                    steer = { turn, card ->
-                        steerPrompt(state, s, turn, text, card) {
-                            target.isAuthCurrent() &&
-                                target.canChatNow(s.botProfile) &&
-                                !target.isDeniedNow(s)
-                        }
-                    },
-                ) { message ->
-                    turnCommands.sendPlainText(
-                        s,
-                        message,
-                        Api.newIdempotencyKey(),
-                    )
-                }
-            },
-            visit = { s ->
-                val snapshot = localSnapshot(s)
-                switchTo(s.key)
-                revealDestinationChat()
-                if (state.current === s) {
-                    resultAccess.reads.entering(s, snapshot)
-                }
-            },
-        )
-    }
-}
-
-internal fun buildSplitToggleState(
-    wave2: Wave2WorkspaceController,
-    scheduleNavigation: ScheduleNavigation,
-    splitWindowAllowed: Boolean,
-    availableSplitPanes: Set<SplitSecondaryPane>,
-): SplitToggleState =
-    SplitToggleState(
-        open = wave2.splitState.activePane != null,
-        canToggle = splitWindowAllowed && availableSplitPanes.isNotEmpty(),
-        onToggle = {
-            if (scheduleNavigation.canLeavePane()) {
-                wave2.toggleSplit(availableSplitPanes)
-            }
-        },
-    )
-
 internal fun handleChatReplyJump(
     target: ActiveChatSessionTarget,
     location: TimelineLocation,
@@ -964,86 +1100,6 @@ internal fun handleChatReplyJump(
         }
         inboxState.requestLocation(location)
     }
-}
-
-internal fun buildChatSidePanelConfig(
-    target: ActiveChatSessionTarget,
-    availableSplitPanes: Set<SplitSecondaryPane>,
-    activeContextSummary: SessionContextSummary?,
-    controlRoute: Long,
-    controlTarget: TaskLocation?,
-    compactActiveSession: (() -> Unit)?,
-    workspaceOpen: Boolean,
-    drawer: DrawerState,
-    transcriptOpen: Boolean,
-    sprint: SprintWorkspaceController,
-    wave2: Wave2WorkspaceController,
-    taskAccess: TaskAccess,
-    botPreferences: BotProfilePreferences,
-    navigation: MobileNavigation,
-    onOpenUsageAnalytics: () -> Unit,
-    onOpenCommandCenter: () -> Unit,
-    handle401: (Int) -> Unit,
-): ChatSidePanelConfig {
-    val session = target.session
-    val activeChatProfile = target.profile
-    val canRefreshPanelContext =
-        target.isPrivateAuthority && activeChatProfile != null && session.sessionId != null && !session.placeholderSid
-    val onOpenPanel: (() -> Unit)? =
-        if (canRefreshPanelContext && activeChatProfile != null) {
-            { sprint.refreshContextSummary(session, activeChatProfile, target.capturedAuth, handle401) }
-        } else {
-            null
-        }
-    val onCompactContextAccepted: (() -> Boolean)? =
-        compactActiveSession?.let { compact ->
-            {
-                val accepted =
-                    activeChatProfile != null &&
-                        target.isCurrent() &&
-                        taskAccess.routeEpoch == controlRoute &&
-                        target.ownsTask(taskAccess, controlTarget, requireActionable = true) &&
-                        botPreferences.activeMode != UsageMode.Minimal &&
-                        navigation.page == HomePage.Chat &&
-                        target.canChatNow(activeChatProfile) &&
-                        session.controlsAvailable(activeChatProfile) &&
-                        sprint.compactingSessionKey == null &&
-                        !target.isDeniedNow()
-                if (accepted) compact()
-                accepted
-            }
-        }
-    return ChatSidePanelConfig(
-        owner = "${target.capturedAuth}:${session.key}:${target.room?.key.orEmpty()}",
-        sessionKey = session.key,
-        requestKey = Triple(session, target.capturedAuth, session.accessRevision),
-        enabled =
-            !target.minimal &&
-                target.historyReady &&
-                wave2.splitState.activePane == null &&
-                !transcriptOpen &&
-                drawer.currentValue == DrawerValue.Closed &&
-                drawer.targetValue == DrawerValue.Closed &&
-                !workspaceOpen,
-        availablePanes = availableSplitPanes,
-        contextSummary = activeContextSummary,
-        contextLoading = canRefreshPanelContext && sprint.contextLoading(session.key),
-        onOpenPanel = onOpenPanel,
-        onCompactContextAccepted = onCompactContextAccepted,
-        compactingContext = sprint.compactingSessionKey == session.key,
-        onOpenUsageAnalytics = onOpenUsageAnalytics,
-        btwExchanges = if (target.isPrivateAuthority) sprint.btwExchanges[session.key].orEmpty() else emptyList(),
-        onDismissBtw = { taskId -> sprint.dismissBtw(session.key, taskId) },
-        backgroundTasks =
-            if (target.isPrivateAuthority) {
-                wave2.backgroundTasksBySession[session.key].orEmpty()
-            } else {
-                emptyList()
-            },
-        onDismissBackgroundTask = { taskId -> wave2.dismissBackgroundTask(session.key, taskId) },
-        onSelectSubagentPane = { wave2.selectSplitPane(SplitSecondaryPane.SUBAGENT, availableSplitPanes) },
-        onOpenCommandCenter = onOpenCommandCenter,
-    )
 }
 
 internal fun visibleSplitSubagentRoster(
@@ -1063,200 +1119,6 @@ internal fun visibleSplitSubagentRoster(
                 taskAccess.sessionHidden(profile, item.subagentId)
         }
 }
-
-@Composable
-internal fun SplitSecondaryPaneOwner(
-    target: ActiveChatSessionTarget,
-    pane: SplitSecondaryPane,
-    subagentRequest: SubagentReadingRequest?,
-    consumeSubagentRequest: () -> Unit,
-    closePane: () -> Unit,
-    api: Api,
-    accountKey: String,
-    state: ChatState,
-    primaryBot: String?,
-    scheduleProfile: String?,
-    verifiedRoutes: List<String>,
-    authorizedBotPairs: List<Pair<String, String>>,
-    groups: HostedGroups,
-    activeParamState: SessionParameterState?,
-    activeContextSummary: SessionContextSummary?,
-    controlTarget: TaskLocation?,
-    drawer: DrawerState,
-    profiles: BotProfileStore,
-    sprint: SprintWorkspaceController,
-    wave2: Wave2WorkspaceController,
-    workspaces: WorkspaceReadStores,
-    scheduledDrafts: ScheduledDraftStore,
-    accountLibrary: AccountLibrary,
-    libraryActions: LibraryActions,
-    directoryPolling: DirectoryPolling,
-    historyLoader: SessionHistoryLoader,
-    taskAccess: TaskAccess,
-    sessionNavigation: SessionNavigationCoordinator,
-    scheduleNavigation: ScheduleNavigation,
-    subagentControlClient: SubagentControlClient,
-    canChangeTab: () -> Boolean,
-    addKanbanQuote: (NavigationOverlay.Page?, SessionState, String, Boolean) -> Boolean,
-    openScheduledInquiry: (ScheduledInquiry, Int, String?) -> Boolean,
-    handle401: (Int) -> Unit,
-) {
-    when (pane) {
-        SplitSecondaryPane.KANBAN ->
-            KanbanSplitPaneOwner(
-                wave2 = wave2,
-                uiAuth = target.capturedAuth,
-                authorizedBots = authorizedBotPairs,
-                drawer = drawer,
-                onQuote = { quote ->
-                    addKanbanQuote(
-                        null,
-                        target.session,
-                        quote,
-                        target.ownsTask(taskAccess, controlTarget, requireActionable = false),
-                    )
-                },
-                onUnauthorized = handle401,
-                onClose = closePane,
-            )
-        SplitSecondaryPane.ANALYTICS ->
-            AnalyticsSplitPaneOwner(
-                wave2 = wave2,
-                profile = target.profile ?: primaryBot,
-                accountKey = accountKey,
-                uiAuth = target.capturedAuth,
-                online = profiles.directoryVerified,
-                authorizedBots = authorizedBotPairs,
-                paramState = activeParamState,
-                contextSummary = activeContextSummary,
-                onUnauthorized = handle401,
-                onClose = closePane,
-            )
-        SplitSecondaryPane.ROUTINES_INBOX ->
-            RoutinesSplitPaneOwner(
-                sprint = sprint,
-                authorizedBots = authorizedBotPairs,
-                avatars = profiles.avatars,
-                uiAuth = target.capturedAuth,
-                online = profiles.directoryVerified,
-                onContinueInChat = sessionNavigation::continueRoutineInChat,
-                onUnauthorized = handle401,
-                onClose = closePane,
-            )
-        SplitSecondaryPane.SUBAGENT ->
-            if (target.room == null &&
-                target.showVerifiedHistory &&
-                !target.session.previewUnavailable &&
-                target.profile != null &&
-                !target.isDeniedNow()
-            ) {
-                val session = target.session
-                val profile = target.profile
-                val splitSubagentRoster = visibleSplitSubagentRoster(sprint, taskAccess, profile, session)
-                val splitWorktrees = sprint.worktrees[session.key].orEmpty()
-                SubagentSplitPaneOwner(
-                    request = subagentRequest,
-                    consumeRequest = consumeSubagentRequest,
-                    state = state,
-                    session = session,
-                    profile = profile,
-                    uiAuth = target.capturedAuth,
-                    isPrivateAuthority = target.isPrivateAuthority,
-                    roster = splitSubagentRoster,
-                    worktrees = splitWorktrees,
-                    sprint = sprint,
-                    wave2 = wave2,
-                    taskAccess = taskAccess,
-                    historyLoader = historyLoader,
-                    subagentControlClient = subagentControlClient,
-                    canDisplayProfile = { target.canDisplayProfileNow(it) },
-                    isSessionDenied = { target.isDeniedNow(it) },
-                    onOpenTeammateTarget = { wait ->
-                        openTeammateTarget(
-                            wait = wait,
-                            expectedAuth = target.capturedAuth,
-                            currentAuth = { target.capturedAuth },
-                            isLogged = target::isAuthCurrent,
-                            canChangeTab = canChangeTab,
-                            canDisplayProfile = { target.canDisplayProfileNow(it) },
-                            openBotDraft = { bot, auth ->
-                                sessionNavigation.openBotDraft(bot, auth)
-                            },
-                        )
-                    },
-                    onUnauthorized = handle401,
-                )
-            }
-        SplitSecondaryPane.CRON ->
-            (scheduleProfile ?: primaryBot)?.let { splitCronProfile ->
-                val hostedGroupCronTargets =
-                    groups.authorizedCronTargets { target.canDisplayProfileNow(it) }
-                val authorizedCronRoomWires =
-                    hostedGroupCronTargets.mapTo(mutableSetOf()) { it.wireTarget }
-                CronSplitPaneOwner(
-                    api = api,
-                    cronProfile = splitCronProfile,
-                    verifiedRoutes = verifiedRoutes,
-                    authorizedBotPairs = authorizedBotPairs,
-                    authorizedCronRoomWires = authorizedCronRoomWires,
-                    hostedGroupCronTargets = hostedGroupCronTargets,
-                    uiAuth = target.capturedAuth,
-                    profiles = profiles,
-                    sprint = sprint,
-                    workspaces = workspaces,
-                    scheduledDrafts = scheduledDrafts,
-                    scheduleNavigation = scheduleNavigation,
-                    onInquiry = openScheduledInquiry,
-                    onUnauthorized = handle401,
-                    onClose = closePane,
-                )
-            }
-        SplitSecondaryPane.LIBRARY ->
-            LibrarySplitPaneOwner(
-                wave2 = wave2,
-                accountLibrary = accountLibrary,
-                libraryActions = libraryActions,
-                directoryPolling = directoryPolling,
-                refreshing = state.directory.manualRefreshing,
-                onClose = closePane,
-            )
-    }
-}
-
-internal fun buildSplitLayoutState(
-    accountKey: String,
-    activeChatProfile: String?,
-    uiAuth: Int,
-    availableSplitPanes: Set<SplitSecondaryPane>,
-    verifiedRoutes: List<String>,
-    splitSubagentRoster: List<SubagentRosterItem>,
-    wave2: Wave2WorkspaceController,
-    sprint: SprintWorkspaceController,
-    accountLibrary: AccountLibrary,
-): SplitLayoutState =
-    SplitLayoutState(
-        accountKey = accountKey,
-        activePane = wave2.splitState.activePane,
-        availablePanes = availableSplitPanes,
-        secondaryRatio = wave2.splitState.secondaryRatio,
-        composerFocused = wave2.splitState.composerFocused,
-        manualExpandedOverride = wave2.splitState.manualExpandedOverride,
-        onSelectPane = { pane -> wave2.selectSplitPane(pane, availableSplitPanes) },
-        onRatioChange = wave2::updateSplitRatio,
-        onResetRatio = wave2::resetSplitRatio,
-        onCloseSplit = wave2::closeSplit,
-        onManualExpandedOverrideChange = wave2::updateSplitManualExpandedOverride,
-        secondarySummaryText = { pane ->
-            formatSplitPaneCollapsedSummary(
-                pane = pane,
-                kanbanSnapshot = wave2.kanbanSnapshot,
-                subagentRoster = splitSubagentRoster,
-                routinesUnreadCount = countRoutinesInboxUnread(sprint.routinesSnapshots, verifiedRoutes.toSet()),
-                libraryCount = accountLibrary.visible.size,
-                analyticsPeriodDays = wave2.usage.selectedDays(wave2.analyticsOwner(activeChatProfile, uiAuth)),
-            )
-        },
-    )
 
 internal fun shouldShowMinimalPendingGroupBanner(
     minimal: Boolean,
@@ -1282,13 +1144,21 @@ internal fun resolveActiveChatLiveMetrics(
     activeParamState: SessionParameterState?,
     activeContextSummary: SessionContextSummary?,
     sprint: SprintWorkspaceController,
+    includeCatalogFallback: Boolean = true,
+    defaultProfileFallback: String? = "default",
 ): SessionLiveMetrics {
-    val activeChatBotKey = activeChatProfile ?: primaryBot ?: "default"
+    val activeChatBotKey = activeChatProfile ?: primaryBot ?: defaultProfileFallback
+    val fallbackModel =
+        if (includeCatalogFallback && activeChatBotKey != null) {
+            sprint.modelCatalogFor(activeChatBotKey)?.currentModel?.ifBlank { null }
+        } else {
+            null
+        }
     return SessionLiveMetrics(
         model =
             activeParamState?.model?.ifBlank { null }
                 ?: activeContextSummary?.model?.ifBlank { null }
-                ?: sprint.modelCatalogFor(activeChatBotKey)?.currentModel?.ifBlank { null },
+                ?: fallbackModel,
         activeProfile = activeChatBotKey,
         reasoningEffort = activeParamState?.reasoningEffort,
         cacheReadTokens = activeContextSummary?.cacheReadTokens,

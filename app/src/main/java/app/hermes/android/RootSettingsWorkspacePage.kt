@@ -16,7 +16,11 @@ import app.hermes.android.designsystem.HermesIcon
 @Composable
 internal fun RootSettingsWorkspacePage(
     page: HermesWorkspace.Settings,
-    runtime: RootAccountRuntime,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    directory: DirectoryReadHandle,
+    botCreator: DashboardBotCreator,
+    accountSwitch: RootAccountSwitchCoordinator,
     navigation: MobileNavigation,
     sessionNavigation: SessionNavigationCoordinator,
     displaySettings: TranscriptDisplaySettings,
@@ -30,24 +34,21 @@ internal fun RootSettingsWorkspacePage(
     settingsHomeScroll: ScrollState,
     onChangeMode: (UsageMode) -> Unit,
 ) {
-    val state = runtime.state
-    val api = runtime.api
-    val accountKey = runtime.accountKey
-    val taskAccess = runtime.taskAccess
-    val profiles = runtime.profiles
-    val sprint = runtime.sprint
-    val wave2 = runtime.wave2
-    val botPreferences = runtime.botPreferences
-    val directoryPolling = runtime.directoryPolling
-    val accountSwitch = runtime.accountSwitch
-    val connectionState = runtime.connectionState
-    val lifecycle = runtime.lifecycle
-    val botCreator = runtime.botCreator
-    val chatConnections = runtime.chatConnections
-    val chatContracts = runtime.chatContracts
-    val capabilitySnapshots = runtime.capabilitySnapshots
-    val networkRevision = runtime.networkRoute.networkRevision
-    val directoryOwner = runtime.directoryOwner
+    val state = identity.state
+    val api = identity.api
+    val accountKey = identity.accountKey
+    val taskAccess = workspace.taskAccess
+    val profiles = workspace.profiles
+    val sprint = workspace.sprint
+    val wave2 = workspace.wave2
+    val botPreferences = identity.botPreferences
+    val connectionState = directory.environment.connectionState
+    val lifecycle = workspace.lifecycle
+    val chatConnections = directory.environment.chatConnections
+    val chatContracts = workspace.chatContracts
+    val capabilitySnapshots = directory.environment.capabilitySnapshots
+    val networkRevision = directory.environment.networkRoute.networkRevision
+    val directoryOwner = directory.directoryOwner
     val minimal = botPreferences.activeMode == UsageMode.Minimal
     if (isSettingsOwnerMismatch(page, taskAccess::retains)) {
         ProfileSettingsLayout("无法继续", onBack = navigation::closeWorkspace) {
@@ -85,7 +86,9 @@ internal fun RootSettingsWorkspacePage(
         )
     val storageAccess =
         rememberSettingsStorageAccess(
-            runtime = runtime,
+            identity = identity,
+            localSearch = directory.localSearch,
+            workspaces = workspace.workspaces,
             pageAuth = pageAuth,
             displaySettings = displaySettings,
             themePreferences = themePreferences,
@@ -279,7 +282,7 @@ internal fun RootSettingsWorkspacePage(
                 .deleteEmptySessions(target, confirmed, lifecycle::handle401)
                 .also {
                     if (it.isSuccess || (it.exceptionOrNull() as? ApiException)?.maybeAccepted == true) {
-                        directoryPolling.changed()
+                        directoryOwner.directoryPolling.changed()
                     }
                 }
         },
@@ -354,20 +357,20 @@ internal fun isSettingsStorageAccessValid(
 
 @Composable
 private fun rememberSettingsStorageAccess(
-    runtime: RootAccountRuntime,
+    identity: AccountIdentityHandle,
+    localSearch: LocalSessionSearch,
+    workspaces: WorkspaceReadStores,
     pageAuth: Int,
     displaySettings: TranscriptDisplaySettings,
     themePreferences: HermesThemePreferences,
     dashboard: DashboardSessions,
 ): StorageAccess {
     val ctx = LocalContext.current
-    val api = runtime.api
-    val accountKey = runtime.accountKey
-    val state = runtime.state
-    val botPreferences = runtime.botPreferences
-    val localSearch = runtime.localSearch
-    val workspaces = runtime.workspaces
-    val dashboardAccount = runtime.dashboardAccount
+    val api = identity.api
+    val accountKey = identity.accountKey
+    val state = identity.state
+    val botPreferences = identity.botPreferences
+    val dashboardAccount = identity.dashboardAccount
     return remember(
         accountKey,
         botPreferences,

@@ -368,7 +368,12 @@ internal fun dispatchActivityRunPreview(
 
 @Stable
 internal class RootActivityTaskPreviewOwner(
-    private val runtime: RootAccountRuntime,
+    private val state: ChatState,
+    private val profiles: BotProfileStore,
+    private val access: RootSessionAccessPolicy,
+    private val taskAccess: TaskAccess,
+    private val groups: HostedGroups,
+    private val transcriptsProvider: () -> SessionTranscriptCache,
     private val controller: WorkspaceTaskPreviewController,
     private val navigation: MobileNavigation,
     private val scheduleNavigation: ScheduleNavigation,
@@ -383,15 +388,15 @@ internal class RootActivityTaskPreviewOwner(
     private val hasPendingReview: () -> Boolean,
     private val entryMatchesCurrent: (DirectorySession) -> Boolean,
 ) {
-    private val uiAuth: Int = runtime.state.authGeneration
+    private val uiAuth: Int = state.authGeneration
 
     fun activityAvailable(): Boolean =
         isActivityPreviewAvailable(
-            taskAccessActive = runtime.taskAccess.active,
-            authGeneration = runtime.state.authGeneration,
+            taskAccessActive = taskAccess.active,
+            authGeneration = state.authGeneration,
             uiAuth = uiAuth,
-            directoryVerified = runtime.profiles.directoryVerified,
-            directoryDenied = runtime.profiles.directoryDenied,
+            directoryVerified = profiles.directoryVerified,
+            directoryDenied = profiles.directoryDenied,
             workspace = navigation.workspace,
             overlay = navigation.overlay,
             reviewActive = parity.review != null,
@@ -413,12 +418,12 @@ internal class RootActivityTaskPreviewOwner(
                 }
         if (hasPendingReview() || !current()) return
         if (target is InboxTarget.Prompt) {
-            val thread = runtime.taskAccess.resolve(target.location, sameTurn = true) ?: return
+            val thread = taskAccess.resolve(target.location, sameTurn = true) ?: return
             if (shouldReviewActivityPrompt(
                     target,
                     thread,
-                    runtime.taskAccess::sessionHidden,
-                    runtime.access::canListSessions,
+                    taskAccess::sessionHidden,
+                    access::canListSessions,
                 )
             ) {
                 resultCoordinator.reviewPrompt(target, thread)
@@ -430,10 +435,10 @@ internal class RootActivityTaskPreviewOwner(
                 target,
                 run != null,
                 navigation,
-                runtime.state,
-                runtime.taskAccess,
-                runtime.groups,
-                runtime.transcripts,
+                state,
+                taskAccess,
+                groups,
+                transcriptsProvider(),
                 ::current,
             ) { source ->
                 dispatchActivityPreviewEnter(
@@ -443,9 +448,9 @@ internal class RootActivityTaskPreviewOwner(
                     canLeave = { scheduleNavigation.canLeaveWorkspace() && scheduleNavigation.canLeavePane() },
                     openDirect = feedController.openDirect,
                     entryMatchesCurrent = entryMatchesCurrent,
-                    onRequestPrompt = { inboxState.requestPrompt(InboxTarget.Prompt(runtime.state.currentKey)) },
+                    onRequestPrompt = { inboxState.requestPrompt(InboxTarget.Prompt(state.currentKey)) },
                     openRoom = { feedController.openRoom(it) },
-                    currentHostedRoomKey = { runtime.state.current.hostedRoomKey },
+                    currentHostedRoomKey = { state.current.hostedRoomKey },
                     onRequestGroupAction = inboxState::requestGroupAction,
                 )
             },
@@ -459,10 +464,10 @@ internal class RootActivityTaskPreviewOwner(
             activityAvailable = activityAvailable(),
             currentFeed = currentFeed(),
             snapshotItems = resultAccess.taskSnapshot.items,
-            taskAccess = runtime.taskAccess,
+            taskAccess = taskAccess,
             onReviewTask = resultCoordinator::reviewTask,
             onPreviewTask = ::previewTask,
-            onHint = { runtime.state.hint = it },
+            onHint = { state.hint = it },
         )
     }
 

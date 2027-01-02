@@ -15,10 +15,12 @@ internal class ConversationTranscriptTarget(
 ) {
     private val original = TimelineLocation(session.key, null).boundTo(session)
 
+    fun matchesSession(current: SessionState): Boolean = current.hostedRoomKey == roomKey && original.belongsTo(current)
+
     fun canOpen(
         current: SessionState,
         pending: TranscriptRequest?,
-    ): Boolean = pending == null && current.hostedRoomKey == roomKey && original.belongsTo(current) && canRead()
+    ): Boolean = pending == null && matchesSession(current) && canRead()
 
     fun open(
         current: SessionState,
@@ -66,7 +68,7 @@ internal class TranscriptToolController(
 
     /** Share anchors from an already-verified message row may open directly while read access holds. */
     fun openShare(origin: ShareAnchor? = null): Boolean {
-        if (!isAvailable || !canRead()) return false
+        if (!isAvailable || !canRead() || (target != null && !target.matchesSession(currentSession()))) return false
         request = TranscriptRequest(tool = TranscriptTool.Share, origin = origin)
         return true
     }
@@ -97,7 +99,13 @@ internal class TranscriptToolController(
 
     /** Search triggered from a verified timeline or palette query when the current session remains readable. */
     fun openSearchQuery(initialQuery: String): Boolean {
-        if (initialQuery.isBlank() || !isAvailable || !canRead()) return false
+        if (initialQuery.isBlank() ||
+            !isAvailable ||
+            !canRead() ||
+            (target != null && !target.matchesSession(currentSession()))
+        ) {
+            return false
+        }
         request = TranscriptRequest(tool = TranscriptTool.Search, initialQuery = initialQuery)
         return true
     }
@@ -128,8 +136,6 @@ internal fun rememberTranscriptToolController(
     canRead: () -> Boolean,
     sharing: TranscriptSharing? = null,
 ): TranscriptToolController {
-    val latestCurrentSession by rememberUpdatedState(currentSession)
-    val latestCanRead by rememberUpdatedState(canRead)
     val latestSharing by rememberUpdatedState(sharing)
     return remember(
         session,
@@ -138,23 +144,32 @@ internal fun rememberTranscriptToolController(
         session.accessRevision,
         session.previewUnavailable,
         session.botProfile,
+        session.composerSlot,
         roomKey,
         transcriptBinding,
         transcriptAuth,
         transcriptAvailable,
     ) {
+        val lockedCanRead = canRead
+        val lockedCurrentSession = currentSession
         val available = transcriptAvailable && !session.previewUnavailable
         val target =
             if (available) {
-                ConversationTranscriptTarget(session, roomKey) { latestCanRead() }
+                ConversationTranscriptTarget(session, roomKey, lockedCanRead)
             } else {
                 null
             }
         TranscriptToolController(
             target = target,
-            currentSession = { latestCurrentSession() },
-            canRead = { latestCanRead() },
-            sharingProvider = { latestSharing },
+            currentSession = lockedCurrentSession,
+            canRead = lockedCanRead,
+            sharingProvider = {
+                if (lockedCanRead() && (target == null || target.matchesSession(lockedCurrentSession()))) {
+                    latestSharing
+                } else {
+                    null
+                }
+            },
             isAvailable = available,
         )
     }
@@ -295,19 +310,20 @@ internal fun resolveTranscriptAvailable(
 
 @Composable
 internal fun rememberRootTranscriptToolController(
-    runtime: RootAccountRuntime,
+    state: ChatState,
+    groups: HostedGroups,
+    access: RootSessionAccessPolicy,
+    historyLoader: SessionHistoryLoader,
     session: SessionState,
     currentRoom: HostedGroupRoom?,
     currentRoomSlot: String?,
     transcriptAvailable: Boolean,
 ): TranscriptToolController {
-    val state = runtime.state
-    val groups = runtime.groups
-    val access = runtime.access
-    val historyLoader = runtime.historyLoader
     val transcriptAuth = state.authGeneration
     val transcriptBinding = currentRoomSlot?.let(groups::attachmentScope)
     val transcriptRoomRead = currentRoom?.let(groups::captureRoomRead)
+    val lockedBotProfile = session.botProfile
+    val lockedComposerSlot = session.composerSlot
     return rememberTranscriptToolController(
         session = session,
         roomKey = currentRoom?.key,
@@ -318,6 +334,8 @@ internal fun rememberRootTranscriptToolController(
         canRead = {
             state.logged &&
                 state.authGeneration == transcriptAuth &&
+                session.botProfile == lockedBotProfile &&
+                session.composerSlot == lockedComposerSlot &&
                 access.canDisplayProfile(session.botProfile) &&
                 !access.isSessionDenied(session) &&
                 access.roomSlot(session)?.let(groups::attachmentScope) == transcriptBinding &&
@@ -346,22 +364,25 @@ internal fun HostedGroups.manageCapabilitiesIfVisible(
 internal fun buildRootStructuredActions(
     target: ActiveChatSessionTarget,
     state: ChatState,
+    groups: HostedGroups,
+    currentRoomSlot: String?,
+    roomProfile: String?,
     toolsEditable: Boolean,
     forkContext: String?,
-    canInviteGroup: Boolean,
-    canViewGroup: Boolean,
-    groupManage: HostedGroupManageCapabilities,
     destination: ReferenceTarget?,
     referenceControls: ConversationReferences,
     transcriptTools: TranscriptToolController,
     forkCoordinator: RootForkAndInquiryCoordinator,
     groupWorkgroup: GroupAndWorkgroupState,
     taskAccess: TaskAccess,
-    openInviteGroup: () -> Unit,
+    showMeeting: (WorkgroupOrigin, WorkgroupProposal?) -> Unit,
 ): List<ConversationAction> {
     val session = target.session
     val currentRoom = target.room
     val minimal = target.minimal
+    val canInviteGroup = session === state.composer && currentRoom?.created != true && !session.groupSending
+    val canViewGroup = currentRoom?.created == true
+    val groupManage = groups.manageCapabilitiesIfVisible(currentRoom, target::canDisplayProfileNow)
     val collaboration = if (!minimal && currentRoom == null && toolsEditable) taskAccess.locate(session) else null
     return buildConversationActions(
         transcriptAvailable = transcriptTools.isAvailable,
@@ -372,7 +393,19 @@ internal fun buildRootStructuredActions(
         groupManage = groupManage,
         onTranscriptTool = { tool -> transcriptTools.open(tool) },
         onOpenBranches = forkCoordinator::showForkComparison,
-        onInviteGroup = openInviteGroup,
+        onInviteGroup = {
+            if (target.canOpenManualGroupInviteNow(state, groups)) {
+                showMeeting(
+                    WorkgroupOrigin(
+                        "manual:$currentRoomSlot",
+                        roomProfile,
+                        excerpt = session.input,
+                        localFiles = session.draftAttachments,
+                    ),
+                    null,
+                )
+            }
+        },
         onViewGroup = groupWorkgroup::openMembers,
         onOpenGroupManage = groupWorkgroup::openGroupManage,
         onReview =

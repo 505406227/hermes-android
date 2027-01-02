@@ -1295,4 +1295,18 @@ internal class TurnDispatchController(
             })
         }
     }
+
+    fun sendGroup(
+        s: SessionState,
+        text: String,
+        files: List<ComposerAttachment>,
+        consumeDraft: Boolean,
+        finishEdit: (Boolean) -> Unit = {},
+    ): Boolean {
+        if (access.retired || !access.isLogged) {
+            finishEdit(false)
+            return false
+        }
+        return ports.sendGroup(s, text, files, consumeDraft, finishEdit)
+    }
 }

@@ -242,7 +242,9 @@ internal fun GuidanceDriver(host: GuidanceHost) {
 
 @Composable
 internal fun rememberRootGuidanceHost(
-    runtime: RootAccountRuntime,
+    state: ChatState,
+    profiles: BotProfileStore,
+    wave2: Wave2WorkspaceController,
     parity: ParityRootState,
     navigation: MobileNavigation,
     session: SessionState,
@@ -252,9 +254,6 @@ internal fun rememberRootGuidanceHost(
     inboxState: RootResultAndInboxState,
     hasPendingReview: () -> Boolean,
 ): GuidanceHost {
-    val state = runtime.state
-    val profiles = runtime.profiles
-    val wave2 = runtime.wave2
     val guideRequests by parity.serverRequestRouter.pendingRequests.collectAsState()
     val guideEligible by rememberUpdatedState<() -> Boolean> {
         state.logged &&

@@ -269,18 +269,20 @@ internal class FirstQuestionPlacementUi(
 @Composable
 internal fun evaluateFirstQuestionPlacement(
     sharedContent: SharedContentInbox?,
-    state: ChatState,
-    api: Api,
-    dashboardAccount: DashboardAccount?,
     dashboard: DashboardSessions,
-    accountInfo: AuthAccountInfo?,
-    profiles: BotProfileStore,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
     groups: HostedGroups,
-    access: RootSessionAccessPolicy,
+    accountInfo: AuthAccountInfo?,
     navigation: MobileNavigation,
     session: SessionState,
     currentRoom: HostedGroupRoom?,
 ): FirstQuestionPlacementUi {
+    val state = identity.state
+    val api = identity.api
+    val dashboardAccount = identity.dashboardAccount
+    val profiles = workspace.profiles
+    val access = workspace.access
     val firstQuestion = sharedContent?.batches?.firstOrNull { it.isFirstQuestion }
     val firstQuestionHost = rememberFirstQuestionPlacementState(firstQuestion, state.authGeneration)
     val shareLocale = LocalHermesLocale.current

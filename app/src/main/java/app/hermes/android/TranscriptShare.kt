@@ -585,19 +585,20 @@ internal fun ShareSelectionBar(
 
 internal fun buildTranscriptSharing(
     target: ActiveChatSessionTarget,
+    port: ChatReadingRestorePort,
     transcriptAvailable: Boolean,
     mayRead: Boolean,
-    state: ChatState,
-    api: Api,
-    groups: HostedGroups,
-    taskAccess: TaskAccess,
-    accountLibrary: AccountLibrary,
-    sprint: SprintWorkspaceController,
     transcriptTools: TranscriptToolController,
 ): TranscriptSharing? {
     if (!transcriptAvailable || target.minimal) return null
     val session = target.session
     val currentRoom = target.room
+    val state = port.state
+    val api = port.api
+    val groups = port.groups
+    val taskAccess = port.taskAccess
+    val accountLibrary = port.accountLibrary
+    val sprint = port.sprint
     val librarySessionId = session.historySessionId
     val libraryProfile = session.botProfile
     val historyEpoch = session.historyEpoch

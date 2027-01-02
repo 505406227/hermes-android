@@ -1028,6 +1028,14 @@ internal class TurnOrchestrator(
         rememberInput: Boolean = false,
     ) = dispatch.send(s, text, fromEditor, rememberInput)
 
+    fun sendGroup(
+        s: SessionState,
+        text: String,
+        files: List<ComposerAttachment>,
+        consumeDraft: Boolean,
+        finishEdit: (Boolean) -> Unit = {},
+    ): Boolean = dispatch.sendGroup(s, text, files, consumeDraft, finishEdit)
+
     fun stop(
         s: SessionState,
         turn: LiveTurn,

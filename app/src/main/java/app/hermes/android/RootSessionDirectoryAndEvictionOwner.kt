@@ -13,7 +13,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateMap
@@ -28,7 +27,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.coroutineContext
 
 /** Snapshot of dynamic Root-level values consumed by directory polling, capability refresh, and observation. */
@@ -415,7 +413,7 @@ private fun sessionAliasesFor(
 internal class SessionEvictionCoordinator(
     private val state: ChatState,
     private val api: Api,
-    private val accountKey: String,
+    internal val accountKey: String,
     private val profilesState: State<BotProfileStore>,
     private val sprintState: State<SprintWorkspaceController>,
     private val wave2State: State<Wave2WorkspaceController>,
@@ -596,8 +594,8 @@ internal class SessionDirectoryObservationOwner internal constructor(
     private val depsState: State<DirectoryObservationDeps>,
     private val environmentState: State<RootDirectoryEnvironment>,
     private val onUnauthorizedState: State<(Int) -> Unit>,
-    private val handlesRef: AtomicReference<DirectoryObservationHandles>,
-    private val directoryPollingRef: AtomicReference<DirectoryPolling>,
+    private val handlesState: State<DirectoryObservationHandles>,
+    private val directoryPollingState: State<DirectoryPolling>,
     private val visibleWindow: VisibleSessionWindow,
 ) {
     private val profilesRefresh = ProfilesDirectoryRefreshState()
@@ -635,28 +633,28 @@ internal class SessionDirectoryObservationOwner internal constructor(
     }
 
     val activeProfiles: SnapshotStateMap<String?, Boolean>
-        get() = handlesRef.get().activeProfiles
+        get() = handlesState.value.activeProfiles
 
     val directoryRouter: DirectorySessionRouter
-        get() = handlesRef.get().directoryRouter
+        get() = handlesState.value.directoryRouter
 
     val artifactReconciler: SessionArtifactReconciler
-        get() = handlesRef.get().artifactReconciler
+        get() = handlesState.value.artifactReconciler
 
     val observationCoordinator: SessionObservationCoordinator
-        get() = handlesRef.get().observationCoordinator
+        get() = handlesState.value.observationCoordinator
 
     val historyLoader: SessionHistoryLoader
-        get() = handlesRef.get().historyLoader
+        get() = handlesState.value.historyLoader
 
     val directoryPolling: DirectoryPolling
-        get() = directoryPollingRef.get()
+        get() = directoryPollingState.value
 
     val referenceAccess: ReferenceAccess
-        get() = handlesRef.get().referenceAccess
+        get() = handlesState.value.referenceAccess
 
     val foregroundReplies: ForegroundVoiceReplies
-        get() = handlesRef.get().foregroundReplies
+        get() = handlesState.value.foregroundReplies
 
     val transcripts: SessionTranscriptCache
         get() = historyLoader.transcripts
@@ -904,6 +902,40 @@ internal class SessionDirectoryObservationOwner internal constructor(
         val cleared = observed.reconcileActivitySnapshot(directoryRouter::identityIndex, ::canObserve, fullDirectory)
         if (cleared.isNotEmpty()) depsState.value.persistence.persist()
         for (session in cleared) historyLoader.requestSessionHistory(session)
+    }
+
+    fun confirmSessionAvailable(sid: String) = eviction.onSessionAvailable(sid)
+
+    fun evictDeletedSessions(
+        profile: String,
+        deletedIds: Set<String>,
+        onNewChat: () -> Unit,
+    ) {
+        val deps = depsState.value
+        val stores = eviction.currentStores
+        evictDeletedRootSessions(
+            profile = profile,
+            deletedIds = deletedIds,
+            accountKey = eviction.accountKey,
+            serverOrigin = api.origin.toString(),
+            state = state,
+            localSearch = deps.localSearch,
+            historyLoader = historyLoader,
+            sprint = deps.sprint,
+            organization = stores.organization,
+            resultInbox = stores.resultInbox,
+            archives = stores.archives,
+            readingPositions = stores.readingPositions,
+            wave2 = deps.wave2,
+            artifactTracker = stores.artifactTracker,
+            directoryPolling = directoryPolling,
+            persistence = deps.persistence,
+            currentForkChildKeys = { forkChildKeysFor(state, depsState.value.sprint) },
+            currentForkParentMap = { forkParentMapFor(state, depsState.value.sprint) },
+            currentArchivedEntries = ::currentArchivedEntries,
+            clearSearchMatchesForKeys = eviction::clearSearchMatches,
+            onNewChat = onNewChat,
+        )
     }
 
     fun evictUnavailablePhysicalSession(sid: String) {
@@ -1355,16 +1387,11 @@ internal class SessionDirectoryObservationOwner internal constructor(
     }
 }
 
-internal class SessionDirectoryObservationBinding(
-    val owner: SessionDirectoryObservationOwner,
-    val directoryPolling: DirectoryPolling,
-    val handles: DirectoryObservationHandles,
-)
-
 @Composable
 internal fun rememberSessionDirectoryObservationOwner(
     state: ChatState,
     api: Api,
+    scope: CoroutineScope,
     profiles: BotProfileStore,
     accountKey: String,
     sprint: SprintWorkspaceController,
@@ -1377,9 +1404,8 @@ internal fun rememberSessionDirectoryObservationOwner(
     eviction: SessionEvictionCoordinator,
     environment: RootDirectoryEnvironment,
     onUnauthorized: (Int) -> Unit,
-): SessionDirectoryObservationBinding {
+): SessionDirectoryObservationOwner {
     val ctx: Context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val depsState =
         rememberUpdatedState(
             DirectoryObservationDeps(
@@ -1558,11 +1584,7 @@ internal fun rememberSessionDirectoryObservationOwner(
                 }
             }
         }
-    val directoryPollingRef =
-        remember(state, api, accountKey, state.authGeneration, eviction) {
-            AtomicReference(directoryPolling)
-        }
-    SideEffect { directoryPollingRef.set(directoryPolling) }
+    val directoryPollingState = rememberUpdatedState(directoryPolling)
 
     val referenceAuth = state.authGeneration
     val referenceAccess =
@@ -1621,11 +1643,7 @@ internal fun rememberSessionDirectoryObservationOwner(
                 foregroundReplies = foregroundReplies,
             )
         }
-    val handlesRef =
-        remember(state, api, accountKey, state.authGeneration, eviction) {
-            AtomicReference(handles)
-        }
-    SideEffect { handlesRef.set(handles) }
+    val handlesState = rememberUpdatedState(handles)
 
     val owner =
         remember(state, api, accountKey, state.authGeneration, eviction) {
@@ -1637,18 +1655,14 @@ internal fun rememberSessionDirectoryObservationOwner(
                 depsState = depsState,
                 environmentState = environmentState,
                 onUnauthorizedState = onUnauthorizedState,
-                handlesRef = handlesRef,
-                directoryPollingRef = directoryPollingRef,
+                handlesState = handlesState,
+                directoryPollingState = directoryPollingState,
                 visibleWindow = visibleWindow,
             )
         }
     SideEffect { owner.bindProfiles(profiles) }
     ownerRef[0] = owner
-    return SessionDirectoryObservationBinding(
-        owner = owner,
-        directoryPolling = directoryPolling,
-        handles = handles,
-    )
+    return owner
 }
 
 /**

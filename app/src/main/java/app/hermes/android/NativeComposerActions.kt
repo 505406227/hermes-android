@@ -1,6 +1,5 @@
 package app.hermes.android
 
-import android.content.SharedPreferences
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -250,71 +249,84 @@ internal fun isNativeComposerTargetCurrent(
 
 @Composable
 internal fun rememberComposerActions(
-    controller: SprintWorkspaceController,
-    access: TaskAccess,
-    wave: Wave2WorkspaceController,
-    session: SessionState,
-    state: ChatState,
-    profile: String? = null,
-    auth: Int,
-    prefs: SharedPreferences,
-    identity: String,
-    store: ComposerAttachmentStore,
-    onUnauthorized: (Int) -> Unit,
-    features: () -> HermesFeatures,
+    target: ActiveChatSessionTarget,
+    port: ChatInputTaskPort,
+    navigation: MobileNavigation,
+    attachmentIntake: AttachmentIntake,
+    turnCommands: RootTurnCommands,
     canReview: () -> Boolean,
-    follow: () -> Unit,
-    refreshHistory: () -> Unit,
-    current: () -> Boolean,
-    enabled: Boolean = true,
-    guardTargetDenied: ((SessionState) -> Boolean)? = null,
 ): NativeComposerActions? {
-    if (!enabled || profile == null) return null
-    val isCurrent by rememberUpdatedState(current)
-    val latestFeatures by rememberUpdatedState(features)
+    val session = target.session
+    val profile = target.profile
+    val lockedTarget = target
+    val latestGroups by rememberUpdatedState(port.groups)
+    val latestNavigation by rememberUpdatedState(navigation)
+    val latestAttachmentIntake by rememberUpdatedState(attachmentIntake)
     val canUseReview by rememberUpdatedState(canReview)
-    val followUp by rememberUpdatedState(follow)
-    val refresh by rememberUpdatedState(refreshHistory)
-    val targetDenied by rememberUpdatedState(guardTargetDenied)
+    val latestFeatures by rememberUpdatedState(port.wave2.hermesFeatures(port.api))
+    val latestMinimal by rememberUpdatedState(target.minimal)
+    if (!lockedTarget.canEnableNativeActions || profile == null) return null
+    val identity = port.dashboardAccount?.storage?.identity ?: port.accountKey
     return remember(
-        controller,
-        access,
-        wave,
+        port,
+        port.sprint,
+        port.taskAccess,
+        port.wave2,
         session,
         profile,
-        state,
-        auth,
+        port.state,
+        lockedTarget.capturedAuth,
         session.sessionId,
-        session.accessRevision,
+        lockedTarget.sessionBotProfile,
+        lockedTarget.composerSlot,
+        lockedTarget.roomSlot,
+        lockedTarget.room?.key,
+        lockedTarget.accessRevision,
         identity,
-        controller.captureSessionEpoch(session.key),
-        controller.captureProfileEpoch(profile),
+        turnCommands,
+        port.sprint.captureSessionEpoch(session.key),
+        port.sprint.captureProfileEpoch(profile),
     ) {
         val owner =
-            SessionActionOwner(controller, session, profile, auth, prefs, onUnauthorized) {
-                isCurrent()
+            SessionActionOwner(
+                port.sprint,
+                session,
+                profile,
+                lockedTarget.capturedAuth,
+                port.prefs,
+                port::onUnauthorized,
+            ) {
+                lockedTarget.isLockedTargetCurrent(latestGroups) &&
+                    !latestMinimal &&
+                    isPrivateAuthorityContract(port.chatContracts[profile]) &&
+                    lockedTarget.canRunNativeComposerActionNow(
+                        state = port.state,
+                        sprint = port.sprint,
+                        navigation = latestNavigation,
+                        attachmentIntake = latestAttachmentIntake,
+                        groups = latestGroups,
+                    )
             }
         NativeComposerActions(
             owner,
-            access,
-            state,
+            port.taskAccess,
+            port.state,
             NativeUploadOwner(identity, profile),
-            store,
-            controller,
-            wave,
-            onUnauthorized,
-            { canUseReview() },
+            port.attachmentStore,
+            port.sprint,
+            port.wave2,
+            port::onUnauthorized,
+            { owner.allowed() && canUseReview() },
             {
-                val denyCheck = targetDenied
-                if (denyCheck == null || isNativeComposerTargetCurrent(state, session, denyCheck)) {
-                    followUp()
+                if (owner.allowed()) {
+                    port.historyLoader.requestSessionHistory(session, force = true)
+                    turnCommands.observeDirectorySession(session)
                 }
             },
-            features = { latestFeatures() },
+            features = { latestFeatures },
             refreshHistory = {
-                val denyCheck = targetDenied
-                if (denyCheck == null || isNativeComposerTargetCurrent(state, session, denyCheck)) {
-                    refresh()
+                if (owner.allowed()) {
+                    port.historyLoader.requestSessionHistory(session, force = true)
                 }
             },
         )

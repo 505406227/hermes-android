@@ -130,63 +130,58 @@ internal class ConversationReferences(
 @Composable
 internal fun rememberBoundConversationReferences(
     target: ActiveChatSessionTarget,
-    referenceAccess: ReferenceAccess,
-    state: ChatState,
-    toolsEditable: Boolean,
-    chatContracts: Map<String, NativeChatContract>,
+    port: ChatInputTaskPort,
     navigation: MobileNavigation,
-    taskAccess: TaskAccess,
     sessionNavigation: SessionNavigationCoordinator,
-    handle401: (Int) -> Unit,
 ): Pair<ReferenceTarget?, ConversationReferences> {
     val session = target.session
     val uiAuth = target.capturedAuth
     val minimal = target.minimal
     val destination =
         if (target.room == null &&
-            toolsEditable &&
+            target.toolsEditable &&
             target.isVerifiedProfileNow(session.botProfile) &&
-            chatContracts[session.botProfile] != NativeChatContract.PlainDesktop
+            port.chatContracts[session.botProfile] != NativeChatContract.PlainDesktop
         ) {
-            session.referenceDestination(state.directory)
+            session.referenceDestination(port.state.directory)
         } else {
             null
         }
     val controls =
         remember(
-            referenceAccess,
+            port.referenceAccess,
             session,
             destination,
             uiAuth,
             minimal,
             session.historyEpoch,
             session.accessRevision,
-            session.botProfile?.let(taskAccess::owner),
+            session.botProfile?.let(port.taskAccess::owner),
         ) {
             val binding = TimelineLocation(session.key, null).boundTo(session)
-            val authority = taskAccess.locate(session)
+            val authority = port.taskAccess.locate(session)
             ConversationReferences(
                 session,
                 destination,
-                referenceAccess,
+                port.referenceAccess,
                 current = {
                     target.isCurrent() &&
                         navigation.page == HomePage.Chat &&
                         navigation.workspace == null &&
                         binding.belongsTo(session) &&
-                        target.ownsTask(taskAccess, authority) &&
+                        target.ownsTask(port.taskAccess, authority) &&
                         target.canEditTargetNow(session) &&
-                        (destination == null || session.referenceDestination(state.directory) == destination)
+                        (destination == null || session.referenceDestination(port.state.directory) == destination)
                 },
-                unauthorized = { handle401(uiAuth) },
+                unauthorized = { port.onUnauthorized(uiAuth) },
                 openSource = { owner, id ->
-                    if (target.canDisplayProfileNow(owner) && !taskAccess.sessionHidden(owner, id)) {
+                    if (target.canDisplayProfileNow(owner) && !port.taskAccess.sessionHidden(owner, id)) {
                         sessionNavigation.openWorkspaceSession(id, profile = owner)
                     }
                 },
             )
         }
-    if (!minimal) ReferenceDialogs(controls, referenceAccess)
+    if (!minimal) ReferenceDialogs(controls, port.referenceAccess)
     return destination to controls
 }
 

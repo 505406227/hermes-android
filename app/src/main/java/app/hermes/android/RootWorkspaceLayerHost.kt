@@ -94,7 +94,12 @@ internal fun canOpenTeammateTarget(
 
 @Composable
 internal fun RootWorkspaceLayerHost(
-    runtime: RootAccountRuntime,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    directory: DirectoryReadHandle,
+    collaboration: CollaborationStoresHandle,
+    botCreator: DashboardBotCreator,
+    accountSwitch: RootAccountSwitchCoordinator,
     navigation: MobileNavigation,
     scheduleNavigation: ScheduleNavigation,
     sessionNavigation: SessionNavigationCoordinator,
@@ -115,7 +120,7 @@ internal fun RootWorkspaceLayerHost(
     homeState: SaveableStateHolder,
     directoryContent: @Composable (HomeTab) -> Unit,
 ) {
-    val settingsHomeScroll = key(runtime.accountKey, runtime.state.authGeneration) { rememberScrollState() }
+    val settingsHomeScroll = key(identity.accountKey, identity.state.authGeneration) { rememberScrollState() }
     WorkspaceLayer(
         navigation.workspace,
         onClose = {
@@ -123,16 +128,15 @@ internal fun RootWorkspaceLayerHost(
         },
     ) { page ->
         val sourceProfile = workspaceSourceProfile(page)
-        if (sourceProfile != null && !runtime.access.canDisplayProfile(sourceProfile)) {
+        if (sourceProfile != null && !workspace.access.canDisplayProfile(sourceProfile)) {
             LaunchedEffect(page) { navigation.workspace = null }
             return@WorkspaceLayer
         }
         when (page) {
             is HermesWorkspace.Directory ->
                 CompositionLocalProvider(
-                    LocalShelfForkKeys provides runtime.access.currentForkChildKeys(runtime.forkLinks),
+                    LocalShelfForkKeys provides workspace.access.currentForkChildKeys(directory.environment.forkLinks),
                     LocalWebPreviewHost provides parity.webPreviewHost,
-                    LocalSubagentControlClient provides runtime.subagentControlClient,
                     LocalApprovalJobSelectionStore provides approvalJobSelections,
                 ) {
                     homeState.SaveableStateProvider("directory:${page.tab.name}") { directoryContent(page.tab) }
@@ -141,13 +145,15 @@ internal fun RootWorkspaceLayerHost(
                 CompositionLocalProvider(
                     LocalCapabilityManagementClient provides parity.capabilityClient,
                     LocalMemoryEditorClient provides parity.memoryClient,
-                    LocalAgentDistributionClient provides runtime.agentDistributionClient,
-                    LocalBotProfileClient provides runtime.botProfileClient,
                     LocalAgentQuickPanelActions provides agentActions,
                 ) {
                     RootSettingsWorkspacePage(
                         page = page,
-                        runtime = runtime,
+                        identity = identity,
+                        workspace = workspace,
+                        directory = directory,
+                        botCreator = botCreator,
+                        accountSwitch = accountSwitch,
                         navigation = navigation,
                         sessionNavigation = sessionNavigation,
                         displaySettings = displaySettings,
@@ -165,7 +171,11 @@ internal fun RootWorkspaceLayerHost(
             is HermesWorkspace.Library ->
                 RootLibraryWorkspacePage(
                     page = page,
-                    runtime = runtime,
+                    state = identity.state,
+                    taskAccess = workspace.taskAccess,
+                    accountLibrary = collaboration.accountLibrary,
+                    wave2 = workspace.wave2,
+                    onPullDirectory = { directory.directoryOwner.directoryPolling.pull() },
                     libraryActions = libraryActions,
                     navigation = navigation,
                     homeState = homeState,
@@ -173,7 +183,10 @@ internal fun RootWorkspaceLayerHost(
             is HermesWorkspace.Schedule ->
                 RootScheduleWorkspacePage(
                     page = page,
-                    runtime = runtime,
+                    identity = identity,
+                    workspace = workspace,
+                    groups = collaboration.groups,
+                    scheduledDrafts = collaboration.scheduledDrafts,
                     navigation = navigation,
                     scheduleNavigation = scheduleNavigation,
                     openScheduledInquiry = openScheduledInquiry,
@@ -181,7 +194,10 @@ internal fun RootWorkspaceLayerHost(
             is HermesWorkspace.Plans ->
                 RootPlansWorkspacePage(
                     page = page,
-                    runtime = runtime,
+                    identity = identity,
+                    workspaces = workspace.workspaces,
+                    localSearch = directory.localSearch,
+                    onUnauthorized = workspace.lifecycle::handle401,
                     navigation = navigation,
                     sessionNavigation = sessionNavigation,
                     planSubmitter = planSubmitter,

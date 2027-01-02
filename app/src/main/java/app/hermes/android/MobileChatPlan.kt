@@ -2,7 +2,9 @@ package app.hermes.android
 
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
-import kotlinx.coroutines.CoroutineScope
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 
@@ -211,68 +213,67 @@ internal fun showMobileActionNoticeIfLogged(
     if (state.logged) state.hint = notice
 }
 
-internal fun planRootMobileActionChat(
-    dashboardAccount: DashboardAccount?,
-    profile: String,
-    newChat: Boolean,
+@Composable
+internal fun rememberRootMobileActionChat(
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    groups: HostedGroups,
     navigation: MobileNavigation,
     parity: ParityRootState,
     inboxState: RootResultAndInboxState,
-    state: ChatState,
-    profiles: BotProfileStore,
-    sprint: SprintWorkspaceController,
-    groups: HostedGroups,
-    botPreferences: BotProfilePreferences,
-    persistence: WorkspacePersistenceCoordinator,
-    wave2: Wave2WorkspaceController,
     drawer: DrawerState,
-    scope: CoroutineScope,
-    canEditTarget: (SessionState) -> Boolean,
-    isSessionDenied: (SessionState) -> Boolean,
     revealDestinationChat: () -> Unit,
-): MobileChatPlan? {
-    val owner = dashboardAccount ?: return null
-    val host = MobileActionHost.capture(navigation, profile) ?: return null
+): MobileActionChat? {
+    val state = identity.state
+    val dashboardAccount = identity.dashboardAccount
+    val latestRevealDestinationChat by rememberUpdatedState(revealDestinationChat)
+    return rememberMobileActionChat(
+        dashboardAccount,
+        notice = { showMobileActionNoticeIfLogged(state, it) },
+    ) { profile, newChat ->
+        val owner = dashboardAccount ?: return@rememberMobileActionChat null
+        val host = MobileActionHost.capture(navigation, profile) ?: return@rememberMobileActionChat null
 
-    fun noBlockingModal(): Boolean =
-        hasNoBlockingMobileModal(
-            paletteVisible = parity.commandPaletteController.visible,
-            hasReview = parity.review != null,
-            hasStopRequest = parity.stopRequest != null,
-            showResults = inboxState.showResults,
-            hasOpenResult = inboxState.openResult != null,
-        )
-    return planMobileChat(
-        owner,
-        profile,
-        newChat,
-        state,
-        profiles,
-        sprint,
-        inHost = { host.matches(navigation) && noBlockingModal() },
-        inChat = {
-            navigation.workspace == null &&
-                navigation.page == HomePage.Chat &&
-                navigation.overlay == null &&
-                noBlockingModal()
-        },
-        privateSession = {
-            canEditTarget(it) &&
-                !isSessionDenied(it) &&
-                groups.roomForDraft(it.composerSlot) == null
-        },
-        privateDraft = { groups.roomForDraft(state.privateDraftSlot(profile)) == null },
-    ) {
-        if (!host.matches(navigation)) return@planMobileChat
-        if (host is MobileActionHost.GrantsPage) {
-            if (!navigation.closeMatchingOverlay(host.page)) return@planMobileChat
+        fun noBlockingModal(): Boolean =
+            hasNoBlockingMobileModal(
+                paletteVisible = parity.commandPaletteController.visible,
+                hasReview = parity.review != null,
+                hasStopRequest = parity.stopRequest != null,
+                showResults = inboxState.showResults,
+                hasOpenResult = inboxState.openResult != null,
+            )
+        planMobileChat(
+            owner,
+            profile,
+            newChat,
+            state,
+            workspace.profiles,
+            workspace.sprint,
+            inHost = { host.matches(navigation) && noBlockingModal() },
+            inChat = {
+                navigation.workspace == null &&
+                    navigation.page == HomePage.Chat &&
+                    navigation.overlay == null &&
+                    noBlockingModal()
+            },
+            privateSession = {
+                workspace.access.canEditTarget(it) &&
+                    !workspace.access.isSessionDenied(it) &&
+                    groups.roomForDraft(it.composerSlot) == null
+            },
+            privateDraft = { groups.roomForDraft(state.privateDraftSlot(profile)) == null },
+        ) {
+            if (!host.matches(navigation)) return@planMobileChat
+            if (host is MobileActionHost.GrantsPage) {
+                if (!navigation.closeMatchingOverlay(host.page)) return@planMobileChat
+            }
+            identity.botPreferences.select(profile)
+            workspace.persistence.persist()
+            workspace.wave2.closeSplit()
+            if (drawer.currentValue != DrawerValue.Closed || drawer.targetValue != DrawerValue.Closed) {
+                identity.scope.launch(start = CoroutineStart.UNDISPATCHED) { drawer.snapTo(DrawerValue.Closed) }
+            }
+            latestRevealDestinationChat()
         }
-        botPreferences.select(profile)
-        persistence.persist()
-        wave2.closeSplit()
-        if (drawer.currentValue != DrawerValue.Closed || drawer.targetValue != DrawerValue.Closed) {
-            scope.launch(start = CoroutineStart.UNDISPATCHED) { drawer.snapTo(DrawerValue.Closed) }
-        }
-        revealDestinationChat()
     }
 }

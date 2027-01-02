@@ -315,6 +315,7 @@ internal fun rememberRootSearchNavigationState(
 
 @Stable
 internal class RootSearchNavigationHost(
+    internal val searchState: RootSearchNavigationState,
     val sessionQuery: SessionQueryScope,
     val earlierSearchController: EarlierMessageSearchController,
     val earlierFetcher: EarlierHistoryPageFetcher,
@@ -386,29 +387,32 @@ internal fun RootTopSearchDropdownHost(
 @Composable
 internal fun rememberRootSearchNavigationHost(
     searchState: RootSearchNavigationState,
-    api: Api,
-    accountKey: String,
-    state: ChatState,
-    scope: CoroutineScope,
-    profiles: BotProfileStore,
-    sprint: SprintWorkspaceController,
-    taskAccess: TaskAccess,
-    historyLoader: SessionHistoryLoader,
-    localSearch: LocalSessionSearch,
-    directoryRouter: DirectorySessionRouter,
-    routes: List<String>,
-    verifiedRoutes: List<String>,
-    networkOnline: Boolean,
-    networkRestricted: Boolean,
-    instanceUsesRoute: Boolean,
-    networkEpoch: Long,
-    canListSessions: (String?) -> Boolean,
-    selectDirectorySession: (DirectorySession, Boolean) -> Unit,
-    sessionOpener: WorkspaceSessionOpener,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    directory: DirectoryReadHandle,
+    sessionNavigation: SessionNavigationCoordinator,
+    inboxState: RootResultAndInboxState,
     revealDestinationChat: () -> Unit,
-    requestLocation: (TimelineLocation?) -> Unit,
-    handle401: (Int) -> Unit,
 ): RootSearchNavigationHost {
+    val api = identity.api
+    val accountKey = identity.accountKey
+    val state = identity.state
+    val scope = identity.scope
+    val profiles = workspace.profiles
+    val sprint = workspace.sprint
+    val taskAccess = workspace.taskAccess
+    val historyLoader = directory.directoryOwner.historyLoader
+    val localSearch = directory.localSearch
+    val directoryRouter = directory.directoryOwner.directoryRouter
+    val routes = workspace.access.routes
+    val verifiedRoutes = workspace.access.verifiedRoutes
+    val networkRoute = directory.environment.networkRoute
+    val networkOnline = networkRoute.networkOnline
+    val networkRestricted = networkRoute.networkRestricted
+    val instanceUsesRoute = networkRoute.instanceUsesRoute
+    val networkEpoch = networkRoute.networkEpoch
+    val canListSessions: (String?) -> Boolean = workspace.access::canListSessions
+    val handle401: (Int) -> Unit = workspace.lifecycle::handle401
     val searchNetwork = if (instanceUsesRoute) networkEpoch else 0L
     val searchReaders = routes.mapNotNull { taskAccess.owner(it) }
     val searchTargets =
@@ -525,7 +529,7 @@ internal fun rememberRootSearchNavigationHost(
 
     fun openRemoteSearchResult(hit: RemoteSessionSearchHit) {
         if (!sessionQuery.canRead(hit) || !canListSessions(hit.profile)) return
-        sessionOpener.openSession(
+        sessionNavigation.openSession(
             id = hit.sessionId,
             profile = hit.profile,
             sourceHint = hit.source,
@@ -546,7 +550,7 @@ internal fun rememberRootSearchNavigationHost(
         if (!canListSessions(hitProfile) || !sessionQuery.canRead(hit) || !canStillList()) return
         searchState.clearCachedLocation()
         val destination = index.normalizedForRouting(hit.entry)
-        selectDirectorySession(destination, destination.archived)
+        sessionNavigation.selectDirectorySession(destination, skipObserve = destination.archived)
         val target = state.current
         if (target.botProfile != hitProfile || !sessionQuery.canRead(hit) || !canStillList()) return
         val request = TimelineLocation(target.key, hit.messageId).boundTo(target)
@@ -582,7 +586,7 @@ internal fun rememberRootSearchNavigationHost(
                     },
                     canStillList = canStillList,
                 )
-                requestLocation(target.locateHistoryRow(msgId))
+                inboxState.requestLocation(target.locateHistoryRow(msgId))
             } else if (match != null) {
                 val resolved =
                     state.sessions.values.firstNotNullOfOrNull { candidate ->
@@ -611,6 +615,7 @@ internal fun rememberRootSearchNavigationHost(
     }
 
     return RootSearchNavigationHost(
+        searchState = searchState,
         sessionQuery = sessionQuery,
         earlierSearchController = earlierSearchController,
         earlierFetcher = earlierFetcher,

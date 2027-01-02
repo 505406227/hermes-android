@@ -3,7 +3,10 @@ package app.hermes.android
 import android.content.Context
 import android.content.res.Resources
 import androidx.annotation.StringRes
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -14,6 +17,7 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import kotlinx.coroutines.launch
 
 internal enum class LogicalKey {
     K,
@@ -523,4 +527,62 @@ internal fun handleChatExternalShortcut(
     } else {
         performAction()
     }
+}
+
+@Composable
+internal fun Modifier.chatExternalKeyboardShortcuts(
+    target: ActiveChatSessionTarget,
+    activity: MainActivity,
+    homeNav: RootHomeNavigationOwner,
+    port: ChatInputTaskPort,
+    transcriptTools: TranscriptToolController,
+    authorizedBots: List<Pair<String, String>>,
+    openSidebar: () -> Unit,
+    hasPendingReview: () -> Boolean,
+): Modifier {
+    val shortcutLocale by rememberUpdatedState(LocalHermesLocale.current)
+    val latestAuthorizedBots by rememberUpdatedState(authorizedBots)
+    val latestOpenSidebar by rememberUpdatedState(openSidebar)
+    val latestHasPendingReview by rememberUpdatedState(hasPendingReview)
+    return hermesExternalKeyboardShortcuts(
+        onAction = { action ->
+            handleChatExternalShortcut(
+                action = action,
+                context = activity,
+                shortcutLocale = shortcutLocale,
+                state = port.state,
+                session = target.session,
+                uiAuth = target.capturedAuth,
+                minimal = target.minimal,
+                drawerOpen = homeNav.drawer.isOpen,
+                hasPendingReview = latestHasPendingReview(),
+                chatOwnsKeyboard =
+                    homeNav.chatOwnsKeyboard(
+                        target.capturedAuth,
+                        target.session,
+                        latestHasPendingReview,
+                    ),
+                authorizedBots = latestAuthorizedBots,
+                profiles = port.profiles,
+                parity = homeNav.parity,
+                taskAccess = port.taskAccess,
+                navigation = homeNav.navigation,
+                transcriptTools = transcriptTools,
+                onCloseDrawer = {
+                    if (target.isAuthCurrent()) {
+                        port.scope.launch { homeNav.drawer.close() }
+                    }
+                },
+                onToggleSidebar = { homeNav.toggleSidebar(latestOpenSidebar) },
+                onNewChat = homeNav.sessionNavigation::newChat,
+                onOpenSettings = { homeNav.navigateTab(HomeTab.Management) },
+                onOpenBotDraft = { botProfile, auth ->
+                    if (target.isAuthCurrent() && auth == target.capturedAuth) {
+                        homeNav.sessionNavigation.openBotDraft(botProfile, auth)
+                    }
+                },
+                inStandardMode = homeNav::inStandardMode,
+            )
+        },
+    )
 }

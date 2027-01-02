@@ -103,47 +103,52 @@ internal fun buildColdStartRestoreCoordinator(
  */
 @Composable
 internal fun rememberRootColdStartRestore(
-    runtime: RootAccountRuntime,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    directoryOwner: SessionDirectoryObservationOwner,
+    groups: HostedGroups,
     turnCommands: RootTurnCommands,
 ): ColdStartRestoreCoordinator {
-    val latestRuntime by rememberUpdatedState(runtime)
+    val latestWorkspace by rememberUpdatedState(workspace)
+    val latestDirectoryOwner by rememberUpdatedState(directoryOwner)
     val latestTurnCommands by rememberUpdatedState(turnCommands)
 
     return remember(
-        runtime.prefs,
-        runtime.accountKey,
-        runtime.state,
-        runtime.scope,
-        runtime.persistence,
-        runtime.directoryOwner.historyLoader,
-        runtime.directoryOwner.observationCoordinator,
-        runtime.groups,
-        runtime.sprint,
+        identity.prefs,
+        identity.accountKey,
+        identity.state,
+        identity.scope,
+        workspace.persistence,
+        directoryOwner.historyLoader,
+        directoryOwner.observationCoordinator,
+        groups,
+        workspace.sprint,
     ) {
         buildColdStartRestoreCoordinator(
-            prefs = runtime.prefs,
-            accountKey = runtime.accountKey,
-            state = runtime.state,
-            scope = runtime.scope,
-            persistence = runtime.persistence,
-            historyLoader = runtime.directoryOwner.historyLoader,
-            observationCoordinator = runtime.directoryOwner.observationCoordinator,
-            bindGroup = runtime.groups::bind,
-            roomForDraft = runtime.groups::roomForDraft,
+            prefs = identity.prefs,
+            accountKey = identity.accountKey,
+            state = identity.state,
+            scope = identity.scope,
+            persistence = workspace.persistence,
+            historyLoader = directoryOwner.historyLoader,
+            observationCoordinator = directoryOwner.observationCoordinator,
+            bindGroup = groups::bind,
+            roomForDraft = groups::roomForDraft,
             isPhysicalSessionDenied = { profile, sessionId ->
-                runtime.sprint.isPhysicalSessionDenied(profile, sessionId)
+                workspace.sprint.isPhysicalSessionDenied(profile, sessionId)
             },
-            isSessionDenied = { latestRuntime.access.isSessionDenied(it) },
+            isSessionDenied = { latestWorkspace.access.isSessionDenied(it) },
             awaitingVerification = { session ->
-                latestRuntime.profiles.awaitingDirectoryCheck || latestRuntime.personalAccess.awaitingRecovery(session)
+                latestWorkspace.profiles.awaitingDirectoryCheck ||
+                    latestWorkspace.personalAccess.awaitingRecovery(session)
             },
-            crossesForkBoundary = { latestRuntime.access.crossesForkBoundary(it) },
-            canDisplayProfile = { latestRuntime.access.canDisplayProfile(it) },
-            canChat = { latestRuntime.access.canChat(it) },
-            nextRoute = { latestRuntime.access.nextRoute() },
-            hydrateReadingPosition = { s, touch -> latestRuntime.access.hydrateReadingPosition(s, touch) },
-            touchReadingPosition = { latestRuntime.access.touchReadingPosition(it) },
-            watchSubagents = { latestRuntime.directoryOwner.watchSubagents(it) },
+            crossesForkBoundary = { latestWorkspace.access.crossesForkBoundary(it) },
+            canDisplayProfile = { latestWorkspace.access.canDisplayProfile(it) },
+            canChat = { latestWorkspace.access.canChat(it) },
+            nextRoute = { latestWorkspace.access.nextRoute() },
+            hydrateReadingPosition = { s, touch -> latestWorkspace.access.hydrateReadingPosition(s, touch) },
+            touchReadingPosition = { latestWorkspace.access.touchReadingPosition(it) },
+            watchSubagents = { latestDirectoryOwner.watchSubagents(it) },
             holdDesktopDelivery = { latestTurnCommands.holdDesktopDelivery(it) },
             startNativeRestoring = { s, text, key -> latestTurnCommands.restorePending(s, text, key) },
         )
@@ -170,25 +175,3 @@ internal fun restoreDefaultComposerIfVerified(
         groupDraft = inviteGroup || hasRoomDraft(),
     )
 }
-
-/**
- * Restores the default composer profile once directory verification succeeds, unless a saved
- * editor or group draft already owns the composer slot.
- */
-internal fun restoreDefaultComposerIfVerified(
-    state: ChatState,
-    prefs: SharedPreferences,
-    accountKey: String,
-    profiles: BotProfileStore,
-    groups: HostedGroups,
-    inviteGroup: Boolean,
-    nextRoute: () -> String?,
-) = restoreDefaultComposerIfVerified(
-    state = state,
-    prefs = prefs,
-    accountKey = accountKey,
-    profiles = profiles,
-    hasRoomDraft = { groups.roomForDraft(state.composer.composerSlot) != null },
-    inviteGroup = inviteGroup,
-    nextRoute = nextRoute,
-)

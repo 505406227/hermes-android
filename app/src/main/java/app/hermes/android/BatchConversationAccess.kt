@@ -1,19 +1,17 @@
 package app.hermes.android
 
 internal fun conversationBatchAccess(
-    runtime: RootAccountRuntime,
+    api: Api,
+    state: ChatState,
+    profiles: BotProfileStore,
+    sprint: SprintWorkspaceController,
+    taskAccess: TaskAccess,
+    organization: SessionOrganization,
+    directoryOwner: SessionDirectoryObservationOwner,
+    onUnauthorized: (Int) -> Unit,
     expectedAuth: Int,
-    artifactTracker: ArtifactDiscoveryTracker,
-    clearSearchMatchesForKeys: (Set<String>, Set<String>) -> Unit,
     onNewChat: () -> Unit,
 ): SessionBatchAccess {
-    val api = runtime.api
-    val state = runtime.state
-    val profiles = runtime.profiles
-    val sprint = runtime.sprint
-    val tasks = runtime.taskAccess
-    val organization = runtime.organization
-
     fun keys(
         target: BatchTarget,
         segments: Set<String>,
@@ -26,8 +24,8 @@ internal fun conversationBatchAccess(
         segments: Set<String>,
     ): Boolean =
         target.accepts() &&
-            tasks.retains(target.owner, target.id) &&
-            keys(target, segments).all { tasks.retains(target.owner, it.rawSessionId()) }
+            taskAccess.retains(target.owner, target.id) &&
+            keys(target, segments).all { taskAccess.retains(target.owner, it.rawSessionId()) }
 
     fun blocked(
         target: BatchTarget,
@@ -82,7 +80,7 @@ internal fun conversationBatchAccess(
 
     return SessionBatchAccess(
         controller = sprint.sessionControl,
-        owner = tasks::owner,
+        owner = taskAccess::owner,
         retains = ::retained,
         blocked = ::blocked,
         route = { api.services.epochFor(api.services.rest(idPath(it), profile = it.profile)) },
@@ -99,36 +97,14 @@ internal fun conversationBatchAccess(
             api.services.mayRead(api.services.rest(path, method, target.profile), manual = true) &&
                 (write || api.services.mayRead(api.services.rest("$path/mutation-snapshot", profile = target.profile), manual = true))
         },
-        changed = { profile -> runtime.directoryPolling.changed(profile) },
+        changed = { profile -> directoryOwner.directoryPolling.changed(profile) },
         deleted = { profile, removed ->
-            if (tasks.active && state.authGeneration == expectedAuth) {
-                sprint.forgetDeletedSessions(profile, removed, expectedAuth, runtime.lifecycle::handle401)
-                evictDeletedRootSessions(
-                    profile = profile,
-                    deletedIds = removed,
-                    accountKey = runtime.accountKey,
-                    serverOrigin = api.origin.toString(),
-                    state = state,
-                    localSearch = runtime.localSearch,
-                    historyLoader = runtime.historyLoader,
-                    sprint = sprint,
-                    organization = organization,
-                    resultInbox = runtime.resultInbox,
-                    archives = runtime.archives,
-                    readingPositions = runtime.readingPositions,
-                    wave2 = runtime.wave2,
-                    artifactTracker = artifactTracker,
-                    directoryPolling = runtime.directoryPolling,
-                    persistence = runtime.persistence,
-                    currentForkChildKeys = { runtime.access.currentForkChildKeys() },
-                    currentForkParentMap = { runtime.access.currentForkParentMap() },
-                    currentArchivedEntries = runtime.access::currentArchivedEntries,
-                    clearSearchMatchesForKeys = clearSearchMatchesForKeys,
-                    onNewChat = onNewChat,
-                )
+            if (taskAccess.active && state.authGeneration == expectedAuth) {
+                sprint.forgetDeletedSessions(profile, removed, expectedAuth, onUnauthorized)
+                directoryOwner.evictDeletedSessions(profile, removed, onNewChat)
             }
         },
-        unauthorized = runtime.lifecycle::handle401,
+        unauthorized = onUnauthorized,
         capture = { target, segments ->
             sprint.captureMutationScope(target.profile, keys(target, segments))
         },

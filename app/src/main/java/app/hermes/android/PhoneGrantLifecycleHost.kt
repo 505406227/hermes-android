@@ -38,19 +38,19 @@ internal fun resolveScopedGrantSessionBinding(
 
 @Composable
 internal fun PhoneGrantLifecycleHost(
-    runtime: RootAccountRuntime,
+    api: Api,
+    dashboardAccount: DashboardAccount?,
+    state: ChatState,
     parity: ParityRootState,
     activeGrantBot: String,
     activeGrantBotLabel: String,
 ) {
-    val api = runtime.api
     val grantStore = parity.mobileGrantStore
     val coordinator = parity.mobileCoordinator
-    val dashboardAccount = runtime.dashboardAccount
-    val logged = runtime.state.logged
-    val authGeneration = runtime.state.authGeneration
+    val logged = state.logged
+    val authGeneration = state.authGeneration
     val gatewayAuthGeneration = api.nativeGateway.authenticationGeneration
-    val currentSession = runtime.state.current
+    val currentSession = state.current
     val currentSessionBotProfile = currentSession.botProfile
     val currentSessionId = currentSession.sessionId
     val currentTaskId = currentSession.live?.startedAt?.toString()

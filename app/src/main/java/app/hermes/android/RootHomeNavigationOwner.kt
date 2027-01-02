@@ -193,18 +193,18 @@ internal fun continuePendingStandardMode(
 @Stable
 internal class RootHomeNavigationOwner(
     private val state: ChatState,
-    private val navigation: MobileNavigation,
-    private val scheduleNavigation: ScheduleNavigation,
-    private val searchState: RootSearchNavigationState,
-    private val parity: ParityRootState,
+    internal val navigation: MobileNavigation,
+    internal val scheduleNavigation: ScheduleNavigation,
+    internal val searchState: RootSearchNavigationState,
+    internal val parity: ParityRootState,
     private val taskAccess: TaskAccess,
     private val accountLibrary: AccountLibrary,
     private val botPreferences: BotProfilePreferences,
     private val wave2: Wave2WorkspaceController,
-    private val sessionNavigation: SessionNavigationCoordinator,
+    internal val sessionNavigation: SessionNavigationCoordinator,
     private val access: RootSessionAccessPolicy,
-    private val drawer: DrawerState,
-    private val inboxState: RootResultAndInboxState,
+    internal val drawer: DrawerState,
+    internal val inboxState: RootResultAndInboxState,
     private val scope: CoroutineScope,
     private val leaveFork: () -> Unit,
     private val switchTo: (String) -> Unit,
@@ -213,6 +213,8 @@ internal class RootHomeNavigationOwner(
 ) {
     private val minimal: Boolean
         get() = botPreferences.activeMode == UsageMode.Minimal
+
+    fun revealDestinationChat() = revealDestinationChat.invoke()
 
     private fun actionLabel(
         @StringRes resId: Int,
@@ -494,26 +496,26 @@ internal class RootHomeNavigationOwner(
 @Composable
 internal fun rememberRootHomeNavigationOwner(
     activity: MainActivity,
-    state: ChatState,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    accountLibrary: AccountLibrary,
     navigation: MobileNavigation,
     scheduleNavigation: ScheduleNavigation,
     searchState: RootSearchNavigationState,
     parity: ParityRootState,
-    taskAccess: TaskAccess,
-    accountLibrary: AccountLibrary,
-    botPreferences: BotProfilePreferences,
-    wave2: Wave2WorkspaceController,
     sessionNavigation: SessionNavigationCoordinator,
-    access: RootSessionAccessPolicy,
     drawer: DrawerState,
     inboxState: RootResultAndInboxState,
-    scope: CoroutineScope,
     leaveFork: () -> Unit,
-    switchTo: (String) -> Unit,
     revealDestinationChat: () -> Unit,
 ): RootHomeNavigationOwner {
+    val state = identity.state
+    val botPreferences = identity.botPreferences
+    val scope = identity.scope
+    val taskAccess = workspace.taskAccess
+    val wave2 = workspace.wave2
+    val access = workspace.access
     val latestLeaveFork by rememberUpdatedState(leaveFork)
-    val latestSwitchTo by rememberUpdatedState(switchTo)
     val latestRevealDestinationChat by rememberUpdatedState(revealDestinationChat)
     return remember(
         activity,
@@ -548,7 +550,7 @@ internal fun rememberRootHomeNavigationOwner(
             inboxState = inboxState,
             scope = scope,
             leaveFork = { latestLeaveFork() },
-            switchTo = { latestSwitchTo(it) },
+            switchTo = sessionNavigation::switchTo,
             revealDestinationChat = { latestRevealDestinationChat() },
             notifyKanbanIssue = { reason ->
                 val localized = activity.forHermesLocale(activity.localeManager.effectiveLocale.value).resources

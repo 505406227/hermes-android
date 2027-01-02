@@ -11,6 +11,8 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -537,5 +539,206 @@ class ActiveChatSessionTargetTest {
         sprint.markPhysicalSessionDenied(profileSessionKey(profile, "stored-hidden"))
         val afterHiddenSessionId = visibleSplitSubagentRoster(sprint, taskAccess, profile, session)
         assertEquals(listOf("sub-1"), afterHiddenSessionId.map { it.subagentId })
+    }
+
+    private fun bindRoomInGroups(
+        slot: String,
+        roomId: String = "bound-1",
+        roomProfile: String = profile,
+        created: Boolean = false,
+    ): Pair<HostedGroups, HostedGroupRoom> {
+        val member =
+            JSONObject()
+                .put("member_id", roomProfile)
+                .put("profile", roomProfile)
+                .put("handle", roomProfile)
+                .put("display_name", roomProfile)
+                .put("target", JSONObject().put("kind", "local").put("profile", roomProfile))
+        val roomJson =
+            JSONObject()
+                .put("profile", roomProfile)
+                .put("room_id", roomId)
+                .put("name", "Bound")
+                .put("created", created)
+                .put("updated_at", 1.0)
+                .put("members", JSONArray().put(member))
+        device
+            .accountPreferences("groups", account)
+            .edit()
+            .putString("bind:$slot", roomJson.toString())
+            .commit()
+        val boundGroups = HostedGroups(device, account) { error("No gateway") }
+        val room = requireNotNull(boundGroups.roomForDraft(slot))
+        return boundGroups to room
+    }
+
+    @Test
+    fun accountPermissionsEnforceSessionAuthRoomDenialForkAndMayRead() {
+        val target = buildTarget(showVerifiedHistory = true)
+        assertTrue(target.canUseToolAccountNow(groups))
+        assertTrue(target.canUsePhoneAssistAccountNow(mayRead = true, groups = groups))
+        assertFalse(target.canUsePhoneAssistAccountNow(mayRead = false, groups = groups))
+        assertFalse(target.isPrivateSessionDeniedForDelivery())
+
+        val noVerifiedTarget = buildTarget(showVerifiedHistory = false)
+        assertFalse(noVerifiedTarget.canUseToolAccountNow(groups))
+        assertTrue(noVerifiedTarget.canUsePhoneAssistAccountNow(mayRead = true, groups = groups))
+
+        // phoneAssistAccount checks session.botProfile, NOT target.profile.
+        val mismatchedAllowedProfile = buildTarget(profile = "other")
+        refreshRoster(listOf("other"))
+        assertFalse(mismatchedAllowedProfile.canUsePhoneAssistAccountNow(mayRead = true, groups = groups))
+        refreshRoster(listOf(profile))
+        val mismatchedRevokedProfile = buildTarget(profile = "other")
+        assertTrue(mismatchedRevokedProfile.canUsePhoneAssistAccountNow(mayRead = true, groups = groups))
+        refreshRoster(listOf(profile, "other"))
+
+        val other = state.trackSession("sid-switch", profile, fromNativeCreate = true)
+        state.currentKey = other.key
+        assertFalse(target.canUseToolAccountNow(groups))
+        assertFalse(target.canUsePhoneAssistAccountNow(mayRead = true, groups = groups))
+        state.currentKey = session.key
+
+        state.authGeneration += 1
+        assertFalse(target.canUseToolAccountNow(groups))
+        assertFalse(target.canUsePhoneAssistAccountNow(mayRead = true, groups = groups))
+        state.authGeneration = target.capturedAuth
+
+        state.logged = false
+        assertFalse(target.canUseToolAccountNow(groups))
+        assertFalse(target.canUsePhoneAssistAccountNow(mayRead = true, groups = groups))
+        state.logged = true
+
+        session.forkQuarantined = true
+        assertFalse(target.canUseToolAccountNow(groups))
+        assertFalse(target.canUsePhoneAssistAccountNow(mayRead = true, groups = groups))
+        session.forkQuarantined = false
+
+        val (boundGroups, boundRoom) = bindRoomInGroups(slot = "room-slot-acct")
+        try {
+            val composerTarget = buildTarget(session = state.composer, room = null)
+            assertTrue(composerTarget.isCurrentRoomState(boundGroups))
+            state.composer.hostedRoomKey = "room-slot-acct"
+            assertFalse(composerTarget.isCurrentRoomState(boundGroups))
+            assertFalse(composerTarget.canUseToolAccountNow(boundGroups))
+            assertFalse(composerTarget.canUsePhoneAssistAccountNow(mayRead = true, groups = boundGroups))
+            state.composer.hostedRoomKey = null
+
+            val roomTarget = buildTarget(room = boundRoom)
+            assertFalse(roomTarget.canUseToolAccountNow(boundGroups))
+            assertFalse(roomTarget.canUsePhoneAssistAccountNow(mayRead = true, groups = boundGroups))
+            assertFalse(roomTarget.isPrivateSessionDeniedForDelivery())
+        } finally {
+            boundGroups.close()
+        }
+
+        val noSidSession = SessionState("draft-nosid").apply { botProfile = profile }
+        assertFalse(buildTarget(session = noSidSession).isPrivateSessionDeniedForDelivery())
+
+        session.placeholderSid = true
+        sprint.markPhysicalSessionDenied(profileSessionKey(profile, "sid-1"))
+        assertFalse(target.isPrivateSessionDeniedForDelivery())
+        session.placeholderSid = false
+        assertTrue(target.isPrivateSessionDeniedForDelivery())
+        assertFalse(target.canUseToolAccountNow(groups))
+        assertFalse(target.canUsePhoneAssistAccountNow(mayRead = true, groups = groups))
+    }
+
+    @Test
+    fun keyboardOwnershipSubmissionAndQuoteEnforceLiveWorkspaceRoomAndSameTurn() {
+        val navigation = MobileNavigation(HomePage.Chat, account, state.authGeneration)
+        val turnA = LiveTurn()
+        val turnB = LiveTurn()
+        session.live = turnA
+        val keyboardOwner = requireNotNull(taskAccess.locate(session))
+        val target = buildTarget()
+
+        assertTrue(target.isKeyboardOwnerCurrent(navigation, groups))
+        assertTrue(
+            target.isKeyboardSubmissionAllowed(
+                chatOwnsKeyboard = true,
+                taskAccess = taskAccess,
+                keyboardOwner = keyboardOwner,
+                groups = groups,
+            ),
+        )
+        assertTrue(target.canQuoteNow(groups))
+
+        // navigation.workspace is read LIVE, never snapshotted.
+        navigation.workspace = HermesWorkspace.Settings(profile = profile)
+        assertFalse(target.isKeyboardOwnerCurrent(navigation, groups))
+        navigation.workspace = null
+        assertTrue(target.isKeyboardOwnerCurrent(navigation, groups))
+
+        navigation.page = HomePage.Messages
+        assertFalse(target.isKeyboardOwnerCurrent(navigation, groups))
+        navigation.page = HomePage.Chat
+
+        // sameTurn = true rejects a replaced turn on the same session.
+        session.live = turnB
+        assertFalse(
+            target.isKeyboardSubmissionAllowed(
+                chatOwnsKeyboard = true,
+                taskAccess = taskAccess,
+                keyboardOwner = keyboardOwner,
+                groups = groups,
+            ),
+        )
+        session.live = turnA
+
+        session.stale = true
+        assertFalse(
+            target.isKeyboardSubmissionAllowed(
+                chatOwnsKeyboard = true,
+                taskAccess = taskAccess,
+                keyboardOwner = keyboardOwner,
+                groups = groups,
+            ),
+        )
+        session.stale = false
+
+        assertFalse(
+            target.isKeyboardSubmissionAllowed(
+                chatOwnsKeyboard = false,
+                taskAccess = taskAccess,
+                keyboardOwner = keyboardOwner,
+                groups = groups,
+            ),
+        )
+
+        val composer = state.composer
+        composer.botProfile = profile
+        state.currentKey = composer.key
+        val (boundGroups, boundRoom) = bindRoomInGroups(slot = composer.composerSlot, created = false)
+        try {
+            val stalePrivateComposer = buildTarget(session = composer, room = null)
+            assertFalse(stalePrivateComposer.isKeyboardOwnerCurrent(navigation, boundGroups))
+            assertFalse(stalePrivateComposer.canQuoteNow(boundGroups))
+            assertFalse(stalePrivateComposer.canOpenManualGroupInviteNow(state, boundGroups))
+
+            val draftRoomTarget = buildTarget(session = composer, room = boundRoom)
+            assertTrue(draftRoomTarget.isCurrentRoomState(boundGroups))
+            assertTrue(draftRoomTarget.canOpenManualGroupInviteNow(state, boundGroups))
+            composer.groupSending = true
+            assertFalse(draftRoomTarget.canOpenManualGroupInviteNow(state, boundGroups))
+            composer.groupSending = false
+
+            boundGroups.retainProfiles(setOf("other"))
+            assertFalse(draftRoomTarget.isCurrentRoomState(boundGroups))
+            assertFalse(draftRoomTarget.canQuoteNow(boundGroups))
+            assertFalse(draftRoomTarget.canOpenManualGroupInviteNow(state, boundGroups))
+        } finally {
+            boundGroups.close()
+        }
+
+        val (createdGroups, createdRoom) = bindRoomInGroups(slot = "created-slot", roomId = "created-1", created = true)
+        try {
+            composer.hostedRoomKey = "created-slot"
+            val createdTarget = buildTarget(session = composer, room = createdRoom)
+            assertFalse(createdTarget.canOpenManualGroupInviteNow(state, createdGroups))
+            composer.hostedRoomKey = null
+        } finally {
+            createdGroups.close()
+        }
     }
 }

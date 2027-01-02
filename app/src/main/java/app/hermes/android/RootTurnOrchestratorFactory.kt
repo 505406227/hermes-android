@@ -12,9 +12,8 @@ import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import java.util.concurrent.atomic.AtomicReference
 
-/** Identity tuple controlling when [TurnOrchestrator] and `directoryPollingRef` are recreated. */
+/** Identity tuple controlling when [TurnOrchestrator] is recreated. */
 internal data class TurnOwnerKey(
     val state: ChatState,
     val api: Api,
@@ -27,77 +26,79 @@ internal data class TurnOwnerKey(
 
 /**
  * Builds the read-only [TurnLivePolicySnapshot] published from `SideEffect`.
- * Takes only [RootAccountRuntime] plus UI-policy inputs (no `Activity`, no `Lifecycle`, no write sinks).
+ * Takes only narrow account handles plus UI-policy inputs (no `Activity`, no `Lifecycle`, no write sinks).
  */
 internal fun buildRootTurnLivePolicy(
-    runtime: RootAccountRuntime,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    directory: DirectoryReadHandle,
+    collaboration: CollaborationStoresHandle,
     isForegroundStarted: () -> Boolean,
-    minimal: Boolean,
     navigation: MobileNavigation,
     allowsPhoneLocation: (PhonePrompts, PhoneLocationPrecision) -> Boolean,
 ): TurnLivePolicySnapshot =
     TurnLivePolicySnapshot(
         isActivityStarted = isForegroundStarted,
-        primaryBot = runtime.primaryBot,
-        dashboardAccount = runtime.dashboardAccount,
-        minimal = minimal,
-        canDisplayProfile = runtime.access::canDisplayProfile,
-        canChat = runtime.access::canChat,
-        isSessionDenied = runtime.access::isSessionDenied,
-        isSessionHidden = { profile, sid -> runtime.taskAccess.sessionHidden(profile, sid) },
-        isAttachmentHidden = { profile, attached -> runtime.taskAccess.attachmentHidden(profile, attached) },
-        crossesForkBoundary = runtime.access::crossesForkBoundary,
+        primaryBot = workspace.primaryBot,
+        dashboardAccount = identity.dashboardAccount,
+        minimal = identity.minimal,
+        canDisplayProfile = workspace.access::canDisplayProfile,
+        canChat = workspace.access::canChat,
+        isSessionDenied = workspace.access::isSessionDenied,
+        isSessionHidden = { profile, sid -> workspace.taskAccess.sessionHidden(profile, sid) },
+        isAttachmentHidden = { profile, attached -> workspace.taskAccess.attachmentHidden(profile, attached) },
+        crossesForkBoundary = workspace.access::crossesForkBoundary,
         crossesDirectoryForkBoundary = { s ->
-            runtime.directoryOwner.directoryRouter
+            directory.directoryOwner.directoryRouter
                 .identityIndex()
                 .crossesForkBoundary(s)
         },
-        isDirectoryVerified = { runtime.profiles.directoryVerified },
-        avatarGrant = { profile -> runtime.profiles.avatarGrant(profile) },
-        canReceiveChat = { profile, grant -> runtime.profiles.canReceiveChat(profile, grant) },
-        captureSessionEpoch = { key -> runtime.sprint.captureSessionEpoch(key) },
-        isSessionEpochCurrent = { key, epoch -> runtime.sprint.isSessionEpochCurrent(key, epoch) },
-        isServerQueueHeld = { key -> runtime.sprint.serverQueueHeld[key] == true },
-        isServerQueueResuming = { key -> runtime.sprint.serverQueueResuming[key] == true },
+        isDirectoryVerified = { workspace.profiles.directoryVerified },
+        avatarGrant = { profile -> workspace.profiles.avatarGrant(profile) },
+        canReceiveChat = { profile, grant -> workspace.profiles.canReceiveChat(profile, grant) },
+        captureSessionEpoch = { key -> workspace.sprint.captureSessionEpoch(key) },
+        isSessionEpochCurrent = { key, epoch -> workspace.sprint.isSessionEpochCurrent(key, epoch) },
+        isServerQueueHeld = { key -> workspace.sprint.serverQueueHeld[key] == true },
+        isServerQueueResuming = { key -> workspace.sprint.serverQueueResuming[key] == true },
         hasVerifiedWritableSource = { s ->
             s.hasVerifiedWritableSource(
-                runtime.state.directory,
-                runtime.sprint.routinesSnapshots,
-                runtime.sprint.archivedEntries.values
+                identity.state.directory,
+                workspace.sprint.routinesSnapshots,
+                workspace.sprint.archivedEntries.values
                     .flatten(),
-                runtime.state.knownForkLinks,
+                identity.state.knownForkLinks,
             )
         },
-        canEditTarget = runtime.access::canEditTarget,
-        hasGroupRoom = { s -> runtime.access.roomSlot(s)?.let(runtime.groups::roomForDraft) != null },
-        routeEpoch = { runtime.taskAccess.routeEpoch },
+        canEditTarget = workspace.access::canEditTarget,
+        hasGroupRoom = { s -> workspace.access.roomSlot(s)?.let(collaboration.groups::roomForDraft) != null },
+        routeEpoch = { workspace.taskAccess.routeEpoch },
         isSingleEntryActive = { action, s ->
             action.active(
-                runtime.taskAccess,
+                workspace.taskAccess,
                 s,
-                runtime.sprint.serverQueueHeld[s.key] == true || runtime.sprint.serverQueueResuming[s.key] == true,
+                workspace.sprint.serverQueueHeld[s.key] == true || workspace.sprint.serverQueueResuming[s.key] == true,
             )
         },
         isSingleEntryStillSending = { action, s, turn, attached ->
-            action.stillSending(s, turn, runtime.taskAccess, attached)
+            action.stillSending(s, turn, workspace.taskAccess, attached)
         },
-        mayDispatchRetryTicket = { ticket, attached -> ticket.mayDispatch(runtime.taskAccess, attached) },
+        mayDispatchRetryTicket = { ticket, attached -> ticket.mayDispatch(workspace.taskAccess, attached) },
         isDirectoryArchived = { s ->
-            val index = runtime.directoryOwner.directoryRouter.identityIndex()
+            val index = directory.directoryOwner.directoryRouter.identityIndex()
             index.isArchived(s) || index.findDirectoryEntry(s)?.archived == true
         },
-        isDirectoryDenied = { profile -> runtime.sprint.isDirectoryDenied(profile) },
-        isProfileChatUnavailable = { profile -> profile in runtime.profiles.chatUnavailable },
-        isAwaitingDirectoryCheck = { runtime.profiles.awaitingDirectoryCheck },
-        isAwaitingRecovery = { s -> runtime.personalAccess.awaitingRecovery(s) },
-        isHistoryProfileAllowed = { profile -> runtime.directoryOwner.historyLoader.isProfileAllowed(profile) },
-        isStructuredReplyAllowed = { runtime.wave2.hermesFeatures(runtime.api).structuredReply },
-        isReferenceAllowed = { selection -> runtime.directoryOwner.referenceAccess.allowed(selection) },
+        isDirectoryDenied = { profile -> workspace.sprint.isDirectoryDenied(profile) },
+        isProfileChatUnavailable = { profile -> profile in workspace.profiles.chatUnavailable },
+        isAwaitingDirectoryCheck = { workspace.profiles.awaitingDirectoryCheck },
+        isAwaitingRecovery = { s -> workspace.personalAccess.awaitingRecovery(s) },
+        isHistoryProfileAllowed = { profile -> directory.directoryOwner.historyLoader.isProfileAllowed(profile) },
+        isStructuredReplyAllowed = { workspace.wave2.hermesFeatures(identity.api).structuredReply },
+        isReferenceAllowed = { selection -> directory.directoryOwner.referenceAccess.allowed(selection) },
         allowsPhoneLocation = { profile, locationUse ->
-            allowsPhoneLocation(runtime.botPreferences.prompts(profile), locationUse)
+            allowsPhoneLocation(identity.botPreferences.prompts(profile), locationUse)
         },
         matchesPromptSnapshot = { profile, phonePrompt, fingerprint, first ->
-            runtime.botPreferences
+            identity.botPreferences
                 .prompts(profile)
                 .matchesPromptSnapshot(phonePrompt, fingerprint, first)
         },
@@ -111,37 +112,40 @@ internal fun buildRootTurnLivePolicy(
  */
 internal fun notifyDirectoryPollingIfActive(
     accessGuard: RetirableTurnAccessGuard,
-    directoryPollingRef: AtomicReference<DirectoryPolling>,
+    directoryPolling: () -> DirectoryPolling,
     profile: String?,
 ) {
-    if (!accessGuard.retired) directoryPollingRef.get().changed(profile)
+    if (!accessGuard.retired) directoryPolling().changed(profile)
 }
 
 internal fun buildRootTurnSettlementPorts(
-    runtime: RootAccountRuntime,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    directory: DirectoryReadHandle,
+    collaboration: CollaborationStoresHandle,
     accessGuard: RetirableTurnAccessGuard,
     ownerIdentity: () -> String,
-    prefs: SharedPreferences,
-    directoryPollingRef: AtomicReference<DirectoryPolling>,
+    directoryPolling: () -> DirectoryPolling,
     parityProvider: () -> ParityRootState,
     handle401: (Int) -> Unit,
 ): TurnSettlementPorts {
     val hostHandle401 = handle401
     return object : TurnSettlementPorts {
-        override val state: ChatState = runtime.state
-        override val scope: CoroutineScope = runtime.scope
-        override val prefs: SharedPreferences = prefs
+        override val state: ChatState = identity.state
+        override val scope: CoroutineScope = identity.scope
+        override val prefs: SharedPreferences = identity.prefs
         override val ownerIdentity: () -> String = ownerIdentity
 
         override fun artifactSourceVerified(
             source: ReplyArtifactSource?,
             s: SessionState,
-        ): ((ChatMsg) -> ChatMsg)? = source?.verified(s, runtime.taskAccess, runtime.wave2.libraryIndex)
+        ): ((ChatMsg) -> ChatMsg)? = source?.verified(s, workspace.taskAccess, workspace.wave2.libraryIndex)
 
-        override fun searchInvalidationEpoch(storedSessionId: String): Long = runtime.localSearch.sessionInvalidationEpoch(storedSessionId)
+        override fun searchInvalidationEpoch(storedSessionId: String): Long =
+            directory.localSearch.sessionInvalidationEpoch(storedSessionId)
 
         override fun searchLocalSupersedeEpoch(storedSessionId: String): Long =
-            runtime.localSearch.sessionLocalSupersedeEpoch(storedSessionId)
+            directory.localSearch.sessionLocalSupersedeEpoch(storedSessionId)
 
         override fun recordCommitArtifacts(
             s: SessionState,
@@ -154,40 +158,40 @@ internal fun buildRootTurnSettlementPorts(
             expectedSearchEpoch: Long?,
             expectedLocalSupersedeEpoch: Long?,
         ) {
-            runtime.directoryOwner.foregroundReplies.committed(s, turn, message)
-            runtime.wave2.commitMoaProgressForRow(s.key, row)
+            directory.directoryOwner.foregroundReplies.committed(s, turn, message)
+            workspace.wave2.commitMoaProgressForRow(s.key, row)
             val indexedProfile = s.botProfile
             val indexedSid = s.historySessionId ?: s.sessionId
             if (!indexedProfile.isNullOrBlank() && !indexedSid.isNullOrBlank()) {
                 val parity = parityProvider()
-                runtime.wave2.indexSessionMessages(
+                workspace.wave2.indexSessionMessages(
                     indexedProfile,
                     indexedSid,
                     s.displayTitle,
                     listOf(message),
                     parity.receiveVerifiedTools(
-                        runtime.api,
-                        runtime.taskAccess,
+                        identity.api,
+                        workspace.taskAccess,
                         s,
-                        runtime.wave2.libraryIndex,
+                        workspace.wave2.libraryIndex,
                         live = true,
                     ),
                 )
-                val target = runtime.taskAccess.locate(s)
-                runtime.scope.launch {
+                val target = workspace.taskAccess.locate(s)
+                identity.scope.launch {
                     parity.observeArtifacts(
-                        runtime.api,
-                        runtime.taskAccess,
+                        identity.api,
+                        workspace.taskAccess,
                         target,
                         s,
                         listOf(message),
-                        runtime.wave2.libraryIndex,
+                        workspace.wave2.libraryIndex,
                         live = true,
                     )
                 }
             }
             if (searchEntry != null) {
-                runtime.localSearch.updateIndex(runtime.state.appScope) {
+                directory.localSearch.updateIndex(identity.state.appScope) {
                     recordLocal(
                         searchEntry,
                         listOfNotNull(acceptedUser, notice, message),
@@ -205,7 +209,7 @@ internal fun buildRootTurnSettlementPorts(
             expectedSearchEpoch: Long?,
             expectedLocalSupersedeEpoch: Long?,
         ) {
-            runtime.localSearch.updateIndex(runtime.state.appScope) {
+            directory.localSearch.updateIndex(identity.state.appScope) {
                 recordLocal(
                     searchEntry,
                     listOfNotNull(acceptedUser, notice),
@@ -219,14 +223,14 @@ internal fun buildRootTurnSettlementPorts(
             s: SessionState,
             turn: LiveTurn,
             completion: NativeCompletion?,
-        ): NativeSubagentCursor? = runtime.directoryOwner.captureSubagents(s, turn, completion)
+        ): NativeSubagentCursor? = directory.directoryOwner.captureSubagents(s, turn, completion)
 
         override fun watchSubagents(
             s: SessionState,
             restart: Boolean,
-        ) = runtime.directoryOwner.watchSubagents(s, restart)
+        ) = directory.directoryOwner.watchSubagents(s, restart)
 
-        override fun fetchTitle(s: SessionState) = runtime.directoryOwner.fetchTitle(s)
+        override fun fetchTitle(s: SessionState) = directory.directoryOwner.fetchTitle(s)
 
         override fun rememberSentPhotos(
             profile: String,
@@ -236,7 +240,7 @@ internal fun buildRootTurnSettlementPorts(
             checkpoint: NativeCheckpoint,
             pendingText: String,
         ) {
-            runtime.api.sentPhotos()?.remember(
+            identity.api.sentPhotos()?.remember(
                 profile,
                 stored,
                 uploadSession,
@@ -251,17 +255,17 @@ internal fun buildRootTurnSettlementPorts(
             reply: ChatMsg,
             originalFiles: List<ComposerAttachment>,
         ) {
-            runtime.workgroupStore.rememberOriginals(runtime.workgroupStore.sourceFor(s, reply), originalFiles)
+            collaboration.workgroupStore.rememberOriginals(collaboration.workgroupStore.sourceFor(s, reply), originalFiles)
         }
 
         override fun notifyDirectoryChanged(profile: String?) {
-            notifyDirectoryPollingIfActive(accessGuard, directoryPollingRef, profile)
+            notifyDirectoryPollingIfActive(accessGuard, directoryPolling, profile)
         }
 
         override fun completeRewindSubmittedRecovery(
             s: SessionState,
             submissionId: String,
-        ) = runtime.sprint.completeRewindSubmittedRecovery(s, submissionId)
+        ) = workspace.sprint.completeRewindSubmittedRecovery(s, submissionId)
 
         override fun recordTerminalFailure(
             s: SessionState,
@@ -275,7 +279,7 @@ internal fun buildRootTurnSettlementPorts(
             val rawMessage =
                 result.providerInterruption ?: result.error.ifBlank { refusal?.message.orEmpty() }
             parityProvider().errorRecoveryController.recoveries.record(
-                runtime.taskAccess,
+                workspace.taskAccess,
                 s,
                 ErrorSignal(
                     throwable = refusal,
@@ -283,13 +287,13 @@ internal fun buildRootTurnSettlementPorts(
                     rawMessage = rawMessage,
                     requestId = submissionId,
                     partialState = executionState(turn, checkpoint, refusal != null, recoveredNotice != null),
-                    isLocalRuntime = runtime.api.phone != null,
+                    isLocalRuntime = identity.api.phone != null,
                     isStreamingPhase = !turn.native?.admissionId.isNullOrBlank(),
                     serverOrigin =
-                        runtime.api.origin
+                        identity.api.origin
                             .toString()
                             .trimEnd('/'),
-                    accountId = runtime.accountKey,
+                    accountId = identity.accountKey,
                     botProfile = s.botProfile,
                     sessionId = s.sessionId ?: s.key,
                 ),
@@ -301,7 +305,7 @@ internal fun buildRootTurnSettlementPorts(
             s: SessionState,
             turn: LiveTurn,
             result: NativeCompletion,
-        ) = runtime.resultInbox.captureTurn(s, turn, result)
+        ) = directory.resultInbox.captureTurn(s, turn, result)
 
         override fun startPromptSuggestions(
             s: SessionState,
@@ -309,24 +313,24 @@ internal fun buildRootTurnSettlementPorts(
             profile: String,
             canShow: () -> Boolean,
         ) {
-            if (!runtime.wave2.hermesFeatures(runtime.api).promptSuggestions) return
+            if (!workspace.wave2.hermesFeatures(identity.api).promptSuggestions) return
             val authGen = accessGuard.authGeneration
-            val epoch = runtime.sprint.captureProfileEpoch(profile)
-            val sessionEpoch = runtime.sprint.captureSessionEpoch(s.key)
-            s.watchSuggestion(runtime.state.appScope, turn) {
-                canShow() && runtime.sprint.isSessionAllowed(authGen, profile, epoch, s.key, sessionEpoch)
+            val epoch = workspace.sprint.captureProfileEpoch(profile)
+            val sessionEpoch = workspace.sprint.captureSessionEpoch(s.key)
+            s.watchSuggestion(identity.state.appScope, turn) {
+                canShow() && workspace.sprint.isSessionAllowed(authGen, profile, epoch, s.key, sessionEpoch)
             }
         }
 
         override fun persistWorkspace(
             sync: Boolean,
             editComposer: ((SharedPreferences.Editor) -> Unit)?,
-        ): Boolean = runtime.persistence.persist(sync = sync, editComposer = editComposer)
+        ): Boolean = workspace.persistence.persist(sync = sync, editComposer = editComposer)
 
         override fun clearDraft(
             slot: String,
             expected: PendingDraft,
-        ) = runtime.persistence.clearDraft(slot, expected = expected)
+        ) = workspace.persistence.clearDraft(slot, expected = expected)
 
         override fun findSubmissionDraft(
             profile: String?,
@@ -334,7 +338,7 @@ internal fun buildRootTurnSettlementPorts(
             text: String,
             files: List<ComposerAttachment>,
             firstTurn: FirstTurnModel?,
-        ): PendingDraft? = runtime.persistence.findSubmissionDraft(profile, key, text, files, firstTurn)
+        ): PendingDraft? = workspace.persistence.findSubmissionDraft(profile, key, text, files, firstTurn)
 
         override fun clearTransferredDraft(
             original: PendingDraft?,
@@ -343,17 +347,17 @@ internal fun buildRootTurnSettlementPorts(
             text: String,
             files: List<ComposerAttachment>,
             firstTurn: FirstTurnModel?,
-        ) = runtime.persistence.clearTransferredDraft(original, profile, key, text, files, firstTurn)
+        ) = workspace.persistence.clearTransferredDraft(original, profile, key, text, files, firstTurn)
 
         override fun requestSessionHistory(
             s: SessionState,
             force: Boolean,
-        ) = runtime.directoryOwner.historyLoader.requestSessionHistory(s, force = force)
+        ) = directory.directoryOwner.historyLoader.requestSessionHistory(s, force = force)
 
         override fun stopPhoneWork(
             owner: String,
             stopped: StopRecord,
-        ): Boolean = runtime.api.nativeGateway.stopPhoneWork(owner, stopped)
+        ): Boolean = identity.api.nativeGateway.stopPhoneWork(owner, stopped)
 
         override fun reviewObservedPrompt(
             s: SessionState,
@@ -363,12 +367,12 @@ internal fun buildRootTurnSettlementPorts(
         ): Boolean =
             s.reviewObservedPrompt(
                 turn,
-                runtime.scope,
-                runtime.taskAccess,
-                runtime.sprint,
+                identity.scope,
+                workspace.taskAccess,
+                workspace.sprint,
                 finish = finish,
                 unauthorized = unauthorized,
-                coordinator = runtime.state.turnExecution,
+                coordinator = identity.state.turnExecution,
             )
 
         override fun reviewDetachedPrompt(
@@ -381,21 +385,21 @@ internal fun buildRootTurnSettlementPorts(
         ): Boolean =
             s.reviewDetachedPrompt(
                 turn = turn,
-                scope = runtime.scope,
-                access = runtime.taskAccess,
-                controller = runtime.sprint,
+                scope = identity.scope,
+                access = workspace.taskAccess,
+                controller = workspace.sprint,
                 manual = manual,
                 persist = persist,
                 finish = finish,
                 unauthorized = unauthorized,
-                coordinator = runtime.state.turnExecution,
+                coordinator = identity.state.turnExecution,
             )
 
-        override fun serverQueueSupportsHold(sessionKey: String): Boolean = runtime.sprint.serverQueueSupportsHold[sessionKey] == true
+        override fun serverQueueSupportsHold(sessionKey: String): Boolean = workspace.sprint.serverQueueSupportsHold[sessionKey] == true
 
         override fun markServerQueueTemporarilyHeld(sessionKey: String) {
-            runtime.sprint.serverQueueHeld[sessionKey] = true
-            runtime.sprint.serverQueueError[sessionKey] = TEMPORARY_HOLD_NOTICE
+            workspace.sprint.serverQueueHeld[sessionKey] = true
+            workspace.sprint.serverQueueError[sessionKey] = TEMPORARY_HOLD_NOTICE
         }
 
         override fun evaluateRetryLast(
@@ -404,24 +408,24 @@ internal fun buildRootTurnSettlementPorts(
             action: NativeRecoveryAction,
             request: RetryLastRequest,
         ): RetryLastPlan {
-            val location = runtime.taskAccess.locate(s) ?: return RetryLastPlan.Ignore
+            val location = workspace.taskAccess.locate(s) ?: return RetryLastPlan.Ignore
             val recovery = parityProvider().errorRecoveryController
             val ticket =
                 if (action == NativeRecoveryAction.BeforeAdmission) {
-                    recovery.recoveries.ticket(s, runtime.taskAccess)
+                    recovery.recoveries.ticket(s, workspace.taskAccess)
                 } else {
                     null
                 }
             return evaluateRetryLastPlan(
                 session = s,
                 turn = turn,
-                currentSession = runtime.state.current,
+                currentSession = identity.state.current,
                 action = action,
                 request = request,
-                isActionable = runtime.taskAccess.actionable(location) === s,
-                maySubmit = runtime.taskAccess.maySubmit(location),
+                isActionable = workspace.taskAccess.actionable(location) === s,
+                maySubmit = workspace.taskAccess.maySubmit(location),
                 matchesPromptSnapshot = { profile, phonePrompt, fingerprint, first ->
-                    runtime.botPreferences
+                    identity.botPreferences
                         .prompts(profile)
                         .matchesPromptSnapshot(phonePrompt, fingerprint, first)
                 },
@@ -450,22 +454,24 @@ internal fun buildRootTurnSettlementPorts(
  * retry, and directory observation.
  */
 internal fun buildRootTurnConnectPorts(
-    runtime: RootAccountRuntime,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    directory: DirectoryReadHandle,
+    collaboration: CollaborationStoresHandle,
     ownerIdentity: () -> String,
-    prefs: SharedPreferences,
     parityProvider: () -> ParityRootState,
     handle401: (Int) -> Unit,
 ): TurnConnectPorts {
     val hostHandle401 = handle401
     return object : TurnConnectPorts {
-        override val state: ChatState = runtime.state
-        override val scope: CoroutineScope = runtime.scope
-        override val prefs: SharedPreferences = prefs
-        override val accountKey: String = runtime.accountKey
+        override val state: ChatState = identity.state
+        override val scope: CoroutineScope = identity.scope
+        override val prefs: SharedPreferences = identity.prefs
+        override val accountKey: String = identity.accountKey
         override val ownerIdentity: () -> String = ownerIdentity
 
         override fun gatewayAuthGeneration(profile: String): Long =
-            runtime.api.nativeGateway
+            identity.api.nativeGateway
                 .withProfile(profile)
                 .authenticationGeneration
 
@@ -474,38 +480,38 @@ internal fun buildRootTurnConnectPorts(
             expectedAuthentication: Long,
             reconnect: NativeReplayCursor?,
         ): NativeGatewayConnection =
-            runtime.api.nativeGateway.withProfile(profile).open(
+            identity.api.nativeGateway.withProfile(profile).open(
                 expectedAuthentication = expectedAuthentication,
                 reconnect = reconnect,
             )
 
-        override fun socketRouteEpoch(profile: String): Long = runtime.api.services.epochFor(runtime.api.services.socket(profile))
+        override fun socketRouteEpoch(profile: String): Long = identity.api.services.epochFor(identity.api.services.socket(profile))
 
         override fun checkUserOpening(
             profile: String,
             sessionId: String,
-        ) = runtime.sprint.checkUserOpening(profile, sessionId)
+        ) = workspace.sprint.checkUserOpening(profile, sessionId)
 
         override suspend fun requireAuthorized(profile: String) {
-            runtime.profiles.requireAuthorized(profile)
+            workspace.profiles.requireAuthorized(profile)
         }
 
         override fun onContractObserved(
             profile: String,
             contract: NativeChatContract,
         ) {
-            runtime.chatContracts[profile] = contract
+            workspace.chatContracts[profile] = contract
             if (contract != NativeChatContract.SessionAuthority) {
-                runtime.sprint.clearPrivateAuthorityCachesForProfile(profile)
+                workspace.sprint.clearPrivateAuthorityCachesForProfile(profile)
             }
         }
 
-        override fun quarantineForkSession(s: SessionState) = runtime.persistence.quarantineForkSession(s)
+        override fun quarantineForkSession(s: SessionState) = workspace.persistence.quarantineForkSession(s)
 
         override fun sessionAliases(
             profile: String,
             id: String?,
-        ): Set<String> = runtime.access.sessionAliases(profile, id)
+        ): Set<String> = workspace.access.sessionAliases(profile, id)
 
         override fun reanchorArtifactSource(
             existing: ReplyArtifactSource?,
@@ -514,24 +520,24 @@ internal fun buildRootTurnConnectPorts(
             requestedId: String?,
             aliases: Set<String>,
         ): ReplyArtifactSource? =
-            runtime.directoryOwner.artifactReconciler.reanchorAfterAttachment(
+            directory.directoryOwner.artifactReconciler.reanchorAfterAttachment(
                 existing = existing,
                 session = s,
                 attached = attached,
                 requestedId = requestedId,
                 aliases = aliases,
-                access = runtime.taskAccess,
+                access = workspace.taskAccess,
                 allowCaptureAfterVerifiedResume = true,
             )
 
         override fun captureArtifactSource(s: SessionState): ReplyArtifactSource? =
-            ReplyArtifactSource.capture(s, runtime.taskAccess, runtime.wave2.libraryIndex)
+            ReplyArtifactSource.capture(s, workspace.taskAccess, workspace.wave2.libraryIndex)
 
         override fun recordAttachmentSnapshot(
             sessionKey: String,
             attached: NativeAttachment,
             profile: String,
-        ) = runtime.sprint.recordAttachmentSnapshot(sessionKey, attached, profile)
+        ) = workspace.sprint.recordAttachmentSnapshot(sessionKey, attached, profile)
 
         override fun seedSessionParameters(
             sessionKey: String,
@@ -539,7 +545,7 @@ internal fun buildRootTurnConnectPorts(
             attached: NativeAttachment,
             firstTurn: FirstTurnModel?,
             firstTurnVerified: Boolean,
-        ) = runtime.sprint.seedSessionParametersFromAttachment(
+        ) = workspace.sprint.seedSessionParametersFromAttachment(
             sessionKey,
             profile,
             attached,
@@ -547,10 +553,11 @@ internal fun buildRootTurnConnectPorts(
             firstTurnVerified,
         )
 
-        override fun searchInvalidationEpoch(storedSessionId: String): Long = runtime.localSearch.sessionInvalidationEpoch(storedSessionId)
+        override fun searchInvalidationEpoch(storedSessionId: String): Long =
+            directory.localSearch.sessionInvalidationEpoch(storedSessionId)
 
         override fun searchLocalSupersedeEpoch(storedSessionId: String): Long =
-            runtime.localSearch.sessionLocalSupersedeEpoch(storedSessionId)
+            directory.localSearch.sessionLocalSupersedeEpoch(storedSessionId)
 
         override fun recordLocalSearchAccepted(
             entry: DirectorySession,
@@ -558,7 +565,7 @@ internal fun buildRootTurnConnectPorts(
             expectedEpoch: Long?,
             expectedSupersede: Long?,
         ) {
-            runtime.localSearch.updateIndex(runtime.state.appScope) {
+            directory.localSearch.updateIndex(identity.state.appScope) {
                 recordLocal(
                     entry,
                     listOf(accepted),
@@ -568,7 +575,7 @@ internal fun buildRootTurnConnectPorts(
             }
         }
 
-        override fun persistWorkspace(sync: Boolean): Boolean = runtime.persistence.persist(sync = sync)
+        override fun persistWorkspace(sync: Boolean): Boolean = workspace.persistence.persist(sync = sync)
 
         override fun clearTransferredDraft(
             original: PendingDraft?,
@@ -577,50 +584,50 @@ internal fun buildRootTurnConnectPorts(
             text: String,
             files: List<ComposerAttachment>,
             firstTurn: FirstTurnModel?,
-        ) = runtime.persistence.clearTransferredDraft(original, profile, key, text, files, firstTurn)
+        ) = workspace.persistence.clearTransferredDraft(original, profile, key, text, files, firstTurn)
 
         override fun observeRelay(
             attached: NativeAttachment,
             profile: String,
         ): RelayWindow? =
-            if (runtime.api.phone != null) {
-                runCatching { runtime.api.observeRelay(runtime.state.appScope, attached, profile) }.getOrNull()
+            if (identity.api.phone != null) {
+                runCatching { identity.api.observeRelay(identity.state.appScope, attached, profile) }.getOrNull()
             } else {
                 null
             }
 
-        override fun readAttachment(attachment: ComposerAttachment): ByteArray = runtime.attachmentStore.read(attachment)
+        override fun readAttachment(attachment: ComposerAttachment): ByteArray = collaboration.attachmentStore.read(attachment)
 
         override suspend fun verifyPlacement(
             placement: ProjectPlacement,
             profile: String,
             attached: NativeAttachment,
             check: () -> Unit,
-        ) = placement.verify(profile, attached, runtime.sprint.sessionControl, check)
+        ) = placement.verify(profile, attached, workspace.sprint.sessionControl, check)
 
         override suspend fun checkReferences(
             selection: ReferenceSelection,
             destination: ReferenceTarget,
             connection: NativeGatewayConnection,
-        ) = runtime.directoryOwner.referenceAccess.check(selection, destination, connection)
+        ) = directory.directoryOwner.referenceAccess.check(selection, destination, connection)
 
         override fun captureSubagents(
             s: SessionState,
             turn: LiveTurn,
         ) {
-            runtime.directoryOwner.captureSubagents(s, turn, null).let { }
+            directory.directoryOwner.captureSubagents(s, turn, null).let { }
         }
 
         override fun markRewindSubmissionAccepted(
             s: SessionState,
             submissionId: String,
             admissionId: String,
-        ) = runtime.sprint.markRewindSubmissionAccepted(s, submissionId, admissionId)
+        ) = workspace.sprint.markRewindSubmissionAccepted(s, submissionId, admissionId)
 
         override fun requestSessionHistory(
             s: SessionState,
             force: Boolean,
-        ) = runtime.directoryOwner.historyLoader.requestSessionHistory(s, force = force)
+        ) = directory.directoryOwner.historyLoader.requestSessionHistory(s, force = force)
 
         override fun handle401(genAtRequest: Int) = hostHandle401(genAtRequest)
 
@@ -629,7 +636,7 @@ internal fun buildRootTurnConnectPorts(
             error: Exception,
             creating: Boolean,
             expectedGrant: Long,
-        ) = runtime.profiles.reportChatRouteFailure(
+        ) = workspace.profiles.reportChatRouteFailure(
             profile,
             error,
             creating = creating,
@@ -646,21 +653,21 @@ internal fun buildRootTurnConnectPorts(
         ) {
             val failure = error as? ApiException
             parityProvider().errorRecoveryController.recoveries.record(
-                runtime.taskAccess,
+                workspace.taskAccess,
                 s,
                 ErrorSignal(
                     throwable = error,
                     httpStatus = failure?.httpCode?.takeIf { it > 0 },
                     headers = failure?.retryAfterHeader?.let { mapOf("Retry-After" to it) }.orEmpty(),
                     serverOrigin =
-                        runtime.api.origin
+                        identity.api.origin
                             .toString()
                             .trimEnd('/'),
-                    accountId = runtime.accountKey,
+                    accountId = identity.accountKey,
                     botProfile = s.botProfile,
                     sessionId = s.sessionId ?: s.key,
                     requestId = submissionId,
-                    isLocalRuntime = runtime.api.phone != null,
+                    isLocalRuntime = identity.api.phone != null,
                     partialState = executionState(turn, pending, safe, draftRetained = true),
                 ),
                 RecoveryKind.Submission,
@@ -670,9 +677,9 @@ internal fun buildRootTurnConnectPorts(
         override fun clearRevokedSession(s: SessionState) {
             clearRevokedProfileHistory(
                 listOf(s),
-                runtime.profiles.awaitingDirectoryCheck,
-                runtime.state.turnExecution,
-                runtime.access::canDisplayProfile,
+                workspace.profiles.awaitingDirectoryCheck,
+                identity.state.turnExecution,
+                workspace.access::canDisplayProfile,
             )
         }
 
@@ -681,23 +688,25 @@ internal fun buildRootTurnConnectPorts(
             same: SessionState,
             cancelDuplicate: (SessionState) -> Unit,
         ): String? =
-            runtime.directoryOwner.directoryRouter
+            directory.directoryOwner.directoryRouter
                 .mergeResolvedAliasShell(s, same, cancelDuplicate)
                 .removedDuplicateKey
 
-        override fun branchPrefs(profile: String?): SharedPreferences = runtime.branchPrefs(profile)
+        override fun branchPrefs(profile: String?): SharedPreferences = identity.branchPrefs(profile)
 
-        override fun launchForkConfirm(work: suspend () -> Unit): Job = runtime.state.appScope.launch { work() }
+        override fun launchForkConfirm(work: suspend () -> Unit): Job = identity.state.appScope.launch { work() }
     }
 }
 
 /**
- * Builds [TurnDispatchPorts] using [runtime] collaborators and a dynamic [mobileActionsProvider]
+ * Builds [TurnDispatchPorts] using narrow account handles and a dynamic [mobileActionsProvider]
  * so recomposing `MobileActionChat` never leaves a stale capture inside [TurnDispatchController].
  */
 internal fun buildRootTurnDispatchPorts(
-    runtime: RootAccountRuntime,
-    prefs: SharedPreferences,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    directory: DirectoryReadHandle,
+    collaboration: CollaborationStoresHandle,
     mobileActionsProvider: () -> MobileActionChat?,
     preparePhonePromptSnapshot: suspend (
         settings: PhonePrompts,
@@ -711,23 +720,23 @@ internal fun buildRootTurnDispatchPorts(
     val hostSendGroup = sendGroup
     val hostHandle401 = handle401
     return object : TurnDispatchPorts {
-        override val state: ChatState = runtime.state
-        override val scope: CoroutineScope = runtime.scope
-        override val prefs: SharedPreferences = prefs
-        override val accountKey: String = runtime.accountKey
+        override val state: ChatState = identity.state
+        override val scope: CoroutineScope = identity.scope
+        override val prefs: SharedPreferences = identity.prefs
+        override val accountKey: String = identity.accountKey
         override val mobileActions: MobileActionChat?
             get() = mobileActionsProvider()
 
         override fun captureProjectOpeningGuard(opening: ProjectOpening): () -> Boolean {
             val owner = opening.project.profile
-            val captured = runtime.botPreferences.prompts(owner)
-            return { runtime.botPreferences.prompts(owner) == captured }
+            val captured = identity.botPreferences.prompts(owner)
+            return { identity.botPreferences.prompts(owner) == captured }
         }
 
         override fun persistWorkspace(
             sync: Boolean,
             editComposer: ((SharedPreferences.Editor) -> Unit)?,
-        ): Boolean = runtime.persistence.persist(sync = sync, editComposer = editComposer)
+        ): Boolean = workspace.persistence.persist(sync = sync, editComposer = editComposer)
 
         override fun sendGroup(
             s: SessionState,
@@ -737,10 +746,10 @@ internal fun buildRootTurnDispatchPorts(
             finishEdit: (Boolean) -> Unit,
         ): Boolean = hostSendGroup(s, text, files, consumeDraft, finishEdit)
 
-        override fun inputHistoryFor(target: SessionState): ComposerHistory? = runtime.access.inputHistoryFor(target)
+        override fun inputHistoryFor(target: SessionState): ComposerHistory? = workspace.access.inputHistoryFor(target)
 
         override fun captureArtifactSource(s: SessionState): ReplyArtifactSource? =
-            ReplyArtifactSource.capture(s, runtime.taskAccess, runtime.wave2.libraryIndex)
+            ReplyArtifactSource.capture(s, workspace.taskAccess, workspace.wave2.libraryIndex)
 
         override fun findSubmissionDraft(
             profile: String?,
@@ -748,15 +757,15 @@ internal fun buildRootTurnDispatchPorts(
             text: String,
             files: List<ComposerAttachment>,
             firstTurn: FirstTurnModel?,
-        ): PendingDraft? = runtime.persistence.findSubmissionDraft(profile, key, text, files, firstTurn)
+        ): PendingDraft? = workspace.persistence.findSubmissionDraft(profile, key, text, files, firstTurn)
 
-        override fun chatContract(profile: String?): NativeChatContract? = profile?.let(runtime.chatContracts::get)
+        override fun chatContract(profile: String?): NativeChatContract? = profile?.let(workspace.chatContracts::get)
 
         override fun setChatContract(
             profile: String,
             contract: NativeChatContract,
         ) {
-            runtime.chatContracts[profile] = contract
+            workspace.chatContracts[profile] = contract
         }
 
         override suspend fun preparePhonePrompt(
@@ -765,12 +774,12 @@ internal fun buildRootTurnDispatchPorts(
             first: Boolean,
             onOrdinary: (PhonePromptPreview, String?) -> Unit,
         ): PreparedPhonePrompt? {
-            val settings = runtime.botPreferences.prompts(profile)
+            val settings = identity.botPreferences.prompts(profile)
             val snapshot =
                 preparePhonePromptSnapshot(settings, first) { preview ->
                     onOrdinary(preview, settings.snapshotFingerprint(first = false))
                 }
-            if (session.botProfile != profile || settings != runtime.botPreferences.prompts(profile)) return null
+            if (session.botProfile != profile || settings != identity.botPreferences.prompts(profile)) return null
             return PreparedPhonePrompt(snapshot, settings.snapshotFingerprint(first), first)
         }
 
@@ -783,10 +792,10 @@ internal fun buildRootTurnDispatchPorts(
         ): PreparedProjectSession {
             val (resources, activeLocale) = effectiveLocaleResources()
             return opening.prepare(
-                runtime.api.nativeGateway,
-                runtime.sprint.sessionControl,
-                prefs,
-                runtime.profiles,
+                identity.api.nativeGateway,
+                workspace.sprint.sessionControl,
+                identity.prefs,
+                workspace.profiles,
                 hasAttachments,
                 firstTurn = firstTurn,
                 current = current,
@@ -811,7 +820,7 @@ internal fun buildRootTurnDispatchPorts(
             onPersisted: (PendingDraft) -> Unit,
             editComposer: (SharedPreferences.Editor) -> Unit,
         ): Boolean =
-            runtime.persistence.persistDraft(
+            workspace.persistence.persistDraft(
                 key,
                 text,
                 key,
@@ -833,25 +842,25 @@ internal fun buildRootTurnDispatchPorts(
             sessionKey: String,
             attachments: List<ComposerAttachment>,
             profile: String?,
-        ) = runtime.sprint.rememberSentAttachments(sessionKey, attachments, runtime.attachmentStore, profile)
+        ) = workspace.sprint.rememberSentAttachments(sessionKey, attachments, collaboration.attachmentStore, profile)
 
         override fun startedForegroundReply(
             s: SessionState,
             turn: LiveTurn,
             restoring: Boolean,
-        ) = runtime.foregroundReplies.started(s, turn, restoring)
+        ) = directory.directoryOwner.foregroundReplies.started(s, turn, restoring)
 
         override fun buildSingleQueueAction(
             s: SessionState,
             entry: QueuedPrompt,
         ): LocalQueueAction? {
-            val location = runtime.taskAccess.locate(s) ?: return null
+            val location = workspace.taskAccess.locate(s) ?: return null
             return LocalQueueAction(
                 target = location,
                 queue = s.queue,
                 operation = LocalQueueOperation.SendOne,
                 entry = entry,
-                route = runtime.taskAccess.routeEpoch,
+                route = workspace.taskAccess.routeEpoch,
                 server = null,
             )
         }
@@ -861,19 +870,15 @@ internal fun buildRootTurnDispatchPorts(
 }
 
 /**
- * Syncs [directoryPollingRef] (guarded by `!accessGuard.retired` inside settlement ports) and
- * publishes the latest read-only [TurnLivePolicySnapshot] on every recomposition, retiring
+ * Publishes the latest read-only [TurnLivePolicySnapshot] on every recomposition, retiring
  * [orchestrator] strictly when leaving composition or changing `turnOwnerKey`.
  */
 @Composable
 internal fun TurnOrchestratorLifecycleEffect(
-    directoryPollingRef: AtomicReference<DirectoryPolling>,
-    directoryPolling: DirectoryPolling,
     orchestrator: TurnOrchestrator,
     buildPolicy: () -> TurnLivePolicySnapshot,
 ) {
     SideEffect {
-        directoryPollingRef.set(directoryPolling)
         orchestrator.publishPolicy(buildPolicy())
     }
     DisposableEffect(orchestrator) {
@@ -906,38 +911,24 @@ internal fun createRootTurnOrchestrator(
 /** Bundle of turn orchestration, cold-start restore, and hosted-group send runtime handles. */
 @Stable
 internal class RootTurnRuntime(
-    val directoryPollingRef: AtomicReference<DirectoryPolling>,
     val orchestrator: TurnOrchestrator,
     val commands: RootTurnCommands,
     val coldStartRestore: ColdStartRestoreCoordinator,
-    private val sendGroupAction: (
-        session: SessionState,
-        text: String,
-        files: List<ComposerAttachment>,
-        consumeDraft: Boolean,
-        finishEdit: (Boolean) -> Unit,
-    ) -> Boolean,
-) {
-    fun sendGroup(
-        s: SessionState,
-        text: String,
-        files: List<ComposerAttachment>,
-        consumeDraft: Boolean,
-        finishEdit: (Boolean) -> Unit = {},
-    ): Boolean = sendGroupAction(s, text, files, consumeDraft, finishEdit)
-}
+)
 
 /**
- * Remembers the account-scoped [RootTurnRuntime], keeping [directoryPollingRef] synced via
- * [TurnOrchestratorLifecycleEffect] and reading dynamic callbacks (`mobileActionsProvider`,
- * `hasPendingGroupEvent`, `parity`, `onClearSearchMatches`, `runtime`) via [rememberUpdatedState].
+ * Remembers the account-scoped [RootTurnRuntime], reading live [DirectoryPolling] directly from
+ * [DirectoryReadHandle.directoryOwner] without a duplicate `AtomicReference`, and reading dynamic
+ * callbacks (`mobileActionsProvider`, `hasPendingGroupEvent`, `parity`, `onClearSearchMatches`) via
+ * [rememberUpdatedState].
  */
 @Composable
 internal fun rememberRootTurnRuntime(
-    runtime: RootAccountRuntime,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    directory: DirectoryReadHandle,
+    collaboration: CollaborationStoresHandle,
     activity: MainActivity,
-    prefs: SharedPreferences,
-    minimal: Boolean,
     navigation: MobileNavigation,
     parity: ParityRootState,
     displaySettings: TranscriptDisplaySettings,
@@ -945,85 +936,72 @@ internal fun rememberRootTurnRuntime(
     hasPendingGroupEvent: () -> Boolean,
     onClearSearchMatches: (Set<String>, Set<String>) -> Unit,
 ): RootTurnRuntime {
-    val latestRuntime = rememberUpdatedState(runtime)
+    val latestIdentity = rememberUpdatedState(identity)
+    val latestWorkspace = rememberUpdatedState(workspace)
+    val latestDirectory = rememberUpdatedState(directory)
+    val latestCollaboration = rememberUpdatedState(collaboration)
     val latestParity = rememberUpdatedState(parity)
     val latestMobileActionsProvider = rememberUpdatedState(mobileActionsProvider)
     val latestHasPendingGroupEvent = rememberUpdatedState(hasPendingGroupEvent)
     val latestClearSearchMatches = rememberUpdatedState(onClearSearchMatches)
-    val sendGroupAction: (
-        SessionState,
-        String,
-        List<ComposerAttachment>,
-        Boolean,
-        (Boolean) -> Unit,
-    ) -> Boolean = { s, text, files, consumeDraft, finishEdit ->
-        val currentRuntime = latestRuntime.value
-        sendHostedGroupMessage(
-            scope = currentRuntime.scope,
-            appState = currentRuntime.state,
-            groups = currentRuntime.groups,
-            session = s,
-            text = text,
-            files = files,
-            consumeDraft = consumeDraft,
-            roomSlot = currentRuntime.access::roomSlot,
-            hasPendingGroupEvent = { latestHasPendingGroupEvent.value() },
-            onUnauthorized = currentRuntime.lifecycle::handle401,
-            persist = currentRuntime.persistence::persist,
-            finishEdit = finishEdit,
-        )
-    }
     val turnOwnerKey =
         TurnOwnerKey(
-            state = runtime.state,
-            api = runtime.api,
-            accountKey = runtime.accountKey,
-            logged = runtime.state.logged,
-            authGeneration = runtime.state.authGeneration,
-            gatewayAuthGeneration = runtime.api.nativeGateway.authenticationGeneration,
-            dashboardAccount = runtime.dashboardAccount,
+            state = identity.state,
+            api = identity.api,
+            accountKey = identity.accountKey,
+            logged = identity.state.logged,
+            authGeneration = identity.state.authGeneration,
+            gatewayAuthGeneration = identity.api.nativeGateway.authenticationGeneration,
+            dashboardAccount = identity.dashboardAccount,
         )
-    val directoryPollingRef = remember(turnOwnerKey) { AtomicReference(runtime.directoryPolling) }
 
     fun currentTurnLivePolicy(): TurnLivePolicySnapshot =
         buildRootTurnLivePolicy(
-            runtime = latestRuntime.value,
+            identity = latestIdentity.value,
+            workspace = latestWorkspace.value,
+            directory = latestDirectory.value,
+            collaboration = latestCollaboration.value,
             isForegroundStarted = { activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) },
-            minimal = minimal,
             navigation = navigation,
             allowsPhoneLocation = { settings, required -> activity.allowsPhoneLocation(settings, required) },
         )
 
     val turnOrchestrator =
-        remember(turnOwnerKey, activity, prefs, runtime.scope) {
+        remember(turnOwnerKey, activity, identity.prefs, identity.scope) {
             createRootTurnOrchestrator(
-                state = runtime.state,
-                accountKey = runtime.accountKey,
+                state = identity.state,
+                accountKey = identity.accountKey,
                 initialPolicy = currentTurnLivePolicy(),
                 settlementPorts = { accessGuard, ownerIdentity ->
                     buildRootTurnSettlementPorts(
-                        runtime = runtime,
+                        identity = identity,
+                        workspace = workspace,
+                        directory = directory,
+                        collaboration = collaboration,
                         accessGuard = accessGuard,
                         ownerIdentity = ownerIdentity,
-                        prefs = prefs,
-                        directoryPollingRef = directoryPollingRef,
+                        directoryPolling = { latestDirectory.value.directoryOwner.directoryPolling },
                         parityProvider = { latestParity.value },
-                        handle401 = { gen -> latestRuntime.value.lifecycle.handle401(gen) },
+                        handle401 = { gen -> latestWorkspace.value.lifecycle.handle401(gen) },
                     )
                 },
                 connectPorts = { ownerIdentity ->
                     buildRootTurnConnectPorts(
-                        runtime = runtime,
+                        identity = identity,
+                        workspace = workspace,
+                        directory = directory,
+                        collaboration = collaboration,
                         ownerIdentity = ownerIdentity,
-                        prefs = prefs,
                         parityProvider = { latestParity.value },
-                        handle401 = { gen -> latestRuntime.value.lifecycle.handle401(gen) },
+                        handle401 = { gen -> latestWorkspace.value.lifecycle.handle401(gen) },
                     )
                 },
                 dispatchPorts = {
                     buildRootTurnDispatchPorts(
-                        runtime = runtime,
-                        prefs = prefs,
+                        identity = identity,
+                        workspace = workspace,
+                        directory = directory,
+                        collaboration = collaboration,
                         mobileActionsProvider = { latestMobileActionsProvider.value() },
                         preparePhonePromptSnapshot = { settings, first, onOrdinary ->
                             preparePhonePrompt(activity, settings, first = first, onOrdinary = onOrdinary)
@@ -1032,32 +1010,66 @@ internal fun rememberRootTurnRuntime(
                             val activeLocale = activity.localeManager.effectiveLocale.value
                             activity.forHermesLocale(activeLocale).resources to activeLocale
                         },
-                        sendGroup = sendGroupAction,
-                        handle401 = { gen -> latestRuntime.value.lifecycle.handle401(gen) },
+                        sendGroup = { s, text, files, consumeDraft, finishEdit ->
+                            if (!identity.state.logged ||
+                                identity.state.authGeneration != turnOwnerKey.authGeneration ||
+                                identity.api.nativeGateway.authenticationGeneration != turnOwnerKey.gatewayAuthGeneration
+                            ) {
+                                finishEdit(false)
+                                false
+                            } else {
+                                sendHostedGroupMessage(
+                                    scope = identity.scope,
+                                    appState = identity.state,
+                                    groups = collaboration.groups,
+                                    session = s,
+                                    text = text,
+                                    files = files,
+                                    consumeDraft = consumeDraft,
+                                    roomSlot = workspace.access::roomSlot,
+                                    hasPendingGroupEvent = { latestHasPendingGroupEvent.value() },
+                                    onUnauthorized = workspace.lifecycle::handle401,
+                                    persist = workspace.persistence::persist,
+                                    finishEdit = finishEdit,
+                                )
+                            }
+                        },
+                        handle401 = { gen -> latestWorkspace.value.lifecycle.handle401(gen) },
                     )
                 },
             )
         }
     val turnCommands =
-        remember(turnOrchestrator, runtime.state, runtime.historyLoader, runtime.localSearch, displaySettings) {
+        remember(
+            turnOrchestrator,
+            identity.state,
+            directory.directoryOwner.historyLoader,
+            directory.localSearch,
+            displaySettings,
+        ) {
             RootTurnCommands(
                 orchestrator = turnOrchestrator,
-                state = runtime.state,
-                historyLoader = runtime.historyLoader,
-                localSearch = runtime.localSearch,
+                state = identity.state,
+                historyLoader = directory.directoryOwner.historyLoader,
+                localSearch = directory.localSearch,
                 displaySettings = displaySettings,
                 clearSearchMatchesForKeys = { keys, localKeys -> latestClearSearchMatches.value(keys, localKeys) },
             )
         }
-    TurnOrchestratorLifecycleEffect(directoryPollingRef, runtime.directoryPolling, turnOrchestrator, ::currentTurnLivePolicy)
-    val coldStartRestore = rememberRootColdStartRestore(runtime, turnCommands)
-    return remember(directoryPollingRef, turnOrchestrator, turnCommands, coldStartRestore) {
+    TurnOrchestratorLifecycleEffect(turnOrchestrator, ::currentTurnLivePolicy)
+    val coldStartRestore =
+        rememberRootColdStartRestore(
+            identity = identity,
+            workspace = workspace,
+            directoryOwner = directory.directoryOwner,
+            groups = collaboration.groups,
+            turnCommands = turnCommands,
+        )
+    return remember(turnOrchestrator, turnCommands, coldStartRestore) {
         RootTurnRuntime(
-            directoryPollingRef = directoryPollingRef,
             orchestrator = turnOrchestrator,
             commands = turnCommands,
             coldStartRestore = coldStartRestore,
-            sendGroupAction = sendGroupAction,
         )
     }
 }
@@ -1071,6 +1083,14 @@ internal class RootTurnCommands(
     private val displaySettings: TranscriptDisplaySettings,
     private val clearSearchMatchesForKeys: (Set<String>, Set<String>) -> Unit,
 ) {
+    fun sendGroup(
+        s: SessionState,
+        text: String,
+        files: List<ComposerAttachment>,
+        consumeDraft: Boolean,
+        finishEdit: (Boolean) -> Unit = {},
+    ): Boolean = orchestrator.sendGroup(s, text, files, consumeDraft, finishEdit)
+
     fun commitTurn(
         s: SessionState,
         turn: LiveTurn,

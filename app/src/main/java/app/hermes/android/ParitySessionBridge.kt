@@ -18,16 +18,19 @@ internal data class ParitySessionContext(
 )
 
 @Composable
-internal fun rememberParitySessionContext(runtime: RootAccountRuntime): ParitySessionContext {
-    val state = runtime.state
-    val api = runtime.api
-    val accountKey = runtime.accountKey
-    val dashboardAccount = runtime.dashboardAccount
-    val access = runtime.access
-    val profiles = runtime.profiles
-    val groups = runtime.groups
-    val sprint = runtime.sprint
-    val taskAccess = runtime.taskAccess
+internal fun rememberParitySessionContext(
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    groups: HostedGroups,
+): ParitySessionContext {
+    val state = identity.state
+    val api = identity.api
+    val accountKey = identity.accountKey
+    val dashboardAccount = identity.dashboardAccount
+    val access = workspace.access
+    val profiles = workspace.profiles
+    val sprint = workspace.sprint
+    val taskAccess = workspace.taskAccess
     val primaryBot = profiles.directory?.defaultProfile
     val verifiedRoutes = access.verifiedRoutes
     val parityBot = state.current.botProfile?.takeIf(access::canDisplayProfile) ?: primaryBot ?: "default"

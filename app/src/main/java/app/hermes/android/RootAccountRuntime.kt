@@ -4,7 +4,9 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.widget.Toast
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
@@ -15,7 +17,13 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /**
  * Signed-in gate at the root of an account session. Keeps login rendering and prompt deadline
@@ -35,14 +43,9 @@ internal fun SignedInRootEntry(
     content()
 }
 
-/**
- * Strictly non-UI, account-scoped runtime core shared across turn orchestration, cold-start
- * restore, observers, and workspace hosts. Dynamic environment reads go through Compose [State]
- * holders so recompositions never expose stale snapshots.
- */
 @Stable
-internal class RootAccountRuntime(
-    val appContext: Context,
+internal class AccountIdentityHandle(
+    private val appContext: Context,
     val api: Api,
     val accountKey: String,
     val dashboardAccount: DashboardAccount?,
@@ -50,76 +53,286 @@ internal class RootAccountRuntime(
     val prefs: SharedPreferences,
     val scope: CoroutineScope,
     val botPreferences: BotProfilePreferences,
-    val scheduledDrafts: ScheduledDraftStore,
-    val markers: MessageReadState,
-    val groupPresets: GroupPresets,
-    val inputHistories: ComposerHistoryBook,
-    val templates: TaskTemplateStore,
-    val localSearch: LocalSessionSearch,
-    val profiles: BotProfileStore,
-    val botCreator: DashboardBotCreator,
-    val chatContracts: SnapshotStateMap<String, NativeChatContract>,
-    val workspaces: WorkspaceReadStores,
-    val resultInbox: ResultInboxStore,
-    val groups: HostedGroups,
-    val groupPeers: GroupPeerCoordinator,
-    val workgroupStore: WorkgroupDraftStore,
-    val readingPositions: ChatReadingPositionStore,
-    val attachmentStore: ComposerAttachmentStore,
-    val access: RootSessionAccessPolicy,
-    val sprint: SprintWorkspaceController,
-    val organization: SessionOrganization,
-    val personalAccess: PersonalSessionAccess,
-    val archives: ArchiveChanges,
-    val wave2: Wave2WorkspaceController,
-    val taskAccess: TaskAccess,
-    val agentDistributionClient: AgentDistributionClient?,
-    val botProfileClient: BotProfileClient,
-    val subagentControlClient: SubagentControlClient,
-    val accountLibrary: AccountLibrary,
-    val groupRoomRefresh: RootGroupRoomRefreshCoordinator,
-    val connectionState: RootConnectionStatusState,
-    val capabilityReads: CapabilityReads,
-    val persistence: WorkspacePersistenceCoordinator,
-    val lifecycle: RootWorkspaceLifecycleOwner,
-    val accountSwitch: RootAccountSwitchCoordinator,
-    val evictionCoordinator: SessionEvictionCoordinator,
-    val directoryOwner: SessionDirectoryObservationOwner,
-    val directoryHandles: DirectoryObservationHandles,
-    val directoryPolling: DirectoryPolling,
-    val conversationReads: RootConversationReads,
-    private val networkState: State<NetworkEnvironment>,
-    private val chatConnectionsState: State<Map<String, Long>>,
-    private val forkLinksState: State<List<SessionForkLink>>,
 ) {
-    val directoryRouter: DirectorySessionRouter get() = directoryHandles.directoryRouter
-    val artifactReconciler: SessionArtifactReconciler get() = directoryHandles.artifactReconciler
-    val observationCoordinator: SessionObservationCoordinator get() = directoryHandles.observationCoordinator
-    val historyLoader: SessionHistoryLoader get() = directoryHandles.historyLoader
-    val referenceAccess: ReferenceAccess get() = directoryHandles.referenceAccess
-    val foregroundReplies: ForegroundVoiceReplies get() = directoryHandles.foregroundReplies
-    val activeProfiles: SnapshotStateMap<String?, Boolean> get() = directoryHandles.activeProfiles
-    val transcripts: SessionTranscriptCache get() = directoryHandles.historyLoader.transcripts
-    val capabilitySnapshots: Map<String, ProfileCapabilitySnapshot> get() = capabilityReads.values
-    val primaryBot: String? get() = profiles.directory?.defaultProfile
-    val network: NetworkEnvironment get() = networkState.value
-    val networkRoute: RootNetworkRouteState get() = resolveRootNetworkRoute(api.services, networkState.value, state.logged)
-    val chatConnections: Map<String, Long> get() = chatConnectionsState.value
-    val forkLinks: List<SessionForkLink> get() = forkLinksState.value
     val minimal: Boolean get() = botPreferences.activeMode == UsageMode.Minimal
 
     fun branchPrefs(profile: String?): SharedPreferences = branchPrefsFor(appContext, prefs, accountKey, profile)
 }
 
+@Stable
+internal class WorkspaceSessionHandle(
+    val profiles: BotProfileStore,
+    val access: RootSessionAccessPolicy,
+    val sprint: SprintWorkspaceController,
+    val wave2: Wave2WorkspaceController,
+    val taskAccess: TaskAccess,
+    val persistence: WorkspacePersistenceCoordinator,
+    val lifecycle: RootWorkspaceLifecycleOwner,
+    val personalAccess: PersonalSessionAccess,
+    val chatContracts: SnapshotStateMap<String, NativeChatContract>,
+    val workspaces: WorkspaceReadStores,
+) {
+    val primaryBot: String? get() = profiles.directory?.defaultProfile
+}
+
+@Stable
+internal class AccountLiveEnvironment(
+    private val api: Api,
+    private val state: ChatState,
+    val connectionState: RootConnectionStatusState,
+    private val capabilityReads: CapabilityReads,
+    private val networkState: State<NetworkEnvironment>,
+    private val chatConnectionsState: State<Map<String, Long>>,
+    private val forkLinksState: State<List<SessionForkLink>>,
+) {
+    val networkRoute: RootNetworkRouteState
+        get() = resolveRootNetworkRoute(api.services, networkState.value, state.logged)
+    val capabilitySnapshots: Map<String, ProfileCapabilitySnapshot> get() = capabilityReads.values
+    val chatConnections: Map<String, Long> get() = chatConnectionsState.value
+    val forkLinks: List<SessionForkLink> get() = forkLinksState.value
+}
+
+@Stable
+internal class DirectoryReadHandle(
+    val directoryOwner: SessionDirectoryObservationOwner,
+    val localSearch: LocalSessionSearch,
+    val organization: SessionOrganization,
+    val archives: ArchiveChanges,
+    val markers: MessageReadState,
+    val resultInbox: ResultInboxStore,
+    val conversationReads: RootConversationReads,
+    val environment: AccountLiveEnvironment,
+)
+
+@Stable
+internal class CollaborationStoresHandle(
+    val groups: HostedGroups,
+    private val groupPeersState: State<GroupPeerCoordinator>,
+    val groupPresets: GroupPresets,
+    val groupRoomRefresh: RootGroupRoomRefreshCoordinator,
+    val workgroupStore: WorkgroupDraftStore,
+    val attachmentStore: ComposerAttachmentStore,
+    val accountLibrary: AccountLibrary,
+    val scheduledDrafts: ScheduledDraftStore,
+    val templates: TaskTemplateStore,
+) {
+    val groupPeers: GroupPeerCoordinator get() = groupPeersState.value
+}
+
 /**
- * Remembers and binds the non-UI account runtime, preserving every original `remember` key and
- * lifecycle effect. Callbacks that can rebuild with UI state (`onRevokeDiscoveries`,
- * `onOpenServerLogin`, `clearAssistDraft`, `onSignOut`) and dynamic snapshots (`network`,
- * `forkLinks`, `chatConnections`) are read through [rememberUpdatedState] / [collectAsState] so
- * closures never capture stale owners.
+ * Narrow, capability-scoped facade held strictly in `MainActivity.kt`. Keeps account-internal
+ * stores (`inputHistories`, `readingPositions`, `capabilityReads`, `evictionCoordinator`,
+ * `directoryHandles`, `activeProfiles`, `network`, `agentDistributionClient`, `botProfileClient`,
+ * `appContext`) private or deleted while handing focused handles and ports to downstream hosts.
+ */
+@Stable
+internal class RootAccountScope(
+    val identity: AccountIdentityHandle,
+    val workspace: WorkspaceSessionHandle,
+    val directory: DirectoryReadHandle,
+    val collaboration: CollaborationStoresHandle,
+    val botCreator: DashboardBotCreator,
+    val accountSwitch: RootAccountSwitchCoordinator,
+    val subagentControlClient: SubagentControlClient,
+    private val observerResources: RootAccountObserverResources,
+    private val distributionClient: AgentDistributionClient?,
+    private val profileClient: BotProfileClient,
+) {
+    val chatSplitTopBar: ChatSplitTopBarPort =
+        object : ChatSplitTopBarPort {
+            override val state get() = identity.state
+            override val scope get() = identity.scope
+            override val profiles get() = workspace.profiles
+            override val sprint get() = workspace.sprint
+            override val taskAccess get() = workspace.taskAccess
+            override val access get() = workspace.access
+            override val botPreferences get() = identity.botPreferences
+            override val chatContracts get() = workspace.chatContracts
+            override val capabilitySnapshots get() = directory.environment.capabilitySnapshots
+            override val networkOnline get() = directory.environment.networkRoute.networkOnline
+            override val networkRestricted get() = directory.environment.networkRoute.networkRestricted
+            override val networkRevision get() = directory.environment.networkRoute.networkRevision
+            override val accountKey get() = identity.accountKey
+            override val dashboardAccount get() = identity.dashboardAccount
+            override val groups get() = collaboration.groups
+            override val wave2 get() = workspace.wave2
+            override val organization get() = directory.organization
+            override val accountLibrary get() = collaboration.accountLibrary
+            override val scheduledDrafts get() = collaboration.scheduledDrafts
+            override val cronClientKey get() = identity.api
+
+            override fun refreshCapabilities(
+                targetProfile: String?,
+                includeDetails: Boolean,
+                manual: Boolean,
+            ) = directory.directoryOwner.refreshCapabilities(targetProfile, includeDetails, manual)
+
+            override fun requestSessionHistory(
+                session: SessionState,
+                force: Boolean,
+            ) = directory.directoryOwner.historyLoader.requestSessionHistory(session, force = force)
+
+            override fun notifyDirectoryChanged(profile: String?) = directory.directoryOwner.directoryPolling.changed(profile)
+
+            override fun historyFingerprint(key: String): TranscriptFingerprint = directory.directoryOwner.historyLoader.fingerprint(key)
+
+            override fun onUnauthorized(authGen: Int) = workspace.lifecycle.handle401(authGen)
+
+            override fun hermesFeatures(): HermesFeatures = workspace.wave2.hermesFeatures(identity.api)
+
+            override fun directoryIdentityIndex(): SessionIdentityIndex = directory.directoryOwner.directoryRouter.identityIndex()
+
+            override fun displayStatus(
+                session: SessionState,
+                activity: NativeSessionActivity?,
+            ): SessionDisplayStatus = directory.directoryOwner.observationCoordinator.displayStatus(session, activity)
+
+            override suspend fun loadHistoryPage(
+                sid: String,
+                offset: Int,
+                pagination: SessionState?,
+                stillCurrent: () -> Boolean,
+            ): HistoryPage? = directory.directoryOwner.historyLoader.loadHistoryPage(sid, offset, pagination, stillCurrent)
+
+            override fun refreshLibraryDirectory() = directory.directoryOwner.directoryPolling.pull()
+
+            override fun workspaceCacheFor(profile: String?): WorkspaceReadCache = workspace.workspaces.forProfile(profile)
+
+            override fun createCronClient(
+                profile: String,
+                authorizedRoomDeliveries: () -> Set<String>,
+            ): ScheduledTaskClient =
+                identity.api.scheduledTasks(
+                    profile = profile,
+                    grant = { workspace.profiles.profileGrant(profile) },
+                    authorizedRoomDeliveries = authorizedRoomDeliveries,
+                )
+
+            override suspend fun loadMultiBotCron(
+                excludeProfile: String,
+                authorizedBots: List<Pair<String, String>>,
+                force: Boolean,
+                onAvailable: (String, List<MultiBotCronJobItem>) -> Unit,
+            ): Result<MultiBotCronOverviewResult> =
+                try {
+                    Result.success(
+                        loadMultiBotCronOverview(
+                            origin = identity.api.origin,
+                            client = identity.api.authenticatedHttpClient,
+                            authorizedBots = authorizedBots.filterNot { it.first == excludeProfile },
+                            cacheForProfile = workspace.workspaces::forProfile,
+                            force = force,
+                            onAvailable = onAvailable,
+                        ),
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: ApiException) {
+                    Result.failure(error)
+                } catch (error: Exception) {
+                    Result.failure(error)
+                }
+        }
+
+    val chatReadingRestore: ChatReadingRestorePort =
+        object : ChatReadingRestorePort {
+            override val api get() = identity.api
+            override val accountKey get() = identity.accountKey
+            override val dashboardAccount get() = identity.dashboardAccount
+            override val state get() = identity.state
+            override val scope get() = identity.scope
+            override val profiles get() = workspace.profiles
+            override val access get() = workspace.access
+            override val sprint get() = workspace.sprint
+            override val taskAccess get() = workspace.taskAccess
+            override val groups get() = collaboration.groups
+            override val markers get() = directory.markers
+            override val resultInbox get() = directory.resultInbox
+            override val accountLibrary get() = collaboration.accountLibrary
+            override val localSearch get() = directory.localSearch
+            override val historyLoader get() = directory.directoryOwner.historyLoader
+            override val directoryRouter get() = directory.directoryOwner.directoryRouter
+            override val analyticsClient get() = workspace.wave2.analytics
+
+            override fun onUnauthorized(authGeneration: Int) = workspace.lifecycle.handle401(authGeneration)
+        }
+
+    val chatInputTask: ChatInputTaskPort =
+        object : ChatInputTaskPort {
+            override val api get() = identity.api
+            override val accountKey get() = identity.accountKey
+            override val dashboardAccount get() = identity.dashboardAccount
+            override val state get() = identity.state
+            override val prefs get() = identity.prefs
+            override val scope get() = identity.scope
+            override val profiles get() = workspace.profiles
+            override val groups get() = collaboration.groups
+            override val workgroupStore get() = collaboration.workgroupStore
+            override val attachmentStore get() = collaboration.attachmentStore
+            override val sprint get() = workspace.sprint
+            override val wave2 get() = workspace.wave2
+            override val taskAccess get() = workspace.taskAccess
+            override val chatContracts get() = workspace.chatContracts
+            override val referenceAccess get() = directory.directoryOwner.referenceAccess
+            override val foregroundReplies get() = directory.directoryOwner.foregroundReplies
+            override val artifactReconciler get() = directory.directoryOwner.artifactReconciler
+            override val historyLoader get() = directory.directoryOwner.historyLoader
+            override val observationCoordinator get() = directory.directoryOwner.observationCoordinator
+            override val markers get() = directory.markers
+
+            override fun runningInput(): RunningInput = identity.botPreferences.runningInput()
+
+            override fun inputHistoryFor(session: SessionState): ComposerHistory? = workspace.access.inputHistoryFor(session)
+
+            override fun notifyDirectoryChanged(profile: String?) = directory.directoryOwner.directoryPolling.changed(profile)
+
+            override fun onUnauthorized(authGeneration: Int) = workspace.lifecycle.handle401(authGeneration)
+        }
+
+    @Composable
+    fun ProvideAccountClients(content: @Composable () -> Unit) {
+        CompositionLocalProvider(
+            LocalAgentDistributionClient provides distributionClient,
+            LocalBotProfileClient provides profileClient,
+            LocalSubagentControlClient provides subagentControlClient,
+            content = content,
+        )
+    }
+
+    @Composable
+    fun BindRuntimeObservers(
+        lifecycleOwner: LifecycleOwner,
+        turnRuntime: RootTurnRuntime,
+        selectedOrigin: DashboardServer?,
+        inviteGroup: Boolean,
+        selectedBotFilter: String?,
+        onClearSelectedBotFilter: () -> Unit,
+        onClearRevokedSearchMatches: () -> Unit,
+        onDirectorySession: (DirectorySession) -> SessionState,
+    ) {
+        BindAccountRuntimeObservers(
+            lifecycleOwner = lifecycleOwner,
+            resources = observerResources,
+            turnRuntime = turnRuntime,
+            selectedOrigin = selectedOrigin,
+            inviteGroup = inviteGroup,
+            selectedBotFilter = selectedBotFilter,
+            onClearSelectedBotFilter = onClearSelectedBotFilter,
+            onClearRevokedSearchMatches = onClearRevokedSearchMatches,
+            onDirectorySession = onDirectorySession,
+        )
+    }
+}
+
+/**
+ * Remembers and binds the private account scope and its core lifecycle effects, preserving every
+ * original `remember` key and LIFO teardown order. Dynamic snapshots (`network`, `forkLinks`,
+ * `chatConnections`, `groupPeers`) and callbacks (`onRevokeDiscoveries`, `onOpenServerLogin`,
+ * `clearAssistDraft`, `onSignOut`) are read through [rememberUpdatedState] / [collectAsState] so
+ * handles remain stable across credential or environment updates.
  */
 @Composable
-internal fun rememberRootAccountRuntime(
+internal fun rememberRootAccountScope(
     dashboard: DashboardSessions,
     lifecycleOwner: Lifecycle,
     api: Api,
@@ -128,7 +341,7 @@ internal fun rememberRootAccountRuntime(
     prefs: SharedPreferences,
     accountKey: String,
     dashboardAccount: DashboardAccount?,
-    accountPreferences: BotProfilePreferences?,
+    botPreferences: BotProfilePreferences,
     recorder: VoiceAudioRecorderBackend?,
     includeExternalChannels: Boolean,
     artifactTracker: ArtifactDiscoveryTracker,
@@ -138,39 +351,32 @@ internal fun rememberRootAccountRuntime(
     onOpenServerLogin: (originKey: String, suggestedProfile: String?) -> Unit,
     onSignOut: (String?) -> Unit,
     clearAssistDraft: () -> Unit,
-): RootAccountRuntime {
+): RootAccountScope {
     val ctx = LocalContext.current
     val appContext = ctx.applicationContext
     val scope = rememberCoroutineScope()
-    val botPreferences = accountPreferences ?: remember(prefs, api, accountKey) { BotProfilePreferences(prefs, accountKey) }
     val scheduledDrafts = remember(accountKey) { ScheduledDraftStore(ctx.accountPreferences("scheduledDrafts", accountKey)) }
     val markers = remember(prefs, accountKey) { MessageReadState(prefs, accountKey) }
     val groupPresets = remember(prefs, accountKey) { GroupPresets(prefs, accountKey) }
-    val inputHistories =
-        remember(api, accountKey, state.authGeneration) {
-            ComposerHistoryBook(appContext, accountKey, api)
-        }
+    val inputHistories = remember(api, accountKey, state.authGeneration) { ComposerHistoryBook(appContext, accountKey, api) }
     val templates =
         remember(api, accountKey, state.authGeneration, api.nativeGateway.authenticationGeneration) {
             TaskTemplateStore(appContext, accountKey)
         }
     val localSearch = remember(ctx, searchDatabaseName, state.logged, state.authGeneration) { LocalSessionSearch(ctx, searchDatabaseName) }
     val profiles =
-        rememberRootBotProfileStore(
-            api = api,
-            accountKey = accountKey,
-            state = state,
-            botPreferences = botPreferences,
-            inputHistories = inputHistories,
-            groupPresets = groupPresets,
-            templates = templates,
-            localSearch = localSearch,
-        )
+        rememberRootBotProfileStore(api, accountKey, state, botPreferences, inputHistories, groupPresets, templates, localSearch)
     val botCreator = remember(profiles) { DashboardBotCreator(api) }
     val chatContracts = remember(profiles) { mutableStateMapOf<String, NativeChatContract>() }
     val workspaces = remember(profiles) { WorkspaceReadStores(appContext, accountKey) }
     val resultInbox = remember(api) { ResultInboxStore.get(ctx, accountKey) }
     val groups = remember(profiles) { HostedGroups(appContext, accountKey, api.nativeGateway::withProfile) }
+    DisposableEffect(groups, profiles) {
+        onDispose {
+            groups.close()
+            profiles.close()
+        }
+    }
     val groupPeers =
         remember(groups, dashboard.credentialRevision) {
             val auth = state.authGeneration
@@ -182,20 +388,10 @@ internal fun rememberRootAccountRuntime(
                 current = { state.logged && state.authGeneration == auth },
             )
         }
+    val groupPeersState = rememberUpdatedState(groupPeers)
     val workgroupStore = remember(profiles) { WorkgroupDraftStore(appContext, accountKey) }
-    val readingPositions =
-        remember(api) {
-            ChatReadingPositionStore(ctx.accountPreferences("readingPositions", accountKey), accountKey)
-        }
-    val access =
-        rememberRootSessionAccessPolicy(
-            state = state,
-            profiles = profiles,
-            botPreferences = botPreferences,
-            groups = groups,
-            readingPositions = readingPositions,
-            inputHistories = inputHistories,
-        )
+    val readingPositions = remember(api) { ChatReadingPositionStore(ctx.accountPreferences("readingPositions", accountKey), accountKey) }
+    val access = rememberRootSessionAccessPolicy(state, profiles, botPreferences, groups, readingPositions, inputHistories)
     val currentOnRevokeDiscoveries = rememberUpdatedState(onRevokeDiscoveries)
     val sprint =
         remember(api, accountKey, chatContracts, profiles, state.logged, state.authGeneration) {
@@ -225,12 +421,7 @@ internal fun rememberRootAccountRuntime(
                 ctx.accountPreferences("personalAccess", accountKey),
                 savedSessions = { readSavedSessionIndex(prefs).entries },
             ) {
-                personalSessionSources(
-                    organization,
-                    templates,
-                    recoverAliases = true,
-                    parents = forkParentMapFor(state, sprint),
-                )
+                personalSessionSources(organization, templates, recoverAliases = true, parents = forkParentMapFor(state, sprint))
             }
         }
     val archives = remember(organization, state.authGeneration) { ArchiveChanges() }
@@ -247,9 +438,7 @@ internal fun rememberRootAccountRuntime(
                 isProfileAllowed = access::canDisplayProfile,
                 directoryGrant = profiles::avatarGrant,
                 recorder = recorder,
-                onToast = { shortMsg ->
-                    Toast.makeText(ctx, shortMsg, Toast.LENGTH_SHORT).show()
-                },
+                onToast = { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() },
             )
         }
     val taskAccess =
@@ -261,10 +450,7 @@ internal fun rememberRootAccountRuntime(
         remember(api, accountKey, state.logged, state.authGeneration, api.nativeGateway.authenticationGeneration) {
             runCatching { api.nativeGateway.agentDistributionClient() }.getOrNull()
         }
-    val botProfileClient =
-        remember(api, accountKey) {
-            BotProfileClient(api.nativeGateway)
-        }
+    val botProfileClient = remember(api, accountKey) { BotProfileClient(api.nativeGateway) }
     val subagentControlClient =
         remember(api, accountKey, profiles, sprint, taskAccess, state.authGeneration) {
             createGuardedSubagentControlClient(api, state, profiles, sprint, taskAccess)
@@ -289,21 +475,12 @@ internal fun rememberRootAccountRuntime(
     val capabilityReads = remember(api, state.logged, state.authGeneration) { CapabilityReads(scope) }
     val network = rememberDeviceNetwork(ctx, lifecycleOwner)
     val networkState = rememberUpdatedState(network)
-    val networkRoute = resolveRootNetworkRoute(api.services, network, state.logged)
     val chatConnectionsState = api.nativeGateway.activeChatConnections.collectAsState()
-    val routes = access.routes
-    val verifiedRoutes = access.verifiedRoutes
-    val forkLinks = rememberRootForkLinks(ctx, prefs, accountKey, state, routes)
+    val forkLinks = rememberRootForkLinks(ctx, prefs, accountKey, state, access.routes)
     val forkLinksState = rememberUpdatedState(forkLinks)
     val attachmentStore = remember(appContext) { ComposerAttachmentStore(appContext) }
     RootAttachmentCleanupEffect(ctx, prefs, api, accountKey, attachmentStore, groups, workgroupStore)
-    val persistence =
-        rememberWorkspacePersistenceCoordinator(
-            prefs = prefs,
-            state = state,
-            accountKey = accountKey,
-            saveReadingPosition = access::saveReadingPositionNow,
-        )
+    val persistence = rememberWorkspacePersistenceCoordinator(prefs, state, accountKey, access::saveReadingPositionNow)
     val lifecycle =
         rememberRootWorkspaceLifecycleOwner(
             context = ctx,
@@ -318,6 +495,7 @@ internal fun rememberRootAccountRuntime(
             onSignOut = onSignOut,
             ownerKey = lifecycleOwner,
         )
+    val latestLifecycle = rememberUpdatedState(lifecycle)
     BindWorkspaceLifecycleObservers(lifecycleOwner, dashboardAccount, wave2, lifecycle)
     val currentOpenServerLogin = rememberUpdatedState(onOpenServerLogin)
     val accountSwitch =
@@ -327,12 +505,23 @@ internal fun rememberRootAccountRuntime(
             state = state,
             scope = scope,
             phoneOrigin = phoneOrigin,
-            openServerLogin = { originKey ->
-                currentOpenServerLogin.value(originKey, botPreferences.activeProfile ?: profiles.directory?.defaultProfile)
-            },
-            onFailureHint = { failure -> state.hint = failure },
+            openServerLogin = { currentOpenServerLogin.value(it, botPreferences.activeProfile ?: profiles.directory?.defaultProfile) },
+            onFailureHint = { state.hint = it },
         )
     BindListeningTtsEffect(ctx, accountKey, state, wave2, lifecycle::handle401)
+    LaunchedEffect(resultInbox) { resultInbox.start() }
+    LaunchedEffect(lifecycleOwner, api, state.authGeneration) {
+        val generation = state.authGeneration
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if (!withContext(Dispatchers.IO) { api.hasSession() }) latestLifecycle.value.handle401(generation)
+        }
+    }
+    LaunchedEffect(state.hint) {
+        if (state.hint != null) {
+            delay(2_500L)
+            state.hint = null
+        }
+    }
     val evictionCoordinator =
         rememberSessionEvictionCoordinator(
             state = state,
@@ -344,22 +533,23 @@ internal fun rememberRootAccountRuntime(
             persistence = persistence,
             stores =
                 RootSessionEvictionStores(
-                    archives = archives,
-                    personalAccess = personalAccess,
-                    organization = organization,
-                    templates = templates,
-                    workgroupStore = workgroupStore,
-                    workspaces = workspaces,
-                    resultInbox = resultInbox,
-                    readingPositions = readingPositions,
-                    artifactTracker = artifactTracker,
+                    archives,
+                    personalAccess,
+                    organization,
+                    templates,
+                    workgroupStore,
+                    workspaces,
+                    resultInbox,
+                    readingPositions,
+                    artifactTracker,
                 ),
             onClearSearchMatches = onClearSearchMatches,
         )
-    val directoryBinding =
+    val directoryOwner =
         rememberSessionDirectoryObservationOwner(
             state = state,
             api = api,
+            scope = scope,
             profiles = profiles,
             accountKey = accountKey,
             sprint = sprint,
@@ -373,135 +563,134 @@ internal fun rememberRootAccountRuntime(
             environment =
                 RootDirectoryEnvironment(
                     servers = dashboard.servers,
-                    networkRevision = networkRoute.networkRevision,
+                    networkRevision = resolveRootNetworkRoute(api.services, network, state.logged).networkRevision,
                     includeExternalChannels = includeExternalChannels,
-                    verifiedRoutes = verifiedRoutes,
+                    verifiedRoutes = access.verifiedRoutes,
                     forkLinks = forkLinks,
                 ),
             onUnauthorized = lifecycle::handle401,
         )
-    val directoryOwner = directoryBinding.owner
-    val directoryHandles = directoryBinding.handles
-    val directoryPolling = directoryBinding.directoryPolling
     val conversationReads =
         rememberRootConversationReads(
-            api = api,
-            state = state,
-            profiles = profiles,
-            groups = groups,
-            sprint = sprint,
-            markers = markers,
-            directoryRouter = directoryHandles.directoryRouter,
-            resultInbox = resultInbox,
-            onMarked = onMarkedConversationRead,
+            api,
+            state,
+            profiles,
+            groups,
+            sprint,
+            markers,
+            directoryOwner.directoryRouter,
+            resultInbox,
+            onMarkedConversationRead,
         )
+    val identityHandle =
+        remember(appContext, api, accountKey, dashboardAccount, state, prefs, scope, botPreferences) {
+            AccountIdentityHandle(appContext, api, accountKey, dashboardAccount, state, prefs, scope, botPreferences)
+        }
+    val workspaceHandle =
+        remember(profiles, access, sprint, wave2, taskAccess, persistence, lifecycle, personalAccess, chatContracts, workspaces) {
+            WorkspaceSessionHandle(
+                profiles,
+                access,
+                sprint,
+                wave2,
+                taskAccess,
+                persistence,
+                lifecycle,
+                personalAccess,
+                chatContracts,
+                workspaces,
+            )
+        }
+    val liveEnvironment =
+        remember(api, state, connectionState, capabilityReads, networkState, chatConnectionsState, forkLinksState) {
+            AccountLiveEnvironment(api, state, connectionState, capabilityReads, networkState, chatConnectionsState, forkLinksState)
+        }
+    val directoryHandle =
+        remember(directoryOwner, localSearch, organization, archives, markers, resultInbox, conversationReads, liveEnvironment) {
+            DirectoryReadHandle(
+                directoryOwner,
+                localSearch,
+                organization,
+                archives,
+                markers,
+                resultInbox,
+                conversationReads,
+                liveEnvironment,
+            )
+        }
+    val collaborationHandle =
+        remember(
+            groups,
+            groupPeersState,
+            groupPresets,
+            groupRoomRefresh,
+            workgroupStore,
+            attachmentStore,
+            accountLibrary,
+            scheduledDrafts,
+            templates,
+        ) {
+            CollaborationStoresHandle(
+                groups,
+                groupPeersState,
+                groupPresets,
+                groupRoomRefresh,
+                workgroupStore,
+                attachmentStore,
+                accountLibrary,
+                scheduledDrafts,
+                templates,
+            )
+        }
+    val observerResources =
+        remember(
+            identityHandle,
+            workspaceHandle,
+            directoryHandle,
+            collaborationHandle,
+            readingPositions,
+            capabilityReads,
+            networkState,
+        ) {
+            RootAccountObserverResources(
+                identityHandle,
+                workspaceHandle,
+                directoryHandle,
+                collaborationHandle,
+                readingPositions,
+                capabilityReads,
+                networkState,
+            )
+        }
     return remember(
-        appContext,
-        api,
-        accountKey,
-        dashboardAccount,
-        state,
-        prefs,
-        scope,
-        botPreferences,
-        scheduledDrafts,
-        markers,
-        groupPresets,
-        inputHistories,
-        templates,
-        localSearch,
-        profiles,
+        identityHandle,
+        workspaceHandle,
+        directoryHandle,
+        collaborationHandle,
         botCreator,
-        chatContracts,
-        workspaces,
-        resultInbox,
-        groups,
-        groupPeers,
-        workgroupStore,
-        readingPositions,
-        attachmentStore,
-        access,
-        sprint,
-        organization,
-        personalAccess,
-        archives,
-        wave2,
-        taskAccess,
+        accountSwitch,
+        subagentControlClient,
+        observerResources,
         agentDistributionClient,
         botProfileClient,
-        subagentControlClient,
-        accountLibrary,
-        groupRoomRefresh,
-        connectionState,
-        capabilityReads,
-        persistence,
-        lifecycle,
-        accountSwitch,
-        evictionCoordinator,
-        directoryOwner,
-        directoryHandles,
-        directoryPolling,
-        conversationReads,
-        networkState,
-        chatConnectionsState,
-        forkLinksState,
     ) {
-        RootAccountRuntime(
-            appContext = appContext,
-            api = api,
-            accountKey = accountKey,
-            dashboardAccount = dashboardAccount,
-            state = state,
-            prefs = prefs,
-            scope = scope,
-            botPreferences = botPreferences,
-            scheduledDrafts = scheduledDrafts,
-            markers = markers,
-            groupPresets = groupPresets,
-            inputHistories = inputHistories,
-            templates = templates,
-            localSearch = localSearch,
-            profiles = profiles,
+        RootAccountScope(
+            identity = identityHandle,
+            workspace = workspaceHandle,
+            directory = directoryHandle,
+            collaboration = collaborationHandle,
             botCreator = botCreator,
-            chatContracts = chatContracts,
-            workspaces = workspaces,
-            resultInbox = resultInbox,
-            groups = groups,
-            groupPeers = groupPeers,
-            workgroupStore = workgroupStore,
-            readingPositions = readingPositions,
-            attachmentStore = attachmentStore,
-            access = access,
-            sprint = sprint,
-            organization = organization,
-            personalAccess = personalAccess,
-            archives = archives,
-            wave2 = wave2,
-            taskAccess = taskAccess,
-            agentDistributionClient = agentDistributionClient,
-            botProfileClient = botProfileClient,
-            subagentControlClient = subagentControlClient,
-            accountLibrary = accountLibrary,
-            groupRoomRefresh = groupRoomRefresh,
-            connectionState = connectionState,
-            capabilityReads = capabilityReads,
-            persistence = persistence,
-            lifecycle = lifecycle,
             accountSwitch = accountSwitch,
-            evictionCoordinator = evictionCoordinator,
-            directoryOwner = directoryOwner,
-            directoryHandles = directoryHandles,
-            directoryPolling = directoryPolling,
-            conversationReads = conversationReads,
-            networkState = networkState,
-            chatConnectionsState = chatConnectionsState,
-            forkLinksState = forkLinksState,
+            subagentControlClient = subagentControlClient,
+            observerResources = observerResources,
+            distributionClient = agentDistributionClient,
+            profileClient = botProfileClient,
         )
     }
 }
 
 /**
- * Binds [inboxState] clearing to [lifecycle] via identity-checked CAS so `RootAccountRuntime`
+ * Binds [inboxState] clearing to [lifecycle] via identity-checked CAS so [RootAccountScope]
  * never holds a UI-layer [RootResultAndInboxState] reference directly.
  */
 @Composable

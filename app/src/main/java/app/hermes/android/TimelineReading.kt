@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -179,16 +180,19 @@ internal fun revealTimelineQuestion(
 
 @Composable
 internal fun rememberTimelineReading(
-    runtime: RootAccountRuntime,
+    api: Api,
+    accountKey: String,
+    state: ChatState,
+    sprint: SprintWorkspaceController,
+    taskAccess: TaskAccess,
+    access: RootSessionAccessPolicy,
+    historyLoader: SessionHistoryLoader,
     session: SessionState,
     showVerifiedHistory: Boolean,
     onUnauthorized: (Int) -> Unit,
     resources: () -> Resources,
 ): TimelineReading {
-    val state = runtime.state
-    val taskAccess = runtime.taskAccess
-    val access = runtime.access
-    val historyLoader = runtime.historyLoader
+    val appContext = LocalContext.current.applicationContext
     return remember(
         taskAccess,
         session,
@@ -200,12 +204,12 @@ internal fun rememberTimelineReading(
         showVerifiedHistory,
     ) {
         TimelineReading(
-            runtime.appContext,
-            runtime.api,
+            appContext,
+            api,
             state,
-            runtime.accountKey,
+            accountKey,
             session,
-            runtime.sprint,
+            sprint,
             taskAccess,
             canRead = {
                 showVerifiedHistory &&

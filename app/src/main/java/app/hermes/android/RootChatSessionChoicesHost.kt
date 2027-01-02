@@ -13,8 +13,42 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+@Stable
+internal interface ChatSessionControlPort {
+    val state: ChatState
+    val scope: CoroutineScope
+    val profiles: BotProfileStore
+    val sprint: SprintWorkspaceController
+    val taskAccess: TaskAccess
+    val access: RootSessionAccessPolicy
+    val botPreferences: BotProfilePreferences
+    val chatContracts: Map<String, NativeChatContract>
+    val capabilitySnapshots: Map<String, ProfileCapabilitySnapshot>
+    val networkOnline: Boolean
+    val networkRestricted: Boolean
+    val networkRevision: Int
+
+    fun refreshCapabilities(
+        targetProfile: String?,
+        includeDetails: Boolean,
+        manual: Boolean = false,
+    )
+
+    fun requestSessionHistory(
+        session: SessionState,
+        force: Boolean = false,
+    )
+
+    fun notifyDirectoryChanged(profile: String? = null)
+
+    fun historyFingerprint(key: String): TranscriptFingerprint
+
+    fun onUnauthorized(authGen: Int)
+}
 
 internal data class ExplicitControlAttach(
     val profile: String,
@@ -85,29 +119,46 @@ internal class RootChatChoicesState {
     }
 }
 
-@Composable
-internal fun rememberRootChatChoicesState(
-    session: SessionState,
-    authGeneration: Int,
-): RootChatChoicesState =
-    remember(session, authGeneration) {
-        RootChatChoicesState()
-    }
+@Stable
+internal class RootChatControlSync(
+    val choicesState: RootChatChoicesState,
+    val canReadSessionControls: Boolean,
+    val pendingChoice: DeferredChoice?,
+    val requestExplicitControlAttach: (String) -> Unit,
+    val recheckModelChoices: (String, Int) -> Unit,
+)
 
 @Composable
-internal fun ForegroundCapabilityRefreshEffect(
+internal fun rememberRootChatControlSync(
     lifecycle: Lifecycle,
-    runtime: RootAccountRuntime,
+    port: ChatSessionControlPort,
+    directoryOwner: SessionDirectoryObservationOwner,
+    session: SessionState,
     activeChatProfile: String?,
+    currentRoom: HostedGroupRoom?,
     showSessionHistory: Boolean,
+    showVerifiedHistory: Boolean,
     chatConnection: Long?,
-) {
+    resources: () -> Resources,
+): RootChatControlSync {
+    val state = port.state
+    val networkRevision = port.networkRevision
+    val capabilitySnapshots = port.capabilitySnapshots
+    val profiles = port.profiles
+    val sprint = port.sprint
+    val taskAccess = port.taskAccess
+    val scope = port.scope
+    val access = port.access
+    val handle401 = port::onUnauthorized
+    val choicesState =
+        remember(session, state.authGeneration) {
+            RootChatChoicesState()
+        }
     val foreground by lifecycle.currentStateFlow.collectAsState()
     val started = foreground.isAtLeast(Lifecycle.State.STARTED)
-    val logged = runtime.state.logged
-    val authGeneration = runtime.state.authGeneration
-    val directoryVerified = runtime.profiles.directoryVerified
-    val networkRevision = runtime.networkRoute.networkRevision
+    val logged = state.logged
+    val authGeneration = state.authGeneration
+    val directoryVerified = profiles.directoryVerified
     LaunchedEffect(
         logged,
         authGeneration,
@@ -120,39 +171,9 @@ internal fun ForegroundCapabilityRefreshEffect(
     ) {
         if (!logged || !showSessionHistory || activeChatProfile == null) return@LaunchedEffect
         if (started) {
-            runtime.directoryOwner.refreshCapabilities(activeChatProfile, includeDetails = false)
+            directoryOwner.refreshCapabilities(activeChatProfile, includeDetails = false)
         }
     }
-}
-
-@Stable
-internal class RootChatControlSync(
-    val canReadSessionControls: Boolean,
-    val pendingChoice: DeferredChoice?,
-    val requestExplicitControlAttach: (String) -> Unit,
-    val recheckModelChoices: (String, Int) -> Unit,
-)
-
-@Composable
-internal fun rememberRootChatControlSync(
-    choicesState: RootChatChoicesState,
-    runtime: RootAccountRuntime,
-    session: SessionState,
-    activeChatProfile: String?,
-    currentRoom: HostedGroupRoom?,
-    showVerifiedHistory: Boolean,
-    chatConnection: Long?,
-    resources: () -> Resources,
-): RootChatControlSync {
-    val state = runtime.state
-    val networkRevision = runtime.networkRoute.networkRevision
-    val capabilitySnapshots = runtime.capabilitySnapshots
-    val profiles = runtime.profiles
-    val sprint = runtime.sprint
-    val taskAccess = runtime.taskAccess
-    val scope = runtime.scope
-    val access = runtime.access
-    val handle401 = runtime.lifecycle::handle401
     val canReadSessionControls =
         state.logged &&
             showVerifiedHistory &&
@@ -183,7 +204,7 @@ internal fun rememberRootChatControlSync(
         fun refresh() {
             if (!sameSession() || !profiles.canStartChat(profile) || profiles.avatarGrant(profile) != grant) return
             sprint.parameterErrors.remove(session.key)
-            runtime.directoryOwner.refreshCapabilities(profile, includeDetails = false, manual = true)
+            port.refreshCapabilities(profile, includeDetails = false, manual = true)
             requestExplicitControlAttach(profile)
             choicesState.recheckChoice()
         }
@@ -286,6 +307,7 @@ internal fun rememberRootChatControlSync(
         )
     }
     return RootChatControlSync(
+        choicesState = choicesState,
         canReadSessionControls = canReadSessionControls,
         pendingChoice = pendingChoice,
         requestExplicitControlAttach = ::requestExplicitControlAttach,
@@ -299,8 +321,6 @@ internal class RootChatChoicesHandle(
     val openContextUsage: (() -> Unit)?,
     val compactActiveSession: (() -> Unit)?,
     val reviewSessionControl: (SlashCommandId, ComposerCommand?) -> Unit,
-    val recheckChoice: () -> Unit,
-    val parameterMenu: SessionMenu?,
     val dismissParameterMenu: () -> Unit,
 )
 
@@ -322,25 +342,25 @@ internal fun RootContextUsageDialogHost(
 @Composable
 internal fun rememberRootChatSessionChoicesHost(
     target: ActiveChatSessionTarget,
-    choicesState: RootChatChoicesState,
-    state: ChatState,
+    port: ChatSplitTopBarPort,
+    controlSync: RootChatControlSync,
     authority: ChatSessionAuthoritySnapshot,
-    activeRuntimeIssue: ControlIssue?,
-    pendingChoice: DeferredChoice?,
-    networkRevision: Int,
-    features: HermesFeatures,
-    sprint: SprintWorkspaceController,
-    profiles: BotProfileStore,
     parity: ParityRootState,
-    taskAccess: TaskAccess,
-    botPreferences: BotProfilePreferences,
     navigation: MobileNavigation,
-    historyLoader: SessionHistoryLoader,
-    directoryPolling: DirectoryPolling,
-    recheckModelChoices: (String, Int) -> Unit,
-    requestExplicitControlAttach: (String) -> Unit,
-    handle401: (Int) -> Unit,
 ): RootChatChoicesHandle {
+    val choicesState = controlSync.choicesState
+    val state = port.state
+    val activeRuntimeIssue = target.profile?.let { port.capabilitySnapshots[it]?.runtimeIssue }
+    val pendingChoice = controlSync.pendingChoice
+    val networkRevision = port.networkRevision
+    val features = port.hermesFeatures()
+    val sprint = port.sprint
+    val profiles = port.profiles
+    val taskAccess = port.taskAccess
+    val botPreferences = port.botPreferences
+    val recheckModelChoices = controlSync.recheckModelChoices
+    val requestExplicitControlAttach = controlSync.requestExplicitControlAttach
+    val handle401 = port::onUnauthorized
     val session = target.session
     val activeChatProfile = target.profile
     val uiAuth = target.capturedAuth
@@ -426,8 +446,8 @@ internal fun rememberRootChatSessionChoicesHost(
                     profile = activeChatProfile,
                     authGen = uiAuth,
                     onSuccess = {
-                        historyLoader.requestSessionHistory(session, force = true)
-                        directoryPolling.changed(activeChatProfile)
+                        port.requestSessionHistory(session, force = true)
+                        port.notifyDirectoryChanged(activeChatProfile)
                         sprint.refreshContextSummary(session, activeChatProfile, uiAuth, handle401)
                     },
                     onHint = { session.queueNotice = it },
@@ -547,9 +567,9 @@ internal fun rememberRootChatSessionChoicesHost(
                     choicesState.recheckChoice()
                 },
                 confirmation = sprint.pendingModelConfirmFor(session),
-                open = { target ->
+                open = { menu ->
                     sprint.parameterErrors.remove(session.key)
-                    when (target) {
+                    when (menu) {
                         SessionMenu.Models -> {
                             if (openModelParameters != null) {
                                 openModelParameters()
@@ -558,14 +578,14 @@ internal fun rememberRootChatSessionChoicesHost(
                             }
                         }
                         SessionMenu.Reasoning -> {
-                            parameterMenu = target
+                            parameterMenu = menu
                             if (activeParamState.reasoningEffort == null) {
                                 requestExplicitControlAttach(activeChatProfile)
                                 choicesState.recheckChoice()
                             }
                         }
                         SessionMenu.Usage -> {
-                            parameterMenu = target
+                            parameterMenu = menu
                             sprint.refreshContextSummary(session, activeChatProfile, uiAuth, handle401)
                         }
                     }
@@ -618,11 +638,53 @@ internal fun rememberRootChatSessionChoicesHost(
         openContextUsage = openContextUsage,
         compactActiveSession = compactActiveSession,
         reviewSessionControl = reviewSessionControl,
-        recheckChoice = choicesState::recheckChoice,
-        parameterMenu = parameterMenu,
         dismissParameterMenu = { parameterMenu = null },
     )
 }
+
+@Composable
+internal fun ChatSessionChoicesOverlaysHost(
+    target: ActiveChatSessionTarget,
+    port: ChatSessionControlPort,
+    choices: RootChatChoicesHandle,
+    authority: ChatSessionAuthoritySnapshot,
+) {
+    RootChatModelConfirmationHost(
+        activeChatProfile = target.profile,
+        choices = choices,
+        session = target.session,
+        sprint = port.sprint,
+        uiAuth = target.capturedAuth,
+        handle401 = port::onUnauthorized,
+    )
+    RootContextUsageDialogHost(
+        sprint = port.sprint,
+        session = target.session,
+        activeContextSummary = authority.activeContextSummary,
+        minimal = target.minimal,
+    )
+}
+
+internal fun buildChatStatusAndControlsSlice(
+    target: ActiveChatSessionTarget,
+    port: ChatSessionControlPort,
+    choices: RootChatChoicesHandle,
+    authority: ChatSessionAuthoritySnapshot,
+    sidePanel: ChatPanelMotion?,
+    parity: ParityRootState,
+    liveMetrics: SessionLiveMetrics,
+): ChatStatusAndControlsSlice =
+    ChatStatusAndControlsSlice(
+        sidePanel = sidePanel,
+        contextSummary = authority.activeContextSummary,
+        onOpenContextUsage = choices.openContextUsage,
+        sessionChoices = choices.sessionChoices,
+        onOpenModelParameters = choices.openModelParameters,
+        statusBarConfig = parity.activeChatStatusBarConfig,
+        liveMetrics = liveMetrics,
+        onOpenAnalytics = { parity.openRoute(ParityRoute.Analytics) },
+        compactingContext = port.sprint.compactingSessionKey == target.session.key,
+    )
 
 @Composable
 internal fun RootChatModelConfirmationHost(

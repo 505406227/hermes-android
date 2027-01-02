@@ -185,37 +185,34 @@ internal fun buildPrivateWorkgroupProposalAction(
         null
     }
 
-internal fun buildGroupTimelineSlot(
+private fun buildGroupTimelineSlot(
     target: ActiveChatSessionTarget,
-    p: Palette,
-    groups: HostedGroups,
-    workgroupStore: WorkgroupDraftStore,
-    markers: MessageReadState,
+    port: ChatInputTaskPort,
+    turnCommands: RootTurnCommands,
+    palette: Palette,
     mayRead: Boolean,
     sharing: TranscriptSharing?,
-    state: ChatState,
     accountLibrary: AccountLibrary,
     inboxState: RootResultAndInboxState,
-    profiles: BotProfileStore,
-    openGroup: (HostedGroupRoom) -> Unit,
+    sessionNavigation: SessionNavigationCoordinator,
     openMemberApproval: (HostedGroupMember) -> Unit,
-    sendGroup: (SessionState, String, List<ComposerAttachment>, Boolean) -> Unit,
     showMeeting: (WorkgroupOrigin, WorkgroupProposal) -> Unit,
-    handle401: (Int) -> Unit,
 ): (@Composable (Modifier) -> Unit)? =
     target.room
-        ?.takeIf { target.canReadRoomNow(groups, it) }
+        ?.takeIf { target.canReadRoomNow(port.groups, it) }
         ?.let { room ->
             val session = target.session
+            val groups = port.groups
+            val workgroupStore = port.workgroupStore
             { area ->
                 val canReadRoom = target.canReadRoomNow(groups, room)
                 HostedGroupTimeline(
-                    p,
+                    palette,
                     groups,
                     room,
                     area,
                     workgroupStore = workgroupStore.takeIf { canReadRoom },
-                    readState = markers.takeIf { mayRead && canReadRoom },
+                    readState = port.markers.takeIf { mayRead && canReadRoom },
                     onShare = sharing?.open,
                     onKeep =
                         buildGroupKeepAction(
@@ -223,7 +220,7 @@ internal fun buildGroupTimelineSlot(
                             groups = groups,
                             mayRead = mayRead,
                             canReadRoom = canReadRoom,
-                            state = state,
+                            state = port.state,
                             room = room,
                             accountLibrary = accountLibrary,
                         ),
@@ -241,21 +238,23 @@ internal fun buildGroupTimelineSlot(
                         buildGroupOpenEventAction(
                             target = target,
                             groups = groups,
-                            openGroup = openGroup,
+                            openGroup = sessionNavigation::openGroup,
                             inboxState = inboxState,
-                            state = state,
+                            state = port.state,
                         ),
-                    avatars = profiles.avatars,
+                    avatars = port.profiles.avatars,
                     onMemberApproval = openMemberApproval,
                     onMention = { mention ->
-                        if (target.canReadRoomNow(groups, room) &&
+                        if (target.isLockedTargetCurrent(groups) &&
+                            target.canReadRoomNow(groups, room) &&
                             target.canWriteNow(requireChatPermission = false)
                         ) {
                             session.input = groupMentionText(session.input, mention)
                         }
                     },
                     onPrepareAssignment = { text ->
-                        target.canReadRoomNow(groups, room) &&
+                        target.isLockedTargetCurrent(groups) &&
+                            target.canReadRoomNow(groups, room) &&
                             target.canWriteNow(requireChatPermission = false) &&
                             session.appendToDraft(text)
                     },
@@ -264,7 +263,7 @@ internal fun buildGroupTimelineSlot(
                     sentRevision = session.groupSentRevision,
                     canFollowUp = canReadRoom && target.canEditTargetNow(session),
                     onWorkgroupProposal = { event, plan ->
-                        if (target.isCurrent() && target.canReadRoomNow(groups, room)) {
+                        if (target.isLockedTargetCurrent(groups) && target.canReadRoomNow(groups, room)) {
                             showMeeting(
                                 buildGroupWorkgroupProposalOrigin(
                                     workgroupStore = workgroupStore,
@@ -277,10 +276,11 @@ internal fun buildGroupTimelineSlot(
                         }
                     },
                     onResumeSend = { intent ->
-                        if (target.canReadRoomNow(groups, room) &&
+                        if (target.isLockedTargetCurrent(groups) &&
+                            target.canReadRoomNow(groups, room) &&
                             target.canWriteNow(requireChatPermission = false)
                         ) {
-                            sendGroup(
+                            turnCommands.sendGroup(
                                 session,
                                 intent.text,
                                 intent.files,
@@ -295,7 +295,7 @@ internal fun buildGroupTimelineSlot(
                             groups = groups,
                             room = room,
                             target = target,
-                            handle401 = handle401,
+                            handle401 = port::onUnauthorized,
                         ),
                 )
             }
@@ -303,50 +303,37 @@ internal fun buildGroupTimelineSlot(
 
 internal fun buildChatGroupSlice(
     target: ActiveChatSessionTarget,
-    transcriptAvailable: Boolean,
-    p: Palette,
-    groups: HostedGroups,
-    workgroupStore: WorkgroupDraftStore,
-    attachmentStore: ComposerAttachmentStore,
-    markers: MessageReadState,
+    port: ChatInputTaskPort,
+    turnCommands: RootTurnCommands,
+    palette: Palette,
     mayRead: Boolean,
     sharing: TranscriptSharing?,
-    state: ChatState,
     accountLibrary: AccountLibrary,
     inboxState: RootResultAndInboxState,
-    profiles: BotProfileStore,
-    primaryBot: String?,
-    openGroup: (HostedGroupRoom) -> Unit,
+    sessionNavigation: SessionNavigationCoordinator,
     openMemberApproval: (HostedGroupMember) -> Unit,
-    sendGroup: (SessionState, String, List<ComposerAttachment>, Boolean) -> Unit,
     showMeeting: (WorkgroupOrigin, WorkgroupProposal) -> Unit,
-    handle401: (Int) -> Unit,
 ): ChatGroupSlice =
     ChatGroupSlice(
         locationSharingRoom = target.room,
-        groupHistory = target.room?.takeIf { transcriptAvailable }?.let(groups::history),
+        groupHistory = target.room?.takeIf { target.transcriptAvailable }?.let(port.groups::history),
         groupTimeline =
             buildGroupTimelineSlot(
                 target = target,
-                p = p,
-                groups = groups,
-                workgroupStore = workgroupStore,
-                markers = markers,
+                port = port,
+                turnCommands = turnCommands,
+                palette = palette,
                 mayRead = mayRead,
                 sharing = sharing,
-                state = state,
                 accountLibrary = accountLibrary,
                 inboxState = inboxState,
-                profiles = profiles,
-                openGroup = openGroup,
+                sessionNavigation = sessionNavigation,
                 openMemberApproval = openMemberApproval,
-                sendGroup = sendGroup,
                 showMeeting = showMeeting,
-                handle401 = handle401,
             ),
         onRevealGroupEvent = { eventId ->
             target.room
-                ?.takeIf { target.isCurrent() && target.canReadRoomNow(groups, it) }
+                ?.takeIf { target.isCurrent() && target.canReadRoomNow(port.groups, it) }
                 ?.let { room ->
                     inboxState.requestGroupEvent(GroupEventLocation(room.key, eventId))
                 }
@@ -354,9 +341,9 @@ internal fun buildChatGroupSlice(
         onWorkgroupProposal =
             buildPrivateWorkgroupProposalAction(
                 target = target,
-                primaryBot = primaryBot,
-                workgroupStore = workgroupStore,
-                attachmentStore = attachmentStore,
+                primaryBot = port.profiles.directory?.defaultProfile,
+                workgroupStore = port.workgroupStore,
+                attachmentStore = port.attachmentStore,
                 showMeeting = showMeeting,
             ),
     )

@@ -56,6 +56,26 @@ internal class GroupMemberApprovalState(
             }
     }
 
+    fun openForSession(
+        member: HostedGroupMember,
+        activeRoom: HostedGroupRoom?,
+        slot: String?,
+        groups: HostedGroups,
+        taskAccess: TaskAccess,
+        state: ChatState,
+        session: SessionState,
+    ) {
+        open(
+            member = member,
+            activeRoom = activeRoom,
+            slot = slot,
+            groups = groups,
+            taskAccess = taskAccess,
+            isCurrentSession = { state.current === session },
+            onHint = { state.hint = it },
+        )
+    }
+
     fun dismiss(expected: GroupSeatApproval? = null) {
         if (expected == null || current === expected) {
             current = null

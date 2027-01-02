@@ -650,15 +650,14 @@ class WorkspaceTaskPreviewTest {
                             setDeclaredField("commandPaletteController", palette)
                         }
                     try {
-                        val runtime =
-                            allocateStub(RootAccountRuntime::class.java).apply {
-                                setDeclaredField("state", state)
-                                setDeclaredField("profiles", profiles)
-                                setDeclaredField("taskAccess", taskAccess)
-                            }
                         val owner =
                             RootActivityTaskPreviewOwner(
-                                runtime = runtime,
+                                state = state,
+                                profiles = profiles,
+                                access = allocateStub(RootSessionAccessPolicy::class.java),
+                                taskAccess = taskAccess,
+                                groups = allocateStub(HostedGroups::class.java),
+                                transcriptsProvider = { error("Unused in activityAvailable") },
                                 controller = WorkspaceTaskPreviewController(),
                                 navigation = navigation,
                                 scheduleNavigation = allocateStub(ScheduleNavigation::class.java),

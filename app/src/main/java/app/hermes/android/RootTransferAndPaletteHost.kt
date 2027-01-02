@@ -3,7 +3,6 @@ package app.hermes.android
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 
 internal const val PALETTE_RECORD_CHANGED_MESSAGE = "内容或权限已变化。请重新搜索。"
@@ -259,40 +258,6 @@ internal class RootPaletteRecordRouter(
     private val revealDestinationChat: () -> Unit,
     private val searchState: RootSearchNavigationState,
 ) {
-    constructor(
-        runtime: RootAccountRuntime,
-        navigation: MobileNavigation,
-        sessionNavigation: SessionNavigationCoordinator,
-        scheduleNavigation: ScheduleNavigation,
-        parity: ParityRootState,
-        attachmentIntake: AttachmentIntake,
-        privateDraftRecipient: (String) -> PrivateDraftRecipient?,
-        localSnapshot: (SessionState) -> UnreadSnapshot,
-        revealDestinationChat: () -> Unit,
-        searchState: RootSearchNavigationState,
-    ) : this(
-        state = runtime.state,
-        navigation = navigation,
-        sessionNavigation = sessionNavigation,
-        scheduleNavigation = scheduleNavigation,
-        taskAccess = runtime.taskAccess,
-        access = runtime.access,
-        sprint = runtime.sprint,
-        wave2 = runtime.wave2,
-        groups = runtime.groups,
-        parity = parity,
-        workspaces = runtime.workspaces,
-        accountLibrary = runtime.accountLibrary,
-        botPreferences = runtime.botPreferences,
-        persistence = runtime.persistence,
-        directoryRouter = runtime.directoryRouter,
-        attachmentIntake = attachmentIntake,
-        privateDraftRecipient = privateDraftRecipient,
-        localSnapshot = localSnapshot,
-        revealDestinationChat = revealDestinationChat,
-        searchState = searchState,
-    )
-
     fun placePrivateDraft(
         recipient: PrivateDraftRecipient,
         text: String,
@@ -493,7 +458,9 @@ internal class RootPaletteRecordRouter(
 
 @Composable
 internal fun RootTransferDestinationOverlay(
-    runtime: RootAccountRuntime,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    collaboration: CollaborationStoresHandle,
     sessionNavigation: SessionNavigationCoordinator,
     scheduleNavigation: ScheduleNavigation,
     libraryActions: LibraryActions,
@@ -510,19 +477,19 @@ internal fun RootTransferDestinationOverlay(
     privateDraftRecipient: (String) -> PrivateDraftRecipient?,
     revealDestinationChat: () -> Unit,
 ) {
-    val state = runtime.state
-    val profiles = runtime.profiles
-    val sprint = runtime.sprint
-    val wave2 = runtime.wave2
-    val groups = runtime.groups
-    val taskAccess = runtime.taskAccess
-    val access = runtime.access
-    val botPreferences = runtime.botPreferences
-    val persistence = runtime.persistence
-    val attachmentStore = runtime.attachmentStore
-    val accountLibrary = runtime.accountLibrary
+    val state = identity.state
+    val profiles = workspace.profiles
+    val sprint = workspace.sprint
+    val wave2 = workspace.wave2
+    val groups = collaboration.groups
+    val taskAccess = workspace.taskAccess
+    val access = workspace.access
+    val botPreferences = identity.botPreferences
+    val persistence = workspace.persistence
+    val attachmentStore = collaboration.attachmentStore
+    val accountLibrary = collaboration.accountLibrary
     val minimal = botPreferences.activeMode == UsageMode.Minimal
-    val scope = rememberCoroutineScope()
+    val scope = identity.scope
     val pageDraft = currentAssistDraft()
     val forwarded = accountLibrary.pendingDraft
     val selectedTransfer = forwarded?.takeIf { pageDraft == null && !minimal && it.available(libraryActions) }

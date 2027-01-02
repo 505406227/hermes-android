@@ -5,6 +5,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -365,11 +367,14 @@ internal fun composerQueueActions(
     session: SessionState,
     onResumeComposer: (QueuedPrompt) -> Unit = {},
     allowSend: () -> Boolean = { true },
+    isTargetCurrent: () -> Boolean = { true },
 ): ComposerQueueActions {
     fun ownsSession() = state.logged && (state.sessions[session.key] === session || state.composer === session)
 
+    fun canMutate() = ownsSession() && isTargetCurrent()
+
     fun canSubmit(): Boolean {
-        if (!ownsSession()) return false
+        if (!canMutate()) return false
         if (!allowSend()) {
             session.feedback.report(SessionIssue.Access, REVOKED_BOT_HISTORY_ERROR)
             return false
@@ -379,7 +384,17 @@ internal fun composerQueueActions(
 
     return ComposerQueueActions(
         enqueue = { if (canSubmit()) session.enqueuePrompt(it) },
-        steerInput = { text, turn -> if (canSubmit()) steerPrompt(state, session, turn, text, allowSend = allowSend) },
+        steerInput = { text, turn ->
+            if (canSubmit()) {
+                steerPrompt(
+                    state,
+                    session,
+                    turn,
+                    text,
+                    allowSend = { isTargetCurrent() && allowSend() },
+                )
+            }
+        },
         resume = { id ->
             if (canSubmit()) {
                 val head = session.resumableQueueHead()?.takeIf { it.id == id }
@@ -392,12 +407,14 @@ internal fun composerQueueActions(
                 }
             }
         },
-        move = { id, target -> if (ownsSession()) session.moveQueuedPrompt(id, target) },
-        edit = { id, text -> if (ownsSession()) session.saveComposer(session.queue.edit(id, text), rollbackOnFailure = true) },
-        remove = {
-            if (ownsSession()) session.saveComposer(session.queue.remove(it))
+        move = { id, target -> if (canMutate()) session.moveQueuedPrompt(id, target) },
+        edit = { id, text ->
+            if (canMutate()) session.saveComposer(session.queue.edit(id, text), rollbackOnFailure = true)
         },
-        toComposer = { if (ownsSession()) session.returnPrompt(it) },
+        remove = {
+            if (canMutate()) session.saveComposer(session.queue.remove(it))
+        },
+        toComposer = { if (canMutate()) session.returnPrompt(it) },
         steerCard = { id, turn ->
             val item = session.queue.entries.firstOrNull { it.id == id }
             if (canSubmit() &&
@@ -408,32 +425,176 @@ internal fun composerQueueActions(
                 !item.hasSources &&
                 turn != null
             ) {
-                steerPrompt(state, session, turn, item.text, id, allowSend = allowSend)
+                steerPrompt(
+                    state,
+                    session,
+                    turn,
+                    item.text,
+                    id,
+                    allowSend = { isTargetCurrent() && allowSend() },
+                )
             }
         },
-        dragging = { if (ownsSession()) session.holdQueue(it) },
-        reviewed = { if (ownsSession()) session.saveComposer(session.queue.reviewed(it)) },
+        dragging = { holding ->
+            if (if (holding) canMutate() else ownsSession()) session.holdQueue(holding)
+        },
+        reviewed = { if (canMutate()) session.saveComposer(session.queue.reviewed(it)) },
     )
 }
 
 @Composable
 internal fun rememberComposerQueueActions(
+    target: ActiveChatSessionTarget,
     state: ChatState,
-    session: SessionState,
-    historyLoader: SessionHistoryLoader,
-    allowSend: () -> Boolean,
-    onResumeComposer: (QueuedPrompt) -> Unit,
+    groups: HostedGroups,
+    scope: CoroutineScope,
+    turnCommands: RootTurnCommands,
 ): ComposerQueueActions {
-    val latestAllowSend by rememberUpdatedState(allowSend)
-    val latestResumeComposer by rememberUpdatedState(onResumeComposer)
-    return remember(state, session, historyLoader) {
+    val session = target.session
+    val lockedTarget = target
+    val latestGroups by rememberUpdatedState(groups)
+    return remember(
+        state,
+        session,
+        lockedTarget.capturedAuth,
+        lockedTarget.room?.key,
+        lockedTarget.roomSlot,
+        lockedTarget.profile,
+        lockedTarget.sessionBotProfile,
+        lockedTarget.composerSlot,
+        lockedTarget.accessRevision,
+        scope,
+        turnCommands,
+    ) {
+        val lockedProfile = lockedTarget.sessionBotProfile ?: lockedTarget.profile
         composerQueueActions(
             state = state,
             session = session,
-            allowSend = { latestAllowSend() },
-            onResumeComposer = { head -> latestResumeComposer(head) },
+            isTargetCurrent = {
+                lockedTarget.isLockedTargetCurrent(latestGroups) &&
+                    lockedTarget.canEditTargetNow(session)
+            },
+            allowSend = { lockedTarget.canChatNow(lockedProfile) },
+            onResumeComposer = { head ->
+                val activeGroups = latestGroups
+                if (lockedTarget.isLockedTargetCurrent(activeGroups) &&
+                    lockedTarget.canEditTargetNow(session) &&
+                    lockedTarget.canChatNow(lockedProfile)
+                ) {
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        if (lockedTarget.isLockedTargetCurrent(latestGroups) &&
+                            lockedTarget.canEditTargetNow(session) &&
+                            lockedTarget.canChatNow(lockedProfile)
+                        ) {
+                            turnCommands.dispatchQueued(
+                                s = session,
+                                item = head,
+                            )
+                        }
+                    }
+                }
+            },
         )
     }
+}
+
+@Composable
+internal fun rememberChatComposerSlice(
+    target: ActiveChatSessionTarget,
+    port: ChatInputTaskPort,
+    turnCommands: RootTurnCommands,
+    homeNav: RootHomeNavigationOwner,
+    attachmentIntake: AttachmentIntake,
+    draftTargets: ChatDraftTargets,
+    forkCoordinator: RootForkAndInquiryCoordinator,
+    activeChatRuntimeSummary: RuntimeSummary?,
+    mentionCandidates: List<BotMentionCandidate>,
+    mayRead: Boolean,
+    hasPendingReview: () -> Boolean,
+): ChatComposerSlice {
+    val session = target.session
+    val keyboardOwner = port.taskAccess.locate(session)
+    val latestHasPendingReview by rememberUpdatedState(hasPendingReview)
+    val queueActions =
+        rememberComposerQueueActions(
+            target = target,
+            state = port.state,
+            groups = port.groups,
+            scope = port.scope,
+            turnCommands = turnCommands,
+        )
+    val nativeActions =
+        rememberComposerActions(
+            target = target,
+            port = port,
+            navigation = homeNav.navigation,
+            attachmentIntake = attachmentIntake,
+            turnCommands = turnCommands,
+            canReview = {
+                SLASH_MEDIA_CAPABILITY in activeChatRuntimeSummary?.capabilities.orEmpty()
+            },
+        )
+    return ChatComposerSlice(
+        queue = session.queue,
+        queueActions = queueActions,
+        attachmentIntake = attachmentIntake,
+        onSendDroppedPhoto = turnCommands::sendDroppedPhoto,
+        onQuote = { quote ->
+            target.canQuoteNow(port.groups) && session.appendToDraft(quote)
+        },
+        references = draftTargets.referenceControls.takeIf { target.canOfferReferences },
+        onInsertInquiry = { request ->
+            forkCoordinator.insertConfirmedInquiry(request, target.capturedAuth)
+        },
+        nativeActions = nativeActions,
+        features = port.wave2.hermesFeaturesForAuthority(port.api, target.isPrivateAuthority),
+        mentionCandidates = mentionCandidates,
+        onComposerFocusChanged = port.wave2::onComposerFocusChanged,
+        keyboardOwnerCurrent = {
+            target.isKeyboardOwnerCurrent(homeNav.navigation, port.groups)
+        },
+        keyboardSubmissionAllowed = {
+            target.isKeyboardSubmissionAllowed(
+                chatOwnsKeyboard =
+                    homeNav.chatOwnsKeyboard(
+                        target.capturedAuth,
+                        session,
+                        latestHasPendingReview,
+                    ),
+                taskAccess = port.taskAccess,
+                keyboardOwner = keyboardOwner,
+                groups = port.groups,
+            )
+        },
+        onRewriteAsNew =
+            buildChatRewriteAsNewAction(
+                target = target,
+                mayRead = mayRead,
+                toolsEditable = target.toolsEditable,
+                groups = port.groups,
+                chatContracts = port.chatContracts,
+                scope = port.scope,
+                onSendGroup = { s, text, finishEdit ->
+                    turnCommands.sendGroup(
+                        s,
+                        text,
+                        emptyList(),
+                        consumeDraft = false,
+                        finishEdit = finishEdit,
+                    )
+                },
+                onStartRewritten = { s, text, key, rewrittenReply ->
+                    turnCommands.startNative(
+                        s,
+                        text,
+                        key,
+                        attachments = emptyList(),
+                        consumeDraft = false,
+                        rewrittenReply = rewrittenReply,
+                    )
+                },
+            ),
+    )
 }
 
 /** Stage locally before touching the socket so process death cannot turn an uncertain steer into a new turn. */

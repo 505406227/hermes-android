@@ -72,15 +72,16 @@ internal fun shouldResumeCurrentSession(
  */
 @Composable
 internal fun RootSessionHistorySyncEffects(
+    port: ChatReadingRestorePort,
     session: SessionState,
-    state: ChatState,
-    profiles: BotProfileStore,
-    localSearch: LocalSessionSearch,
-    historyLoader: SessionHistoryLoader,
     coldStartRestore: ColdStartRestoreCoordinator,
-    access: RootSessionAccessPolicy,
-    visibility: SessionHistoryVisibility = computeSessionHistoryVisibility(session, historyLoader, access),
+    visibility: SessionHistoryVisibility = computeSessionHistoryVisibility(session, port.historyLoader, port.access),
 ) {
+    val state = port.state
+    val profiles = port.profiles
+    val localSearch = port.localSearch
+    val historyLoader = port.historyLoader
+    val access = port.access
     val showSessionHistory = visibility.showSessionHistory
     val mixedForkHistory = visibility.mixedForkHistory
     val showVerifiedHistory = visibility.showVerifiedHistory

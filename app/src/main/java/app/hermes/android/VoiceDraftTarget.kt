@@ -279,24 +279,20 @@ internal fun rememberVoiceInput(
 @Composable
 internal fun rememberBoundVoiceInput(
     target: ActiveChatSessionTarget,
+    port: ChatInputTaskPort,
     lifecycle: Lifecycle,
-    foregroundReplies: ForegroundVoiceReplies,
-    state: ChatState,
-    profiles: BotProfileStore,
-    wave2: Wave2WorkspaceController,
     navigation: MobileNavigation,
     drawerOpen: Boolean,
     attachmentIntake: AttachmentIntake,
     turnCommands: RootTurnCommands,
-    handle401: (Int) -> Unit,
 ): VoiceCaptureAction? {
     val session = target.session
     val activeChatProfile = target.profile
     val currentRoom = target.room
 
-    fun currentVoiceGrant() = activeChatProfile?.takeIf(target::canChatNow)?.let(profiles::avatarGrant)
+    fun currentVoiceGrant() = activeChatProfile?.takeIf(target::canChatNow)?.let(port.profiles::avatarGrant)
     val voiceGrant = currentVoiceGrant()
-    BindForegroundVoiceReplies(foregroundReplies, lifecycle, session, activeChatProfile, voiceGrant) {
+    BindForegroundVoiceReplies(port.foregroundReplies, lifecycle, session, activeChatProfile, voiceGrant) {
         target.isCurrent() &&
             voiceGrant != null &&
             voiceGrant == currentVoiceGrant() &&
@@ -308,13 +304,13 @@ internal fun rememberBoundVoiceInput(
             !drawerOpen
     }
     return rememberVoiceInput(
-        state = state,
+        state = port.state,
         session = session,
         profile = activeChatProfile,
-        controller = wave2,
+        controller = port.wave2,
         grant = ::currentVoiceGrant,
         canRecord = {
-            val actual = session.botProfile ?: profiles.directory?.defaultProfile
+            val actual = session.botProfile ?: port.profiles.directory?.defaultProfile
             actual == activeChatProfile &&
                 target.canChatNow(actual) &&
                 target.canEditTargetNow(session) &&
@@ -332,6 +328,6 @@ internal fun rememberBoundVoiceInput(
                 turnCommands.send(session, text, fromEditor = true)
             }
         },
-        onUnauthorized = handle401,
+        onUnauthorized = port::onUnauthorized,
     )
 }

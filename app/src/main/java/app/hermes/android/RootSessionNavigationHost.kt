@@ -134,38 +134,38 @@ internal fun buildSessionNavigationCoordinator(
  */
 @Composable
 internal fun rememberRootSessionNavigation(
-    state: ChatState,
-    scope: CoroutineScope,
-    access: RootSessionAccessPolicy,
-    directoryOwner: SessionDirectoryObservationOwner,
-    taskAccess: TaskAccess,
-    persistence: WorkspacePersistenceCoordinator,
+    identity: AccountIdentityHandle,
+    workspace: WorkspaceSessionHandle,
+    directory: DirectoryReadHandle,
     groups: HostedGroups,
-    profiles: BotProfileStore,
-    botPreferences: BotProfilePreferences,
-    sprint: SprintWorkspaceController,
     navigation: MobileNavigation,
-    conversationReads: ConversationReads,
-    watchSubagents: (SessionState) -> Unit,
-    observeDirectorySession: (SessionState) -> Unit,
-    setRequestedLocation: (TimelineLocation?) -> Unit,
+    turnCommands: RootTurnCommands,
+    inboxState: RootResultAndInboxState,
     revealDestinationChat: () -> Unit,
 ): SessionNavigationCoordinator {
-    val latestAccess by rememberUpdatedState(access)
-    val latestTaskAccess by rememberUpdatedState(taskAccess)
-    val latestConversationReads by rememberUpdatedState(conversationReads)
-    val latestWatchSubagents by rememberUpdatedState(watchSubagents)
-    val latestObserveDirectorySession by rememberUpdatedState(observeDirectorySession)
+    val state = identity.state
+    val scope = identity.scope
+    val access = workspace.access
+    val directoryOwner = directory.directoryOwner
+    val taskAccess = workspace.taskAccess
+    val persistence = workspace.persistence
+    val profiles = workspace.profiles
+    val botPreferences = identity.botPreferences
+    val sprint = workspace.sprint
+    val conversationReads = directory.conversationReads.reads
+    val latestTurnCommands by rememberUpdatedState(turnCommands)
+    val latestInboxState by rememberUpdatedState(inboxState)
     val latestRevealDestinationChat by rememberUpdatedState(revealDestinationChat)
-    val latestSetNextProfile by rememberUpdatedState<(String?) -> Unit> { profile ->
-        botPreferences.selectOrClear(profile)
-    }
-    val latestSetRequestedLocation by rememberUpdatedState(setRequestedLocation)
+    val capturedAuth = state.authGeneration
 
     return remember(
         state,
-        state.authGeneration,
+        capturedAuth,
         scope,
+        access,
+        taskAccess,
+        conversationReads,
+        directoryOwner,
         directoryOwner.directoryRouter,
         persistence,
         groups,
@@ -188,21 +188,27 @@ internal fun rememberRootSessionNavigation(
             historyLoader = directoryOwner.historyLoader,
             observationCoordinator = directoryOwner.observationCoordinator,
             navigation = navigation,
-            nextRoute = { latestAccess.nextRoute() },
-            canDisplayProfile = { latestAccess.canDisplayProfile(it) },
-            canListSessions = { latestAccess.canListSessions(it) },
-            isSessionDenied = { latestAccess.isSessionDenied(it) },
-            isPhysicalDenied = { profile, sessionId -> latestTaskAccess.sessionHidden(profile, sessionId) },
-            crossesForkBoundary = { latestAccess.crossesForkBoundary(it) },
-            hydrateReadingPosition = { s, touch -> latestAccess.hydrateReadingPosition(s, touch) },
-            touchReadingPosition = { latestAccess.touchReadingPosition(it) },
-            saveReadingPosition = { latestAccess.saveReadingPositionNow(it) },
-            enteringRead = { latestConversationReads.entering(it) },
-            watchSubagents = { latestWatchSubagents(it) },
-            observeDirectorySession = { latestObserveDirectorySession(it) },
-            setNextProfile = { latestSetNextProfile(it) },
-            setRequestedLocation = { latestSetRequestedLocation(it) },
-            revealDestinationChat = { latestRevealDestinationChat() },
+            nextRoute = access::nextRoute,
+            canDisplayProfile = access::canDisplayProfile,
+            canListSessions = access::canListSessions,
+            isSessionDenied = access::isSessionDenied,
+            isPhysicalDenied = taskAccess::sessionHidden,
+            crossesForkBoundary = access::crossesForkBoundary,
+            hydrateReadingPosition = access::hydrateReadingPosition,
+            touchReadingPosition = access::touchReadingPosition,
+            saveReadingPosition = access::saveReadingPositionNow,
+            enteringRead = conversationReads::entering,
+            watchSubagents = directoryOwner::watchSubagents,
+            observeDirectorySession = {
+                if (state.authGeneration == capturedAuth) latestTurnCommands.observeDirectorySession(it)
+            },
+            setNextProfile = botPreferences::selectOrClear,
+            setRequestedLocation = {
+                if (state.authGeneration == capturedAuth) latestInboxState.requestLocation(it)
+            },
+            revealDestinationChat = {
+                if (state.authGeneration == capturedAuth) latestRevealDestinationChat()
+            },
         )
     }
 }

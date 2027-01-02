@@ -27,7 +27,6 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class Wave6WorkspaceAndParityTest {
@@ -550,9 +549,9 @@ class Wave6WorkspaceAndParityTest {
                             depsState = mutableStateOf(deps),
                             environmentState = mutableStateOf(env),
                             onUnauthorizedState = mutableStateOf<(Int) -> Unit>({}),
-                            handlesRef = AtomicReference(handles),
-                            directoryPollingRef =
-                                AtomicReference(
+                            handlesState = mutableStateOf(handles),
+                            directoryPollingState =
+                                mutableStateOf(
                                     DirectoryPolling({ 0L }, { false }) {},
                                 ),
                             visibleWindow = VisibleSessionWindow(),
@@ -700,6 +699,8 @@ class Wave6WorkspaceAndParityTest {
     @Test
     fun wave7DeletedWrappersAndHostSignaturesMatchContract() {
         listOf(
+            "app.hermes.android.RootAccountRuntime",
+            "app.hermes.android.SessionDirectoryObservationBinding",
             "app.hermes.android.ParityPaletteScope",
             "app.hermes.android.ParityPaletteSources",
             "app.hermes.android.ParityPaletteActions",
@@ -714,8 +715,13 @@ class Wave6WorkspaceAndParityTest {
         val tailMethods = paletteClass.declaredMethods.filter { it.name == "RootParityAndDeepLinkTailHost" }
         assertTrue(tailMethods.isNotEmpty())
         tailMethods.forEach { method ->
-            assertTrue(method.parameterTypes.any { it.name == "app.hermes.android.RootAccountRuntime" })
-            assertTrue(method.parameterTypes.any { it.name == "app.hermes.android.RootTurnRuntime" })
+            assertFalse(method.parameterTypes.any { it.name == "app.hermes.android.RootAccountRuntime" })
+            assertFalse(method.parameterTypes.any { it.name == "app.hermes.android.RootTurnRuntime" })
+            assertTrue(method.parameterTypes.any { it.name == "app.hermes.android.AccountIdentityHandle" })
+            assertTrue(method.parameterTypes.any { it.name == "app.hermes.android.WorkspaceSessionHandle" })
+            assertTrue(method.parameterTypes.any { it.name == "app.hermes.android.DirectoryReadHandle" })
+            assertTrue(method.parameterTypes.any { it.name == "app.hermes.android.CollaborationStoresHandle" })
+            assertTrue(method.parameterTypes.any { it.name == "app.hermes.android.RootTurnCommands" })
         }
         val detachedClass = Class.forName("app.hermes.android.DetachedSearchMatchOverlayKt")
         val detachedMethods = detachedClass.declaredMethods.filter { it.name == "DetachedSearchMatchOverlay" }
@@ -726,7 +732,7 @@ class Wave6WorkspaceAndParityTest {
         }
         val routerClass = Class.forName("app.hermes.android.RootPaletteRecordRouter")
         assertTrue(
-            routerClass.declaredConstructors.any { ctor ->
+            routerClass.declaredConstructors.none { ctor ->
                 ctor.parameterTypes.any { it.name == "app.hermes.android.RootAccountRuntime" }
             },
         )

@@ -247,22 +247,23 @@ internal fun resolveActiveContextSummary(
     }
 
 internal fun resolveChatSessionAuthority(
+    port: ChatSessionControlPort,
     session: SessionState,
-    activeChatProfile: String?,
     currentRoom: HostedGroupRoom?,
     uiAuth: Int,
-    showSessionHistory: Boolean,
     showVerifiedHistory: Boolean,
-    networkOnline: Boolean,
-    networkRestricted: Boolean,
-    profiles: BotProfileStore,
-    chatContracts: Map<String, NativeChatContract>,
-    capabilitySnapshots: Map<String, ProfileCapabilitySnapshot>,
-    sprint: SprintWorkspaceController,
-    taskAccess: TaskAccess,
-    historyLoader: SessionHistoryLoader,
-    access: RootSessionAccessPolicy,
+    showSessionHistory: Boolean =
+        port.access.canDisplayProfile(session.botProfile) && !port.access.isSessionDenied(session),
+    activeChatProfile: String? = session.botProfile ?: port.profiles.directory?.defaultProfile,
 ): ChatSessionAuthoritySnapshot {
+    val profiles = port.profiles
+    val chatContracts = port.chatContracts
+    val capabilitySnapshots = port.capabilitySnapshots
+    val sprint = port.sprint
+    val taskAccess = port.taskAccess
+    val access = port.access
+    val networkOnline = port.networkOnline
+    val networkRestricted = port.networkRestricted
     val activeChatRuntimeSummary =
         activeChatProfile
             ?.takeIf { showSessionHistory }
@@ -284,7 +285,7 @@ internal fun resolveChatSessionAuthority(
         if (activeChatProfile != null) {
             session.historySessionId
                 ?.takeIf(String::isNotBlank)
-                ?.let { sid -> historyLoader.fingerprint(profileSessionKey(activeChatProfile, sid)) }
+                ?.let { sid -> port.historyFingerprint(profileSessionKey(activeChatProfile, sid)) }
         } else {
             null
         }
