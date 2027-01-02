@@ -482,7 +482,12 @@ internal class StandaloneRuntimeSessionHost(
             try {
                 stopExecutor.submit {
                     try {
-                        if (shouldSendStop) {
+                        val stillSafeToStop =
+                            shouldSendStop &&
+                                synchronized(lifecycleLock) {
+                                    activeSession.get() == null && inFlightStopCount.get() == 0
+                                }
+                        if (stillSafeToStop) {
                             standaloneBinding?.stopBridgeBlocking()?.let { resp ->
                                 prefs.recordMinGeneration(resp.minGeneration)
                             }
