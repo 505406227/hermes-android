@@ -380,12 +380,13 @@ class ReplyFillLiveServiceDeviceTest {
     }
 
     private fun withSyntheticTarget(block: () -> Unit) {
-        val intent =
-            Intent()
-                .setComponent(target.component)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                .putExtra(LaunchReadinessSyntheticTargetActivity.EXTRA_REPLY_FILL_MODE, true)
-        inst.runOnMainSync { service.startActivity(intent) }
+        val componentName = target.component.flattenToString()
+        val modeExtra = LaunchReadinessSyntheticTargetActivity.EXTRA_REPLY_FILL_MODE
+        val amOut = runShell("am start -W -n $componentName --ez $modeExtra true")
+        assertFalse(
+            "am start failed for $componentName: $amOut",
+            amOut.contains("Error:") || amOut.contains("Exception"),
+        )
         try {
             val foregroundOk =
                 waitUntil(8_000L) {
@@ -404,14 +405,9 @@ class ReplyFillLiveServiceDeviceTest {
                 )
             }
             runCatching {
-                inst.runOnMainSync {
-                    service.startActivity(
-                        Intent()
-                            .setComponent(target.component)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                            .putExtra(LaunchReadinessSyntheticTargetActivity.EXTRA_FINISH, true),
-                    )
-                }
+                runShell(
+                    "am start -n $componentName --ez ${LaunchReadinessSyntheticTargetActivity.EXTRA_FINISH} true",
+                )
             }
             waitUntil(2_000L) {
                 withActiveAppRoot { it.packageName?.toString() != syntheticPkg } == true
