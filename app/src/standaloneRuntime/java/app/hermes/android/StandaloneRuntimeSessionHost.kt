@@ -20,15 +20,21 @@ import app.hermes.android.runtime.contract.StandaloneRuntimeProtocol
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.Closeable
 import java.util.TimeZone
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /** Package presence and same-key signature trust status for `:runtime`. */
@@ -132,6 +138,8 @@ internal object DefaultStandaloneRuntimePackageInspector {
             return StandaloneRuntimePackageStatus(installed = false, signatureTrusted = false)
         } catch (_: SecurityException) {
             return StandaloneRuntimePackageStatus(installed = true, signatureTrusted = false)
+        } catch (_: RuntimeException) {
+            return StandaloneRuntimePackageStatus(installed = true, signatureTrusted = false)
         }
         val trusted =
             try {
@@ -152,6 +160,8 @@ internal object DefaultStandaloneRuntimePackageInspector {
             } catch (_: PackageManager.NameNotFoundException) {
                 false
             } catch (_: SecurityException) {
+                false
+            } catch (_: RuntimeException) {
                 false
             }
         return StandaloneRuntimePackageStatus(installed = true, signatureTrusted = trusted)
@@ -190,8 +200,11 @@ internal class StandaloneRuntimeSessionHost(
         @Volatile var binding: StandalonePhoneBinding? = null,
     )
 
+    private val lifecycleLock = Any()
+    private val startMutex = Mutex()
     private val activeSession = AtomicReference<ActiveStandaloneSession?>(null)
-    private val lastStopFuture = AtomicReference<Future<*>?>(null)
+    private val inFlightStopCount = AtomicInteger(0)
+    private val inFlightStops = ConcurrentHashMap.newKeySet<Future<*>>()
 
     override fun status(context: Context): StandaloneRuntimeStatus {
         val prefs = prefsStoreFactory(context)
@@ -199,7 +212,7 @@ internal class StandaloneRuntimeSessionHost(
         val providers = readProvidersSafely(context)
         val hasApiKey = providers.any { it.account == null }
         val oauthOnly = providers.isNotEmpty() && !hasApiKey
-        val active = activeSession.get()?.binding?.alive == true
+        val active = activeSession.get() != null || inFlightStopCount.get() > 0
         return StandaloneRuntimeStatus(
             packageInstalled = pkgStatus.installed,
             signatureTrusted = pkgStatus.signatureTrusted,
@@ -214,8 +227,12 @@ internal class StandaloneRuntimeSessionHost(
         context: Context,
         enabled: Boolean,
     ) {
-        prefsStoreFactory(context).setOptIn(enabled)
-        if (!enabled) {
+        val shouldStop =
+            synchronized(lifecycleLock) {
+                prefsStoreFactory(context).setOptIn(enabled)
+                !enabled
+            }
+        if (shouldStop) {
             stopActive(context)
         }
     }
@@ -223,187 +240,242 @@ internal class StandaloneRuntimeSessionHost(
     override suspend fun startAndOpenAccess(
         context: Context,
         onPhase: (PhoneStartupPhase) -> Unit,
-    ): PhoneAccess {
-        val prefs = prefsStoreFactory(context)
-        if (!prefs.optIn()) {
-            throw StandaloneRuntimeStartFailure(StandaloneRuntimeStartFailure.REASON_NOT_OPTED_IN)
-        }
-        val pkgStatus = packageInspector(context, runtimePackage)
-        if (!pkgStatus.installed) {
-            throw StandaloneRuntimeStartFailure(StandaloneRuntimeStartFailure.REASON_RUNTIME_NOT_INSTALLED)
-        }
-        if (!pkgStatus.signatureTrusted) {
-            throw StandaloneRuntimeStartFailure(StandaloneRuntimeStartFailure.REASON_SIGNATURE_UNTRUSTED)
-        }
-        val providers = readProvidersSafely(context)
-        if (providers.isEmpty()) {
-            throw StandaloneRuntimeStartFailure(StandaloneRuntimeStartFailure.REASON_NO_API_KEY_PROVIDER)
-        }
-        val apiProfiles = providers.filter { it.account == null }.take(RuntimeStartConfig.MAX_PROFILES)
-        if (apiProfiles.isEmpty()) {
-            throw StandaloneRuntimeStartFailure(StandaloneRuntimeStartFailure.REASON_OAUTH_ONLY_UNSUPPORTED)
-        }
-
-        if (activeSession.get() != null) {
-            stopActive(context)
-        }
-        withContext(Dispatchers.IO) {
-            lastStopFuture.getAndSet(null)?.let { prev ->
-                runCatching { prev.get(STOP_WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS) }
+    ): PhoneAccess =
+        startMutex.withLock {
+            val prefs = prefsStoreFactory(context)
+            if (!prefs.optIn()) {
+                throw StandaloneRuntimeStartFailure(StandaloneRuntimeStartFailure.REASON_NOT_OPTED_IN)
             }
-        }
+            val pkgStatus = packageInspector(context, runtimePackage)
+            if (!pkgStatus.installed) {
+                throw StandaloneRuntimeStartFailure(StandaloneRuntimeStartFailure.REASON_RUNTIME_NOT_INSTALLED)
+            }
+            if (!pkgStatus.signatureTrusted) {
+                throw StandaloneRuntimeStartFailure(StandaloneRuntimeStartFailure.REASON_SIGNATURE_UNTRUSTED)
+            }
+            val providers = readProvidersSafely(context)
+            if (providers.isEmpty()) {
+                throw StandaloneRuntimeStartFailure(StandaloneRuntimeStartFailure.REASON_NO_API_KEY_PROVIDER)
+            }
+            val apiProfiles = providers.filter { it.account == null }.take(RuntimeStartConfig.MAX_PROFILES)
+            if (apiProfiles.isEmpty()) {
+                throw StandaloneRuntimeStartFailure(StandaloneRuntimeStartFailure.REASON_OAUTH_ONLY_UNSUPPORTED)
+            }
 
-        val deviceId = prefs.deviceId()
-        val createdRelays = mutableListOf<StandaloneRuntimeRelayHandle>()
-        var client: StandaloneRuntimeClientHandle? = null
-        var ownershipTransferred = false
-        var startPhaseEntered = false
-        try {
-            val startConfig =
-                withContext(Dispatchers.IO) {
-                    apiProfiles.forEach { provider ->
-                        createdRelays.add(relayFactory(provider))
-                    }
-                    buildStartConfig(deviceId, createdRelays, apiProfiles)
-                }
-            onPhase(PhoneStartupPhase.BIND)
-            val createdClient = clientFactory(context, runtimePackage)
-            client = createdClient
-            val sessionGrant =
-                withContext(Dispatchers.IO) {
-                    if (!createdClient.connect() || !createdClient.awaitConnected(CONNECT_TIMEOUT_MS)) {
-                        throw StandaloneRuntimeStartFailure(StandaloneRuntimeStartFailure.REASON_CONNECT_FAILED)
-                    }
-                    val liveGen =
-                        createdClient.probeLiveMinGeneration(
-                            grantFactory = { grantId, gen ->
-                                createGrant(
-                                    grantId = grantId,
-                                    deviceId = deviceId,
-                                    generation = gen,
-                                    allowedOps = listOf(RuntimeOperation.PING),
-                                    ttlMs = PROBE_GRANT_TTL_MS,
-                                )
-                            },
-                            expectedUserId = DEFAULT_USER_ID,
-                            expectedDeviceId = deviceId,
-                            expectedBotScope = DEFAULT_BOT_SCOPE,
-                            initialMinGeneration = prefs.minGeneration(),
-                        )
-                    prefs.recordMinGeneration(liveGen)
-                    createGrant(
-                        grantId = nextGrantId("standalone-session"),
-                        deviceId = deviceId,
-                        generation = liveGen,
-                        allowedOps = SESSION_OPS,
-                        ttlMs = GRANT_TTL_MS,
-                    )
-                }
-            startPhaseEntered = true
-            onPhase(PhoneStartupPhase.START)
-            val start =
-                withTimeout(START_TIMEOUT_MS) {
+            if (activeSession.get() != null) {
+                stopActive(context)
+            }
+            withContext(Dispatchers.IO) {
+                awaitPendingStops()
+            }
+
+            val deviceId = prefs.deviceId()
+            val createdRelays = mutableListOf<StandaloneRuntimeRelayHandle>()
+            var client: StandaloneRuntimeClientHandle? = null
+            var lastGrantGen = prefs.minGeneration()
+            var ownershipTransferred = false
+            var startPhaseEntered = false
+            try {
+                val startConfig =
                     withContext(Dispatchers.IO) {
-                        createdClient.startGateway(
-                            grant = sessionGrant,
-                            expectedUserId = DEFAULT_USER_ID,
-                            expectedDeviceId = deviceId,
-                            expectedBotScope = DEFAULT_BOT_SCOPE,
-                            startConfig = startConfig,
+                        apiProfiles.forEach { provider ->
+                            // Strip embedded :hermes relay route so standalone never reuses its port or grant.
+                            createdRelays.add(relayFactory(provider.copy(route = null)))
+                        }
+                        buildStartConfig(deviceId, createdRelays, apiProfiles)
+                    }
+                onPhase(PhoneStartupPhase.BIND)
+                val createdClient = clientFactory(context, runtimePackage)
+                client = createdClient
+                val sessionGrant =
+                    withContext(Dispatchers.IO) {
+                        if (!createdClient.connect() || !createdClient.awaitConnected(CONNECT_TIMEOUT_MS)) {
+                            throw StandaloneRuntimeStartFailure(StandaloneRuntimeStartFailure.REASON_CONNECT_FAILED)
+                        }
+                        val liveGen =
+                            createdClient.probeLiveMinGeneration(
+                                grantFactory = { grantId, gen ->
+                                    createGrant(
+                                        grantId = grantId,
+                                        deviceId = deviceId,
+                                        generation = gen,
+                                        allowedOps = listOf(RuntimeOperation.PING),
+                                        ttlMs = PROBE_GRANT_TTL_MS,
+                                    )
+                                },
+                                expectedUserId = DEFAULT_USER_ID,
+                                expectedDeviceId = deviceId,
+                                expectedBotScope = DEFAULT_BOT_SCOPE,
+                                initialMinGeneration = prefs.minGeneration(),
+                            )
+                        prefs.recordMinGeneration(liveGen)
+                        lastGrantGen = liveGen
+                        createGrant(
+                            grantId = nextGrantId("standalone-session"),
+                            deviceId = deviceId,
+                            generation = liveGen,
+                            allowedOps = SESSION_OPS,
+                            ttlMs = GRANT_TTL_MS,
                         )
                     }
+                startPhaseEntered = true
+                onPhase(PhoneStartupPhase.START)
+                val start =
+                    withTimeout(START_TIMEOUT_MS) {
+                        withContext(Dispatchers.IO) {
+                            createdClient.startGateway(
+                                grant = sessionGrant,
+                                expectedUserId = DEFAULT_USER_ID,
+                                expectedDeviceId = deviceId,
+                                expectedBotScope = DEFAULT_BOT_SCOPE,
+                                startConfig = startConfig,
+                            )
+                        }
+                    }
+                if (!PhoneProtocol.instance.matches(start.home)) {
+                    throw StandaloneRuntimeStartFailure(StandaloneRuntimeStartFailure.REASON_START_FAILED)
                 }
-            if (!PhoneProtocol.instance.matches(start.home)) {
-                throw StandaloneRuntimeStartFailure(StandaloneRuntimeStartFailure.REASON_START_FAILED)
+                val session =
+                    ActiveStandaloneSession(
+                        client = createdClient,
+                        deviceId = deviceId,
+                        lastGrantGen = sessionGrant.revocationGeneration,
+                    )
+                val relaysSnapshot = createdRelays.toList()
+                val binding =
+                    StandalonePhoneBinding(
+                        bridge = createdClient,
+                        grantProvider = { sessionGrant },
+                        expectedUserId = DEFAULT_USER_ID,
+                        expectedDeviceId = deviceId,
+                        expectedBotScope = DEFAULT_BOT_SCOPE,
+                        stopGrantProvider = {
+                            createGrant(
+                                grantId = nextGrantId("standalone-stop"),
+                                deviceId = deviceId,
+                                generation = maxOf(session.lastGrantGen, prefs.minGeneration()),
+                                allowedOps = listOf(RuntimeOperation.STOP),
+                                ttlMs = STOP_GRANT_TTL_MS,
+                            )
+                        },
+                        startConfig = startConfig,
+                        onCloseCleanup = {
+                            synchronized(lifecycleLock) {
+                                activeSession.compareAndSet(session, null)
+                            }
+                            relaysSnapshot.forEach { relay -> runCatching { relay.close() } }
+                        },
+                    )
+                session.binding = binding
+                currentCoroutineContext().ensureActive()
+                synchronized(lifecycleLock) {
+                    if (!prefs.optIn()) {
+                        throw StandaloneRuntimeStartFailure(StandaloneRuntimeStartFailure.REASON_NOT_OPTED_IN)
+                    }
+                    activeSession.set(session)
+                }
+                ownershipTransferred = true
+                PhoneAccess(start.home, start.port, binding)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: StandaloneRuntimeStartFailure) {
+                throw failure
+            } catch (error: Throwable) {
+                val reason =
+                    if (startPhaseEntered) {
+                        StandaloneRuntimeStartFailure.REASON_START_FAILED
+                    } else {
+                        StandaloneRuntimeStartFailure.REASON_CONNECT_FAILED
+                    }
+                throw StandaloneRuntimeStartFailure(reason, error)
+            } finally {
+                if (!ownershipTransferred) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        if (startPhaseEntered && client != null) {
+                            stopClientAndRecordMinGen(client, deviceId, lastGrantGen, prefs)
+                        }
+                        createdRelays.forEach { relay -> runCatching { relay.close() } }
+                        client?.let { created -> runCatching { created.close() } }
+                    }
+                }
             }
-            val session =
-                ActiveStandaloneSession(
-                    client = createdClient,
-                    deviceId = deviceId,
-                    lastGrantGen = sessionGrant.revocationGeneration,
-                )
-            val relaysSnapshot = createdRelays.toList()
-            val binding =
-                StandalonePhoneBinding(
-                    bridge = createdClient,
-                    grantProvider = { sessionGrant },
-                    expectedUserId = DEFAULT_USER_ID,
-                    expectedDeviceId = deviceId,
-                    expectedBotScope = DEFAULT_BOT_SCOPE,
-                    stopGrantProvider = {
-                        createGrant(
-                            grantId = nextGrantId("standalone-stop"),
-                            deviceId = deviceId,
-                            generation = maxOf(session.lastGrantGen, prefs.minGeneration()),
-                            allowedOps = listOf(RuntimeOperation.STOP),
-                            ttlMs = STOP_GRANT_TTL_MS,
-                        )
-                    },
-                    startConfig = startConfig,
-                    onCloseCleanup = {
-                        activeSession.compareAndSet(session, null)
-                        relaysSnapshot.forEach { relay -> runCatching { relay.close() } }
-                    },
-                )
-            session.binding = binding
-            activeSession.set(session)
-            ownershipTransferred = true
-            return PhoneAccess(start.home, start.port, binding)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: StandaloneRuntimeStartFailure) {
-            throw failure
-        } catch (error: Throwable) {
-            val reason =
-                if (startPhaseEntered) {
-                    StandaloneRuntimeStartFailure.REASON_START_FAILED
-                } else {
-                    StandaloneRuntimeStartFailure.REASON_CONNECT_FAILED
+        }
+
+    override fun stopActive(context: Context) {
+        val session =
+            synchronized(lifecycleLock) {
+                activeSession.getAndSet(null)?.also { inFlightStopCount.incrementAndGet() }
+            } ?: return
+        session.binding?.markClosingForStop()
+        val prefs = prefsStoreFactory(context)
+        val futureRef = AtomicReference<Future<*>?>()
+        val submitted =
+            try {
+                stopExecutor.submit {
+                    try {
+                        stopClientAndRecordMinGen(session.client, session.deviceId, session.lastGrantGen, prefs)
+                    } finally {
+                        session.binding?.runOnCloseCleanupOnce()
+                        runCatching { session.client.close() }
+                        futureRef.get()?.let(inFlightStops::remove)
+                        inFlightStopCount.decrementAndGet()
+                    }
                 }
-            throw StandaloneRuntimeStartFailure(reason, error)
-        } finally {
-            if (!ownershipTransferred) {
-                withContext(NonCancellable + Dispatchers.IO) {
-                    createdRelays.forEach { relay -> runCatching { relay.close() } }
-                    client?.let { created -> runCatching { created.close() } }
-                }
+            } catch (rejected: RuntimeException) {
+                session.binding?.runOnCloseCleanupOnce()
+                runCatching { session.client.close() }
+                inFlightStopCount.decrementAndGet()
+                throw rejected
+            }
+        futureRef.set(submitted)
+        if (!submitted.isDone) {
+            inFlightStops.add(submitted)
+            if (submitted.isDone) {
+                inFlightStops.remove(submitted)
             }
         }
     }
 
-    override fun stopActive(context: Context) {
-        val session = activeSession.getAndSet(null) ?: return
-        session.binding?.markClosingForStop()
-        val prefs = prefsStoreFactory(context)
-        val future =
-            stopExecutor.submit {
-                try {
-                    val stopGrant =
-                        createGrant(
-                            grantId = nextGrantId("standalone-stop"),
-                            deviceId = session.deviceId,
-                            generation = maxOf(session.lastGrantGen, prefs.minGeneration()),
-                            allowedOps = listOf(RuntimeOperation.STOP),
-                            ttlMs = STOP_GRANT_TTL_MS,
-                        )
-                    val stopResp =
-                        runCatching {
-                            session.client.stop(
-                                grant = stopGrant,
-                                expectedUserId = DEFAULT_USER_ID,
-                                expectedDeviceId = session.deviceId,
-                                expectedBotScope = DEFAULT_BOT_SCOPE,
-                            )
-                        }.getOrNull()
-                    if (stopResp != null) {
-                        prefs.recordMinGeneration(stopResp.minGeneration)
-                    }
-                } finally {
-                    session.binding?.runOnCloseCleanupOnce()
-                    runCatching { session.client.close() }
-                }
+    internal fun awaitPendingStops(timeoutMs: Long = STOP_WAIT_TIMEOUT_MS) {
+        val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.coerceAtLeast(0L))
+        while (true) {
+            val snapshot = inFlightStops.toList()
+            if (snapshot.isEmpty()) break
+            for (future in snapshot) {
+                val remainingNs = deadlineNs - System.nanoTime()
+                if (remainingNs <= 0L) return
+                runCatching { future.get(remainingNs, TimeUnit.NANOSECONDS) }
+                inFlightStops.remove(future)
             }
-        lastStopFuture.set(future)
+        }
+    }
+
+    private fun stopClientAndRecordMinGen(
+        client: StandaloneRuntimeClientHandle,
+        deviceId: String,
+        lastGrantGen: Long,
+        prefs: StandaloneRuntimePreferenceStore,
+    ) {
+        val stopGrant =
+            createGrant(
+                grantId = nextGrantId("standalone-stop"),
+                deviceId = deviceId,
+                generation = maxOf(lastGrantGen, prefs.minGeneration()),
+                allowedOps = listOf(RuntimeOperation.STOP),
+                ttlMs = STOP_GRANT_TTL_MS,
+            )
+        val stopResp =
+            runCatching {
+                client.stop(
+                    grant = stopGrant,
+                    expectedUserId = DEFAULT_USER_ID,
+                    expectedDeviceId = deviceId,
+                    expectedBotScope = DEFAULT_BOT_SCOPE,
+                )
+            }.getOrNull()
+        if (stopResp != null) {
+            prefs.recordMinGeneration(stopResp.minGeneration)
+        }
     }
 
     private fun readProvidersSafely(context: Context): List<Provider> =

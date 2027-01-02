@@ -432,6 +432,7 @@ class StandaloneRuntimeProductionEntryDeviceTest {
                 }
             } finally {
                 host.stopActive(context)
+                host.awaitPendingStops()
                 access?.release()
                 rawClientRef.get()?.close()
                 rawRelayRef.get()?.close()

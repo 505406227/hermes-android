@@ -145,8 +145,12 @@ internal fun StandaloneRuntimeEntrySheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        onDismissRequest = { if (!busy) onDismiss() },
+        sheetState =
+            rememberModalBottomSheetState(
+                skipPartiallyExpanded = true,
+                confirmValueChange = { !busy },
+            ),
         containerColor = scheme.surface,
         properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
     ) {
@@ -279,8 +283,8 @@ internal fun StandaloneRuntimeEntrySheet(
                         } catch (failure: StandaloneRuntimeStartFailure) {
                             errorText = localizedStandaloneStartFailure(failure.reason, resources)
                             status = launcher.status(context)
-                        } catch (err: Exception) {
-                            errorText = err.message ?: resources.getString(R.string.standalone_runtime_error_start_failed)
+                        } catch (_: Exception) {
+                            errorText = resources.getString(R.string.standalone_runtime_error_start_failed)
                             status = launcher.status(context)
                         } finally {
                             if (!entered && openedAccess != null) {

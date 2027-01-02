@@ -196,6 +196,10 @@ internal fun currentSignerDigestsForPackage(
             )
         } catch (_: PackageManager.NameNotFoundException) {
             return emptySet()
+        } catch (_: SecurityException) {
+            return emptySet()
+        } catch (_: RuntimeException) {
+            return emptySet()
         }
     val signingInfo = info.signingInfo ?: return emptySet()
     // Check current APK signers only; never accept rotated-out historical certificates.
@@ -692,10 +696,10 @@ class StandaloneRuntimeClient(
         val serviceUid =
             try {
                 verifyTargetRuntimeService(component)
-            } catch (security: SecurityException) {
+            } catch (failure: RuntimeException) {
                 controller.onBindRejected(token)
                 latch.countDown()
-                throw security
+                throw failure
             }
         lateinit var handle: BindingHandle
         val connection =

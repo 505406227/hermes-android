@@ -92,7 +92,7 @@
     <string name="standalone_runtime_entry_subtitle">معرّف Android مستقل مع مرحّل مفاتيح API</string>
     <string name="standalone_runtime_status_active">قيد التشغيل</string>
     <string name="standalone_runtime_status_ready">جاهز</string>
-    <string name="standalone_runtime_status_disabled">متوقف</string>
+    <string name="standalone_runtime_status_disabled">معطّل</string>
     <string name="standalone_runtime_status_missing">غير مثبّت</string>
     <string name="standalone_runtime_status_untrusted">توقيع غير موثوق</string>
     <string name="standalone_runtime_opt_in_label">تفعيل بيئة التشغيل المستقلة</string>
