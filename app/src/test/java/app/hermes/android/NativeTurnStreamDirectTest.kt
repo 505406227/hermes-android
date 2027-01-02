@@ -332,11 +332,10 @@ class NativeTurnStreamDirectTest {
     }
 
     @Test
-    fun replaySkipsDuplicatesMalformedEntriesAndGuardsPromptFreshness() =
+    fun replaySkipsDuplicatesAndGuardsPromptFreshness() =
         runTest {
             val replayEvents =
                 JSONArray()
-                    .put("malformed-non-object")
                     .put(eventJson(2L, "message.delta", JSONObject().put("text", "dup")))
                     .put(eventJson(5L, "approval.request", approvalPayload("ap-before-cursor")))
                     .put(eventJson(7L, "clarify.request", clarifyPayload("cl-after-cursor")))
@@ -384,6 +383,51 @@ class NativeTurnStreamDirectTest {
             assertTrue(turn.parts.any { it is Part.Clarify && it.requestId == "cl-after-cursor" })
             assertFalse(turn.livePromptArrivals.containsKey("approval:ap-before-cursor"))
             assertTrue(turn.livePromptArrivals.containsKey("clarify:cl-after-cursor"))
+        }
+
+    @Test
+    fun malformedReplayEntryTriggersFailClosedTruncationGapAndCompletesFromReceipt() =
+        runTest {
+            val replayEvents =
+                JSONArray()
+                    .put("malformed-non-object")
+                    .put(eventJson(7L, "message.delta", JSONObject().put("text", "should-not-apply")))
+            val terminalReceipt =
+                JSONObject()
+                    .put("status", "terminal")
+                    .put("outcome", "completed")
+                    .put("admission_id", "admission-1")
+                    .put("replay_epoch", "epoch-1")
+                    .put("execution_generation", 7L)
+                    .put("ref", JSONObject().put("session_id", "session-1"))
+                    .put("result", JSONObject().put("final_response", "from-malformed-gap-receipt"))
+            val link =
+                scriptedConnection(
+                    snapshotReply = snapshot(lastSequence = 6L),
+                    receiptReply = terminalReceipt,
+                    terminalReceiptReply = terminalReceipt,
+                    replayReply = JSONObject().put("events", replayEvents).put("replay_epoch", "epoch-1"),
+                )
+            val attached = attachNative(link, "session-1", "sub-malformed")
+            val turn = LiveTurn()
+            val stream = NativeTurnStream(NativeCheckpoint("epoch-1", 2L, "admission-1")).also { turn.native = it }
+            var truncatedCalled = false
+
+            val completion =
+                stream.observeAttached(
+                    connection = link,
+                    attached = attached,
+                    turn = turn,
+                    onReplayTruncated = { truncatedCalled = true },
+                    save = { true },
+                )
+
+            assertTrue(truncatedCalled)
+            assertTrue(stream.replayIncomplete)
+            assertEquals("epoch-1", stream.epoch)
+            assertEquals(6L, stream.sequence)
+            assertEquals("completed", completion.status)
+            assertEquals("from-malformed-gap-receipt", turn.streamedText)
         }
 
     @Test
