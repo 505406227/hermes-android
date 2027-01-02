@@ -768,6 +768,13 @@ class ParityRouteHandlersTest {
         assertFalse(shouldAutoRefreshOAuthStatus(tokenRemote, emptySet(), emptyMap()))
         assertTrue(shouldAutoRefreshOAuthStatus(tokenRemote, setOf("gw-token"), emptyMap()))
         assertTrue(shouldAutoRefreshOAuthStatus(oauthRemote, emptySet(), emptyMap()))
+        assertFalse(
+            shouldAutoRefreshOAuthStatus(
+                oauthRemote,
+                emptySet(),
+                mapOf("gw-oauth" to GatewayOAuthState(connected = false, surfaceUnsupported = true)),
+            ),
+        )
         assertTrue(shouldAutoRefreshOAuthStatus(implicitRemote, emptySet(), emptyMap()))
         assertFalse(shouldAutoRefreshOAuthStatus(sshConn, emptySet(), emptyMap()))
 
@@ -787,6 +794,14 @@ class ParityRouteHandlersTest {
         )
         assertTrue(shouldShowOAuthCallbackInput("gw-oauth", GatewayOAuthState(connected = false, pending = true), emptySet()))
         assertTrue(shouldShowOAuthCallbackInput("gw-oauth", GatewayOAuthState(connected = false), setOf("gw-oauth")))
+        assertFalse(
+            shouldShowOAuthCallbackInput(
+                "gw-oauth",
+                GatewayOAuthState(connected = false, pending = true),
+                setOf("gw-oauth"),
+                dismissedOAuthInputIds = setOf("gw-oauth"),
+            ),
+        )
         assertFalse(shouldShowOAuthCallbackInput("gw-oauth", liveSignedIn, emptySet()))
         assertTrue(shouldClearPendingOAuth(liveSignedIn))
         assertFalse(shouldClearPendingOAuth(liveSignedIn.copy(pending = true)))
@@ -839,6 +854,34 @@ class ParityRouteHandlersTest {
                 GatewaySshTunnelStatus(connectionId = "gw-ssh", connected = false, surfaceUnsupported = true),
             ).exceptionOrNull()
         assertTrue(unsupportedErr is GatewaySurfaceUnsupportedException)
+
+        val (downStatusToApply, downAttemptOutcome) =
+            resolveSshTunnelConnectAttempt(
+                "gw-ssh",
+                "开发机",
+                Result.success(GatewaySshTunnelStatus(connectionId = "gw-ssh", connected = false)),
+            )
+        assertEquals(GatewaySshTunnelStatus(connectionId = "gw-ssh", connected = false), downStatusToApply)
+        assertTrue(downAttemptOutcome.exceptionOrNull() is IllegalStateException)
+
+        val (unsupportedStatusToApply, unsupportedAttemptOutcome) =
+            resolveSshTunnelConnectAttempt(
+                "gw-ssh",
+                "开发机",
+                Result.failure(GatewaySurfaceUnsupportedException()),
+            )
+        assertTrue(unsupportedStatusToApply?.surfaceUnsupported == true)
+        assertFalse(unsupportedStatusToApply?.connected == true)
+        assertTrue(unsupportedAttemptOutcome.exceptionOrNull() is GatewaySurfaceUnsupportedException)
+
+        val (transientStatusToApply, transientAttemptOutcome) =
+            resolveSshTunnelConnectAttempt(
+                "gw-ssh",
+                "开发机",
+                Result.failure(ApiException("timeout", retryable = true)),
+            )
+        assertNull(transientStatusToApply)
+        assertTrue(transientAttemptOutcome.exceptionOrNull() is ApiException)
 
         // 4. SSH tunnel disconnect updates preserve truth on both disconnected=true and disconnected=false.
         val (afterDisconnect, disconnectNotice) = resolveSshTunnelDisconnectUpdate("gw-ssh", disconnected = true, previous = readyWithPort)

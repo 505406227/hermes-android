@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -63,6 +64,7 @@ internal data class GatewayConnectionsUiState(
     val oauthStates: Map<String, GatewayOAuthState> = emptyMap(),
     val refreshingOAuthIds: Set<String> = emptySet(),
     val completingOAuthIds: Set<String> = emptySet(),
+    val revokingOAuthIds: Set<String> = emptySet(),
     val pendingOAuthIds: Set<String> = emptySet(),
     val sshTunnelStatuses: Map<String, GatewaySshTunnelStatus> = emptyMap(),
     val refreshingSshIds: Set<String> = emptySet(),
@@ -175,27 +177,25 @@ internal fun GatewayConnectionScreen(
         val resumeTarget = awaitingOAuthConnectionId
         if (resumeTarget != null) {
             awaitingOAuthConnectionId = null
-            scope.launch {
-                actions
-                    .refreshOAuthStatus(resumeTarget)
-                    .onSuccess { status ->
-                        if (shouldClearPendingOAuth(status)) {
-                            localPendingOAuthIds = localPendingOAuthIds - resumeTarget
-                            dismissedOAuthInputIds = dismissedOAuthInputIds - resumeTarget
-                        }
-                        if (status.connected) {
-                            actions.refreshAll().onFailure { actionError = it.message ?: "刷新失败" }
-                        }
-                    }.onFailure { err ->
-                        if (err !is UnsupportedOperationException) {
-                            actionError = err.message ?: "刷新 OAuth 状态失败"
-                        }
-                        actions.refreshAll().onFailure { refreshErr ->
-                            if (err is UnsupportedOperationException || actionError == null) {
-                                actionError = refreshErr.message ?: "刷新失败"
+            if (state.registry.connections.any { it.id == resumeTarget }) {
+                scope.launch {
+                    actions
+                        .refreshOAuthStatus(resumeTarget)
+                        .onSuccess { status ->
+                            if (shouldClearPendingOAuth(status)) {
+                                localPendingOAuthIds = localPendingOAuthIds - resumeTarget
+                                dismissedOAuthInputIds = dismissedOAuthInputIds - resumeTarget
+                            }
+                        }.onFailure { err ->
+                            if (err is UnsupportedOperationException) {
+                                actions.refreshAll().onFailure { refreshErr ->
+                                    actionError = refreshErr.message ?: "刷新失败"
+                                }
+                            } else {
+                                actionError = err.message ?: "刷新 OAuth 状态失败"
                             }
                         }
-                    }
+                }
             }
         }
     }
@@ -274,7 +274,9 @@ internal fun GatewayConnectionScreen(
                     oauthStates = state.oauthStates,
                     refreshingOAuthIds = state.refreshingOAuthIds,
                     completingOAuthIds = state.completingOAuthIds,
-                    pendingOAuthIds = (state.pendingOAuthIds + localPendingOAuthIds) - dismissedOAuthInputIds,
+                    revokingOAuthIds = state.revokingOAuthIds,
+                    pendingOAuthIds = state.pendingOAuthIds + localPendingOAuthIds,
+                    dismissedOAuthInputIds = dismissedOAuthInputIds,
                     sshTunnelStatuses = state.sshTunnelStatuses,
                     refreshingSshIds = state.refreshingSshIds,
                     disconnectingSshIds = state.disconnectingSshIds,
@@ -540,9 +542,17 @@ internal fun GatewayConnectionScreen(
                 val target = conn
                 pendingDelete = null
                 scope.launch {
-                    actions.deleteConnection(target.id).onFailure {
-                        actionError = it.message ?: "移除连接失败"
-                    }
+                    actions
+                        .deleteConnection(target.id)
+                        .onSuccess {
+                            localPendingOAuthIds = localPendingOAuthIds - target.id
+                            dismissedOAuthInputIds = dismissedOAuthInputIds - target.id
+                            if (awaitingOAuthConnectionId == target.id) {
+                                awaitingOAuthConnectionId = null
+                            }
+                        }.onFailure {
+                            actionError = it.message ?: "移除连接失败"
+                        }
                 }
             },
             onDismiss = { pendingDelete = null },
@@ -624,7 +634,9 @@ private fun SavedGatewaysSection(
     oauthStates: Map<String, GatewayOAuthState>,
     refreshingOAuthIds: Set<String>,
     completingOAuthIds: Set<String>,
+    revokingOAuthIds: Set<String>,
     pendingOAuthIds: Set<String>,
+    dismissedOAuthInputIds: Set<String>,
     sshTunnelStatuses: Map<String, GatewaySshTunnelStatus>,
     refreshingSshIds: Set<String>,
     disconnectingSshIds: Set<String>,
@@ -675,16 +687,34 @@ private fun SavedGatewaysSection(
                 val oauth = effectiveOAuthState(conn, oauthStates)
                 val refreshingOAuth = conn.id in refreshingOAuthIds
                 val completingOAuth = conn.id in completingOAuthIds
+                val revokingOAuth = conn.id in revokingOAuthIds
+                val oauthBusy = refreshingOAuth || completingOAuth || revokingOAuth
                 val showOAuthCallback =
                     conn.kind != GatewayConnectionKind.LOCAL &&
                         oauth?.surfaceUnsupported != true &&
-                        shouldShowOAuthCallbackInput(conn.id, oauth, pendingOAuthIds)
+                        shouldShowOAuthCallbackInput(conn.id, oauth, pendingOAuthIds, dismissedOAuthInputIds)
                 val sshTunnel = sshTunnelStatuses[conn.id]
                 val refreshingSsh = conn.id in refreshingSshIds
                 val disconnectingSsh = conn.id in disconnectingSshIds
                 val isActive = conn.id == activeConnectionId
                 var oauthCallbackUrl by remember { mutableStateOf("") }
                 var oauthCallbackError by remember { mutableStateOf<String?>(null) }
+
+                ProtectSetupSecrets(active = showOAuthCallback || oauthCallbackUrl.isNotEmpty())
+                LaunchedEffect(oauth?.connected, oauth?.pending, showOAuthCallback, pendingOAuthIds) {
+                    if (!showOAuthCallback ||
+                        (
+                            oauth != null &&
+                                (
+                                    shouldClearPendingOAuth(oauth) ||
+                                        (!oauth.connected && !oauth.pending && conn.id !in pendingOAuthIds)
+                                )
+                        )
+                    ) {
+                        oauthCallbackUrl = ""
+                        oauthCallbackError = null
+                    }
+                }
 
                 Column(
                     modifier =
@@ -892,15 +922,20 @@ private fun SavedGatewaysSection(
                             OutlinedTextField(
                                 value = oauthCallbackUrl,
                                 onValueChange = {
-                                    oauthCallbackUrl = it
+                                    oauthCallbackUrl = sanitizeSingleLineSecretInput(it)
                                     oauthCallbackError = null
                                 },
                                 enabled = !completingOAuth,
                                 label = { Text("OAuth 回调地址") },
                                 placeholder = { Text("http://127.0.0.1:8642/webapp/gateway-connections/oauth/callback?code=...") },
                                 singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
-                                modifier = Modifier.fillMaxWidth(),
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .semantics { password() }
+                                        .blockSecretCopyCut(),
                             )
                             oauthCallbackError?.let { err ->
                                 Text(
@@ -1010,7 +1045,7 @@ private fun SavedGatewaysSection(
                                     text = "刷新 OAuth",
                                     onClick = { onRefreshOAuth(conn) },
                                     style = HermesButtonStyle.Text,
-                                    enabled = !refreshingOAuth && !completingOAuth,
+                                    enabled = !oauthBusy,
                                 )
                             }
                             if (oauth?.connected == true) {
@@ -1019,12 +1054,14 @@ private fun SavedGatewaysSection(
                                     onClick = { onRevokeOAuth(conn) },
                                     style = HermesButtonStyle.Text,
                                     destructive = true,
+                                    enabled = !oauthBusy,
                                 )
-                            } else {
+                            } else if (oauth?.surfaceUnsupported != true) {
                                 HermesButton(
                                     text = "OAuth 授权",
                                     onClick = { onStartOAuth(conn) },
                                     style = HermesButtonStyle.Text,
+                                    enabled = !oauthBusy,
                                 )
                             }
                             HermesButton(
