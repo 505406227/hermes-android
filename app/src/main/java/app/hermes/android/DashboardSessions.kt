@@ -504,9 +504,9 @@ internal class DashboardSessions(
         access: PhoneAccess,
         source: DashboardAccount?,
         requiredReminderLogin: PhoneReminderLogin? = null,
-        finishEditing: suspend () -> Unit = {},
         expectedAccountGeneration: Long? = null,
         stillAuthorized: () -> Boolean = { true },
+        finishEditing: suspend () -> Unit = {},
     ) {
         val isStandalone = access.binding.isStandaloneRuntime
 

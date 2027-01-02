@@ -689,7 +689,7 @@ internal class StandaloneRuntimeSessionHost(
 private const val MAX_GATEWAY_PREFS_XML_BYTES = 512 * 1024
 
 /**
- * Parses Android `shared_prefs/*.xml` safely on both device and JVM without touching the cached
+ * Parses Android `shared_prefs` XML files safely on both device and JVM without touching the cached
  * in-process [SharedPreferences] instance, rejecting external entities and oversized files.
  */
 internal fun parseSharedPrefsXml(file: File): Map<String, Any?> {
