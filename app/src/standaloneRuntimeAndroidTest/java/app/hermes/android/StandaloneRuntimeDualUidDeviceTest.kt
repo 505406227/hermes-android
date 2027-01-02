@@ -102,13 +102,27 @@ class StandaloneRuntimeDualUidDeviceTest {
         )
 
     private fun readLiveMinGeneration(client: StandaloneRuntimeClient): Long {
-        val probe =
-            makeGrant(
-                grantId = "grant-gen-probe",
-                ops = listOf(RuntimeOperation.PING),
-                generation = LIVE_GEN_PROBE,
-            )
-        return client.ping(probe, userId, deviceId, botScope).minGeneration
+        var probeGen = lastObservedMinGen
+        var attempt = 0
+        while (probeGen <= MAX_LIVE_GEN_PROBE) {
+            val probe =
+                makeGrant(
+                    grantId = "grant-gen-probe-$attempt",
+                    ops = listOf(RuntimeOperation.PING),
+                    generation = probeGen,
+                )
+            try {
+                val live = client.ping(probe, userId, deviceId, botScope).minGeneration
+                if (live > lastObservedMinGen) lastObservedMinGen = live
+                return live
+            } catch (denied: SecurityException) {
+                if (denied.message?.contains("generation_revoked") != true) throw denied
+                probeGen = if (probeGen == 0L) 1L else probeGen * 2L
+                attempt += 1
+            }
+        }
+        fail("Unable to probe live minGeneration up to $MAX_LIVE_GEN_PROBE")
+        error("unreachable")
     }
 
     private fun connectClient(): StandaloneRuntimeClient {
@@ -907,6 +921,8 @@ class StandaloneRuntimeDualUidDeviceTest {
     }
 
     private companion object {
-        const val LIVE_GEN_PROBE = 1_000_000L
+        const val MAX_LIVE_GEN_PROBE = 1_073_741_824L
+
+        @Volatile private var lastObservedMinGen = 0L
     }
 }

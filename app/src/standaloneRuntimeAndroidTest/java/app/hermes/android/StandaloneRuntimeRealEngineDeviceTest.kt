@@ -109,8 +109,27 @@ class StandaloneRuntimeRealEngineDeviceTest {
         )
 
     private fun readLiveMinGeneration(client: StandaloneRuntimeClient): Long {
-        val probe = makeGrant("grant-r2s3-probe", LIVE_GEN_PROBE, listOf(RuntimeOperation.PING))
-        return client.ping(probe, userId, deviceId, botScope).minGeneration
+        var probeGen = lastObservedMinGen
+        var attempt = 0
+        while (probeGen <= MAX_LIVE_GEN_PROBE) {
+            val probe =
+                makeGrant(
+                    grantId = "grant-gen-probe-$attempt",
+                    generation = probeGen,
+                    ops = listOf(RuntimeOperation.PING),
+                )
+            try {
+                val live = client.ping(probe, userId, deviceId, botScope).minGeneration
+                if (live > lastObservedMinGen) lastObservedMinGen = live
+                return live
+            } catch (denied: SecurityException) {
+                if (denied.message?.contains("generation_revoked") != true) throw denied
+                probeGen = if (probeGen == 0L) 1L else probeGen * 2L
+                attempt += 1
+            }
+        }
+        fail("Unable to probe live minGeneration up to $MAX_LIVE_GEN_PROBE")
+        error("unreachable")
     }
 
     private fun connectClient(): StandaloneRuntimeClient {
@@ -955,9 +974,11 @@ class StandaloneRuntimeRealEngineDeviceTest {
     }
 
     private companion object {
-        const val LIVE_GEN_PROBE = 1_000_000L
+        const val MAX_LIVE_GEN_PROBE = 1_073_741_824L
         const val UNIX_SUN_PATH_LIMIT_BYTES = 108
         const val HOLD_TAG_A = "hold-a"
         const val HOLD_TAG_STOP = "hold-stop"
+
+        @Volatile private var lastObservedMinGen = 0L
     }
 }
