@@ -650,7 +650,15 @@ class CapabilityManagementTest {
                 assertFalse(noRpcClient.supportsGatewayRpc)
 
                 // 1. updateSkillsHub ok=true with pid
-                server.enqueue(jsonResponse(JSONObject().put("ok", true).put("pid", 42).put("name", "hub-update").toString()))
+                server.enqueue(
+                    jsonResponse(
+                        JSONObject()
+                            .put("ok", true)
+                            .put("pid", 42)
+                            .put("name", "hub-update")
+                            .toString(),
+                    ),
+                )
                 val okReceipt = noRpcClient.updateSkillsHub("alpha")
                 assertTrue(okReceipt.ok)
                 assertEquals(42L, okReceipt.pid)
@@ -750,12 +758,16 @@ class CapabilityManagementTest {
                 server.enqueue(jsonResponse(JSONObject().put("success", true).put("name", "demo").toString()))
                 val beforeThrow = server.requestCount
                 val savedWarnErr =
-                    saveSkillWithBestEffortReload("alpha", rpcClient) {
+                    saveSkillWithBestEffortReload(
+                        profile = "alpha",
+                        client = rpcClient,
+                        formatError = { _, fallback -> "normalized:$fallback" },
+                    ) {
                         rpcClient.updateSkillContent("alpha", "demo", "# Demo 2")
                     }
                 assertTrue(savedWarnErr.saved)
                 assertNotNull(savedWarnErr.reloadWarning)
-                assertTrue(savedWarnErr.reloadWarning!!.contains("gateway down"))
+                assertTrue(savedWarnErr.reloadWarning!!.contains("normalized:热重载请求失败"))
                 assertTrue(savedWarnErr.reloadWarning!!.contains("重新发现"))
                 assertEquals(beforeThrow + 1, server.requestCount)
                 server.takeRequest()
@@ -776,7 +788,10 @@ class CapabilityManagementTest {
                 val beforeRevoke = rpcCallCount
                 api.clearSession()
                 val revokedErr = runCatching { rpcClient.reloadSkills("alpha") }.exceptionOrNull()
-                assertTrue("Expected 401 after clearSession, got $revokedErr", revokedErr is ApiException && revokedErr.httpCode == 401)
+                assertTrue(
+                    "Expected 401 after clearSession, got $revokedErr",
+                    revokedErr is ApiException && revokedErr.httpCode == 401,
+                )
                 assertEquals(beforeRevoke, rpcCallCount)
             }
         }

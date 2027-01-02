@@ -107,6 +107,9 @@ internal data class SkillSaveOutcome(
 internal suspend fun saveSkillWithBestEffortReload(
     profile: String,
     client: CapabilityManagementClient,
+    formatError: (Exception, String) -> String = { err, fallback ->
+        err.message?.takeIf(String::isNotBlank) ?: fallback
+    },
     save: suspend () -> SkillMutationResult,
 ): SkillSaveOutcome {
     val result =
@@ -115,7 +118,10 @@ internal suspend fun saveSkillWithBestEffortReload(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (err: Exception) {
-            return SkillSaveOutcome(saved = false, error = err.message ?: "保存技能失败")
+            return SkillSaveOutcome(
+                saved = false,
+                error = formatError(err, "保存技能失败"),
+            )
         }
     if (!result.ok) {
         return SkillSaveOutcome(
@@ -138,7 +144,7 @@ internal suspend fun saveSkillWithBestEffortReload(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (err: Exception) {
-            val reason = err.message?.takeIf(String::isNotBlank) ?: "热重载请求失败"
+            val reason = formatError(err, "热重载请求失败")
             "已保存技能，但热重载未完成：$reason，请手动点「重新发现」"
         }
     return SkillSaveOutcome(saved = true, reloadWarning = warning)
@@ -164,6 +170,7 @@ internal fun SkillCuratorSheet(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val resources = LocalResources.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var status by remember(profile) { mutableStateOf<CuratorStatus?>(null) }
     var archivedNodes by remember(profile) { mutableStateOf<List<StarMapNode>>(emptyList()) }
@@ -191,7 +198,7 @@ internal fun SkillCuratorSheet(
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (err: Exception) {
-                            archivedError = err.message?.takeIf(String::isNotBlank) ?: "无法读取已归档技能列表"
+                            archivedError = capabilityActionNotice(resources, err, "无法读取已归档技能列表")
                             emptyList()
                         }
                 }
@@ -512,7 +519,12 @@ internal fun SkillCuratorSheet(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "已归档技能（${archivedNodes.size}）",
+                                text =
+                                    if (memoryClient == null || archivedError != null) {
+                                        "已归档技能"
+                                    } else {
+                                        "已归档技能（${archivedNodes.size}）"
+                                    },
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f),
@@ -529,7 +541,13 @@ internal fun SkillCuratorSheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         archivedError?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
-                        if (archivedError == null && archivedNodes.isEmpty()) {
+                        if (memoryClient == null) {
+                            Text(
+                                "当前连接未提供归档技能查询，可用上方按钮填入 /curator list-archived 命令查看。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else if (archivedError == null && archivedNodes.isEmpty()) {
                             Text(
                                 "暂无已归档技能。",
                                 style = MaterialTheme.typography.bodySmall,
@@ -774,12 +792,19 @@ internal fun SkillEditorSheet(
                         },
                     enabled = !saving && !loading && name.isNotBlank() && content.isNotBlank(),
                     onClick = {
+                        if (saving) return@HermesButton
+                        saving = true
+                        error = null
                         scope.launch {
-                            saving = true
-                            error = null
                             try {
                                 val outcome =
-                                    saveSkillWithBestEffortReload(profile, client) {
+                                    saveSkillWithBestEffortReload(
+                                        profile = profile,
+                                        client = client,
+                                        formatError = { err, fallback ->
+                                            capabilityActionNotice(resources, err, fallback)
+                                        },
+                                    ) {
                                         if (existing == null) {
                                             client.createSkill(
                                                 profile,
@@ -928,12 +953,14 @@ internal fun SkillWriteApprovalDialog(
                         HermesButton(
                             text = "待审草稿",
                             style = HermesButtonStyle.Tonal,
+                            enabled = !busy,
                             modifier = Modifier.weight(1f),
                             onClick = { trigger(client.skillsPendingCommand()) },
                         )
                         HermesButton(
                             text = "差异草稿",
                             style = HermesButtonStyle.Tonal,
+                            enabled = !busy,
                             modifier = Modifier.weight(1f),
                             onClick = { trigger(client.skillsDiffCommand(targetId)) },
                         )
@@ -945,12 +972,14 @@ internal fun SkillWriteApprovalDialog(
                         HermesButton(
                             text = "批准草稿",
                             style = HermesButtonStyle.Tonal,
+                            enabled = !busy,
                             modifier = Modifier.weight(1f),
                             onClick = { trigger(client.skillsApproveCommand(targetId)) },
                         )
                         HermesButton(
                             text = "拒绝草稿",
                             style = HermesButtonStyle.Tonal,
+                            enabled = !busy,
                             modifier = Modifier.weight(1f),
                             onClick = { trigger(client.skillsRejectCommand(targetId)) },
                         )

@@ -370,6 +370,7 @@ internal fun BotProfileCapabilities(
                 client = effectiveCapClient,
                 isCurrentTarget = skillHubTarget(store, profile, grant) { skillsHubOpen && isCurrentPage() },
                 onInstalled = {
+                    skillsReloadWarning = null
                     reloadRemoteSkills()
                     onSkillsChanged?.invoke()
                 },
@@ -409,7 +410,7 @@ private fun RemoteSkillsManagementSection(
     val resources = LocalResources.current
     var query by remember(profile, initialSkill) { mutableStateOf(initialSkill.orEmpty()) }
     var busySkill by remember(profile) { mutableStateOf<String?>(null) }
-    var reloadingSkills by remember(profile) { mutableStateOf(false) }
+    var reloadingSkills by remember(client, profile) { mutableStateOf(false) }
     var actionError by remember(profile) { mutableStateOf<String?>(null) }
     var actionNotice by remember(profile) { mutableStateOf<String?>(null) }
     var editing by remember(profile) { mutableStateOf<ManagedSkillItem?>(null) }
@@ -426,15 +427,15 @@ private fun RemoteSkillsManagementSection(
             enabled = busySkill == null && !reloadingSkills && client.supportsGatewayRpc && isCurrentPage(),
             onClick = {
                 if (busySkill != null || reloadingSkills || !isCurrentPage()) return@HermesButton
+                reloadingSkills = true
+                actionError = null
+                actionNotice = null
                 scope.launch {
-                    reloadingSkills = true
-                    actionError = null
-                    actionNotice = null
-                    onReloadWarning(null)
                     try {
                         val res = client.reloadSkills(profile)
                         if (!isCurrentPage()) return@launch
                         if (res.ok) {
+                            onReloadWarning(null)
                             actionNotice = res.message.ifBlank { "已重新发现技能" }
                             onReload()
                         } else {
@@ -531,10 +532,11 @@ private fun RemoteSkillsManagementSection(
                                 enabled = busySkill == null && !reloadingSkills,
                                 colors = hermesSwitchColors(LocalPalette.current),
                                 onCheckedChange = { enabled ->
+                                    if (busySkill != null || reloadingSkills) return@Switch
+                                    busySkill = skill.name
+                                    actionError = null
+                                    actionNotice = null
                                     scope.launch {
-                                        busySkill = skill.name
-                                        actionError = null
-                                        actionNotice = null
                                         try {
                                             client.toggleSkill(profile, skill.name, enabled)
                                             actionNotice = "${if (enabled) "已启用" else "已停用"} ${skill.name}"

@@ -341,7 +341,13 @@ internal fun RootParityAndDeepLinkTailHost(
         navigation.appendPreparedDraft(target, state.current, text, access::canEditTarget, homeNav::revealDestinationChat)
     }
     val addPreparedParityTextIssue: (SessionState, String) -> Int? = { target, text ->
-        navigation.appendPreparedDraftIssue(target, state.current, text, access::canEditTarget, homeNav::revealDestinationChat)
+        navigation.appendPreparedDraftIssue(
+            target,
+            state.current,
+            text,
+            access::canEditTarget,
+            homeNav::revealDestinationChat,
+        )
     }
     ParityPlatformEffectsHost(
         parity = parity,
