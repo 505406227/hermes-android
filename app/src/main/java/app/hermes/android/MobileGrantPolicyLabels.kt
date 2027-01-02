@@ -419,8 +419,7 @@ internal class MobileGrantPolicyLabels(
     val done: String = resources.getString(R.string.grants_done)
 
     // Grant editor sheet
-    fun configureGrantTitle(capabilityLabel: String): String =
-        resources.getString(R.string.grants_configure_title, capabilityLabel)
+    fun configureGrantTitle(capabilityLabel: String): String = resources.getString(R.string.grants_configure_title, capabilityLabel)
 
     val unavailableCapabilityNotice: String = resources.getString(R.string.grants_unavailable_capability_notice)
     val serverReadOnlySyncNotice: String = resources.getString(R.string.grants_server_read_only_sync_notice)
@@ -447,8 +446,7 @@ internal class MobileGrantPolicyLabels(
     val selectedCalendarsReadOnlyNotice: String =
         resources.getString(R.string.grants_selected_calendars_read_only_notice)
 
-    fun switchToWritableCalendar(label: String): String =
-        resources.getString(R.string.grants_switch_to_writable_calendar, label)
+    fun switchToWritableCalendar(label: String): String = resources.getString(R.string.grants_switch_to_writable_calendar, label)
 
     val noWritableCalendarNotice: String = resources.getString(R.string.grants_no_writable_calendar_notice)
     val allowRecurringReminders: String = resources.getString(R.string.grants_allow_recurring_reminders)
@@ -550,5 +548,4 @@ internal val HermesLocale.mobileGrantLabels: MobileGrantPolicyLabels
         return remember(this, localized) { MobileGrantPolicyLabels(this, localized) }
     }
 
-internal fun HermesLocale.mobileGrantLabels(context: Context): MobileGrantPolicyLabels =
-    MobileGrantPolicyLabels(this, context)
+internal fun HermesLocale.mobileGrantLabels(context: Context): MobileGrantPolicyLabels = MobileGrantPolicyLabels(this, context)

@@ -93,7 +93,10 @@ class SharedContentInboxCommitTest {
         assertEquals("This device", formatShareAccount(phoneOrigin, null, account, enCtx, en))
         assertEquals("Account سلمى (a@example.test) · https://work.example:8443", formatShareAccount(site, "alice", account, enCtx, en))
         val origin = "\u2068https://work.example:8443\u2069"
-        assertEquals("الحساب \u2068سلمى\u2069 (\u2068a@example.test\u2069) · $origin", formatShareAccount(site, "alice", account, arCtx, ar))
+        assertEquals(
+            "الحساب \u2068سلمى\u2069 (\u2068a@example.test\u2069) · $origin",
+            formatShareAccount(site, "alice", account, arCtx, ar),
+        )
         assertEquals("الحساب \u2068bob\u2069 · $origin", formatShareAccount(site, "bob", account, arCtx, ar))
         assertEquals("لم يتم التحقق من الحساب · $origin", formatShareAccount(site, null, account, arCtx, ar))
         assertEquals("\u2068سلمى\u2069 · \u2068…445566\u2069", formatShareChoiceSubtitle("سلمى", "secret-445566", true, ar))
@@ -167,9 +170,15 @@ class SharedContentInboxCommitTest {
             assertFalse(source.prefs().contains("recipient:share"))
             assertEquals("{", source.prefs().getString(SHARED_INBOX, null))
             assertNull(original.loginNotice(target))
-            assertTrue(requireNotNull(target.notice).localized(TestXmlResources.contextFor(HermesLocale.EN), HermesLocale.EN).contains("pending"))
             assertTrue(
-                requireNotNull(target.notice).localized(TestXmlResources.contextFor(HermesLocale.AR), HermesLocale.AR).contains("المشاركات"),
+                requireNotNull(target.notice)
+                    .localized(TestXmlResources.contextFor(HermesLocale.EN), HermesLocale.EN)
+                    .contains("pending"),
+            )
+            assertTrue(
+                requireNotNull(target.notice)
+                    .localized(TestXmlResources.contextFor(HermesLocale.AR), HermesLocale.AR)
+                    .contains("المشاركات"),
             )
             val restarted = source.inbox(this)
             assertEquals(ShareText.READ, restarted.loginNotice(null)?.message)

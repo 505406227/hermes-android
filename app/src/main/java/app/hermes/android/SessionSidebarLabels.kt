@@ -45,8 +45,7 @@ internal class SessionSidebarLabels(
 
     fun archiveCount(count: Int): String = resources.getString(R.string.chat_misc_sidebar_archive_count, number(count))
 
-    fun localArchiveCount(count: Int): String =
-        resources.getString(R.string.chat_misc_sidebar_local_archive_count, number(count))
+    fun localArchiveCount(count: Int): String = resources.getString(R.string.chat_misc_sidebar_local_archive_count, number(count))
 
     fun projectCount(count: Int): String =
         if (count == 0) {
@@ -66,8 +65,7 @@ internal class SessionSidebarLabels(
     val collapsed = string(R.string.chat_misc_sidebar_collapsed)
     val noLinkedChats = string(R.string.chat_misc_sidebar_no_linked_chats)
 
-    fun openProject(name: String): String =
-        resources.getString(R.string.chat_misc_sidebar_open_project, locale.isolateTitle(name))
+    fun openProject(name: String): String = resources.getString(R.string.chat_misc_sidebar_open_project, locale.isolateTitle(name))
 
     val searchDevice = string(R.string.chat_misc_sidebar_search_device)
     val searchBoth = string(R.string.chat_misc_sidebar_search_both)
@@ -113,8 +111,7 @@ internal class SessionSidebarLabels(
 
     fun messages(count: Int): String = resources.getString(R.string.chat_misc_sidebar_messages_count, number(count))
 
-    fun history(suffix: String): String =
-        resources.getString(R.string.chat_misc_sidebar_history_tag, locale.isolateTitle(suffix))
+    fun history(suffix: String): String = resources.getString(R.string.chat_misc_sidebar_history_tag, locale.isolateTitle(suffix))
 
     val findEarlier = string(R.string.chat_misc_sidebar_find_earlier)
     val hideEarlier = string(R.string.chat_misc_sidebar_hide_earlier)
