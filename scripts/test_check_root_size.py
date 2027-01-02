@@ -617,6 +617,37 @@ fun CleanHost(k: Any, foo: Any, value: Int) {
                 result = self.analyze(source)
                 self.assertEqual(len(result.violations), 1, f"Expected 1 violation for {snippet!r}, got {result.violations}")
 
+    def test_backticked_import_aliases_and_shadowing(self):
+        positives = [
+            "import androidx.compose.runtime.remember as `keep`\nimport androidx.compose.runtime.mutableStateOf\n@Composable fun H() { val x = `keep` { mutableStateOf(0) } }\n",
+            "import androidx.compose.runtime.remember as `var`\n@Composable fun H() { var x by `var` { customDelegate() } }\n",
+            "import androidx.compose.runtime.remember as `keep`\n@Composable fun H() { var x by `keep` { customDelegate() } }\n",
+            "import androidx.compose.runtime.remember as `my keep`\nimport androidx.compose.runtime.mutableStateOf\n@Composable fun H() { val x = `my keep` { mutableStateOf(0) } }\n",
+            "import androidx.compose.runtime.remember\nimport androidx.compose.runtime.mutableStateOf as `ms`\n@Composable fun H() { val x = remember { `ms`(0) } }\n",
+            "import androidx.compose.runtime.`remember` as `keep`\nimport androidx.compose.runtime.mutableStateOf\n@Composable fun H() { val x = `keep` { mutableStateOf(0) } }\n",
+            "import androidx.compose.runtime.remember as `keep`\nimport androidx.compose.runtime.mutableStateOf\n@Composable fun H() { val x = keep { mutableStateOf(0) } }\n",
+            "import androidx.compose.runtime.remember\n@Composable fun H() { var `a'b` by remember { customDelegate() } }\n",
+        ]
+        for body in positives:
+            with self.subTest(body=body):
+                result = self.analyze("import androidx.compose.runtime.Composable\n" + body)
+                self.assertEqual(len(result.violations), 1, f"Expected 1 violation for {body!r}, got {result.violations}")
+
+        shadowed = (
+            "import androidx.compose.runtime.Composable\n"
+            "import androidx.compose.runtime.*\n"
+            "import com.example.remember as `remember`\n"
+            "@Composable fun H() { val x = `remember` { mutableStateOf(0) } }\n"
+        )
+        self.assertEqual(self.analyze(shadowed).violations, [])
+
+        aliased_comp = (
+            "import androidx.compose.runtime.Composable as `Comp`\n"
+            "@`Comp` fun A() {}\n"
+            "@Comp fun B() {}\n"
+        )
+        self.assertEqual(self.analyze(aliased_comp).composables, 2)
+
     def test_backticked_var_identifier_on_val_delegate_not_flagged(self):
         source = (
             "import androidx.compose.runtime.Composable\n"

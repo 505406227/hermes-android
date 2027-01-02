@@ -207,7 +207,7 @@ def _skip_ws_and_comments(text: str, i: int, n: int) -> int:
     return i
 
 
-def _strip_comments_and_strings(text: str) -> str:
+def _strip_comments_and_strings(text: str, *, strip_backticks: bool = False) -> str:
     out: list[str] = []
     i = 0
     n = len(text)
@@ -217,6 +217,12 @@ def _strip_comments_and_strings(text: str) -> str:
             out.append(" ")
             i = nxt
             continue
+        if strip_backticks and text[i] == "`":
+            end = text.find("`", i + 1)
+            if end >= 0 and "\n" not in text[i:end] and "\r" not in text[i:end]:
+                out.append(" ")
+                i = end + 1
+                continue
         nxt = _skip_string_or_char(text, i, n)
         if nxt != i:
             out.append(" ")
@@ -304,7 +310,7 @@ def build_import_table(nodes: list) -> ImportTable:
             if is_all_under:
                 wildcards.add(fq_name)
             else:
-                local_name = alias or fq_name.rsplit(".", 1)[-1]
+                local_name = _strip_identifier_backticks(alias) if alias else fq_name.rsplit(".", 1)[-1]
                 explicit.setdefault(local_name, set()).add(fq_name)
     return ImportTable(explicit=explicit, wildcards=wildcards, file_package=file_package)
 
@@ -368,10 +374,6 @@ def _normalize_receiver(raw: str) -> str:
     return ".".join(parts)
 
 
-def _strip_backticked_identifiers(text: str) -> str:
-    return re.sub(r"`[^`\r\n]+`", " ", text)
-
-
 def _is_compose_call(
     source: str,
     callee: str,
@@ -393,7 +395,7 @@ def _is_compose_call(
 def _is_var_delegated_property(source: str, prop_start: int, init_start: int) -> bool:
     if prop_start < 0 or init_start <= prop_start:
         return False
-    cleaned = _strip_backticked_identifiers(_strip_comments_and_strings(source[prop_start:init_start]))
+    cleaned = _strip_comments_and_strings(source[prop_start:init_start], strip_backticks=True)
     return bool(re.search(r"\bvar\b", cleaned) and re.search(r"\bby\s*$", cleaned))
 
 
@@ -490,7 +492,7 @@ def _find_remember_state_violations(
                     path=rel_path,
                     line=line,
                     kind="state",
-                    message=f"var ... by {r_name}",
+                    message=f"var ... by {_strip_identifier_backticks(r_name)}",
                 )
                 break
 
