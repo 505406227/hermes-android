@@ -21,6 +21,9 @@ import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 private class StrictInMemoryPrefs(
     private val initial: Map<String, Any?> = emptyMap(),
@@ -603,5 +606,249 @@ class StorageCleanupAccountSwitchTest {
             cleaner.clean(stopReview) { false }
             assertTrue(sourceAvatarDir.exists())
             assertTrue(sourceAvatarParent.exists())
+        }
+
+    @Test
+    fun clearOfflinePartPhotosAbortsInsideLockWhenRevokedAfterConfirmStarts() =
+        runBlocking {
+            val ctx = CleanerTestContext(tempDir)
+            var commitCallsA = 0
+            val prefsA =
+                StrictInMemoryPrefs(
+                    initial = mapOf("k-a" to "receipt-a"),
+                    onCommit = {
+                        commitCallsA++
+                        true
+                    },
+                )
+            val prefsB = StrictInMemoryPrefs(mapOf("k-b" to "receipt-b"))
+            val storeA = SentPhotoStore("account-a", prefsA, ComposerAttachmentStore(ctx))
+            val storeB = SentPhotoStore("account-b", prefsB, ComposerAttachmentStore(ctx))
+            val reviewA = storeA.review()
+            val reviewB = storeB.review()
+            val search = LocalSessionSearch.forTesting(owner = "owner-a")
+            val workbench = WorkspaceReadStores(ctx, "account-a")
+
+            var checks = 0
+            var lockHeldOnRevokedCheck = false
+            val revoked =
+                clearOfflinePart(
+                    part = OfflinePart.Photos,
+                    chat = null,
+                    workspaceRows = null,
+                    photos = reviewA,
+                    search = search,
+                    workbench = workbench,
+                    photoStore = storeA,
+                    current = {
+                        val call = ++checks
+                        if (call == 2) lockHeldOnRevokedCheck = Thread.holdsLock(prefsA)
+                        call == 1
+                    },
+                )
+            assertFalse(revoked)
+            assertEquals(2, checks)
+            assertTrue(lockHeldOnRevokedCheck)
+            assertEquals(0, commitCallsA)
+            assertEquals("receipt-a", prefsA.getString("k-a", null))
+
+            assertTrue(
+                clearOfflinePart(
+                    part = OfflinePart.Photos,
+                    chat = null,
+                    workspaceRows = null,
+                    photos = reviewB,
+                    search = search,
+                    workbench = workbench,
+                    photoStore = storeB,
+                    current = { true },
+                ),
+            )
+            assertEquals("receipt-a", prefsA.getString("k-a", null))
+            assertTrue(prefsB.all.isEmpty())
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun clearOfflinePartWorkspaceChecksCurrentInsideLockAndPreservesDataOnRevocation() =
+        runBlocking {
+            val ctx = CleanerTestContext(tempDir)
+            val workbenchA = WorkspaceReadStores(ctx, "account-a")
+            val beforeA = ctx.stores.keys.toSet()
+            val cacheA = workbenchA.forProfile("default")
+            val prefsA = ctx.stores.getValue((ctx.stores.keys - beforeA).single { it.endsWith(".default") })
+            prefsA
+                .edit()
+                .putString("workspace.data.a", "payload-a")
+                .putLong("workspace.time.a", 100L)
+                .putBoolean("workspace.denied.secret", true)
+                .commit()
+
+            val workbenchB = WorkspaceReadStores(ctx, "account-b")
+            val beforeB = ctx.stores.keys.toSet()
+            val cacheB = workbenchB.forProfile("default")
+            val prefsB = ctx.stores.getValue((ctx.stores.keys - beforeB).single { it.endsWith(".default") })
+            prefsB
+                .edit()
+                .putString("workspace.data.b", "payload-b")
+                .putLong("workspace.time.b", 200L)
+                .commit()
+
+            val search = LocalSessionSearch.forTesting(owner = "owner-a")
+            val gate = CompletableDeferred<String>()
+            val pending =
+                async(UnconfinedTestDispatcher(), start = CoroutineStart.UNDISPATCHED) {
+                    cacheA.read("live", force = true) { gate.await() }
+                }
+
+            val revisionBefore = cacheA.accessRevision.value
+            var checks = 0
+            val lockHeldDuringRevokedCheck = AtomicBoolean(false)
+            var probe: Thread? = null
+            val cleared =
+                clearOfflinePart(
+                    part = OfflinePart.Workspace,
+                    chat = null,
+                    workspaceRows = 1,
+                    photos = null,
+                    search = search,
+                    workbench = workbenchA,
+                    photoStore = null,
+                    current = {
+                        val call = ++checks
+                        if (call == 2) {
+                            val started = CountDownLatch(1)
+                            val waiter =
+                                Thread {
+                                    started.countDown()
+                                    cacheA.offlineCount()
+                                }.apply {
+                                    isDaemon = true
+                                    start()
+                                }
+                            probe = waiter
+                            assertTrue(started.await(2, TimeUnit.SECONDS))
+                            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+                            while (waiter.isAlive && System.nanoTime() < deadline) {
+                                if (waiter.state == Thread.State.BLOCKED) break
+                                Thread.yield()
+                            }
+                            lockHeldDuringRevokedCheck.set(waiter.state == Thread.State.BLOCKED)
+                            false
+                        } else {
+                            call == 1
+                        }
+                    },
+                )
+            val waiter = checkNotNull(probe)
+            waiter.join(2_000L)
+            assertFalse(waiter.isAlive)
+            assertFalse(cleared)
+            assertEquals(2, checks)
+            assertTrue(lockHeldDuringRevokedCheck.get())
+            assertEquals(revisionBefore, cacheA.accessRevision.value)
+            assertEquals("payload-a", cacheA.peek("a"))
+            assertEquals(100L, cacheA.confirmedAt("a"))
+            assertTrue(cacheA.isBlocked("secret"))
+            assertTrue(pending.isActive)
+
+            gate.complete("fresh-a")
+            assertEquals("fresh-a", pending.await())
+
+            assertTrue(
+                clearOfflinePart(
+                    part = OfflinePart.Workspace,
+                    chat = null,
+                    workspaceRows = 1,
+                    photos = null,
+                    search = search,
+                    workbench = workbenchB,
+                    photoStore = null,
+                    current = { true },
+                ),
+            )
+            assertEquals("payload-a", cacheA.peek("a"))
+            assertEquals(null, cacheB.peek("b"))
+        }
+
+    @Test
+    fun clearOfflinePartSearchAndTranscriptsAbortWhenRevokedBeforeSqliteTx() =
+        runBlocking {
+            val ctx = CleanerTestContext(tempDir)
+            val workbench = WorkspaceReadStores(ctx, "account-a")
+            val reviewedA = OfflineContent("owner-a", 0L, previews = 2, bodies = 3)
+
+            val dbTranscripts = RecordingSearchDb()
+            var activeTranscripts = true
+            var checksTranscripts = 0
+            val searchTranscripts =
+                LocalSessionSearch.forTestingDatabase(
+                    db = dbTranscripts,
+                    owner = "owner-a",
+                    beforeUse = { activeTranscripts = false },
+                )
+            assertFalse(
+                clearOfflinePart(
+                    part = OfflinePart.Transcripts,
+                    chat = reviewedA,
+                    workspaceRows = null,
+                    photos = null,
+                    search = searchTranscripts,
+                    workbench = workbench,
+                    photoStore = null,
+                    current = {
+                        checksTranscripts++
+                        activeTranscripts
+                    },
+                ),
+            )
+            assertEquals(3, checksTranscripts)
+            assertTrue(dbTranscripts.deleteCalls.isEmpty())
+
+            val dbSearch = RecordingSearchDb()
+            var activeSearch = true
+            var checksSearch = 0
+            val searchBodies =
+                LocalSessionSearch.forTestingDatabase(
+                    db = dbSearch,
+                    owner = "owner-a",
+                    beforeUse = { activeSearch = false },
+                )
+            assertFalse(
+                clearOfflinePart(
+                    part = OfflinePart.Search,
+                    chat = reviewedA,
+                    workspaceRows = null,
+                    photos = null,
+                    search = searchBodies,
+                    workbench = workbench,
+                    photoStore = null,
+                    current = {
+                        checksSearch++
+                        activeSearch
+                    },
+                ),
+            )
+            assertEquals(3, checksSearch)
+            assertTrue(dbSearch.deleteCalls.isEmpty())
+
+            val dbB = RecordingSearchDb()
+            val searchB = LocalSessionSearch.forTestingDatabase(db = dbB, owner = "owner-b")
+            val reviewedB = OfflineContent("owner-b", 0L, previews = 2, bodies = 3)
+            assertTrue(
+                clearOfflinePart(
+                    part = OfflinePart.Transcripts,
+                    chat = reviewedB,
+                    workspaceRows = null,
+                    photos = null,
+                    search = searchB,
+                    workbench = workbench,
+                    photoStore = null,
+                    current = { true },
+                ),
+            )
+            assertEquals(listOf("transcript_previews"), dbB.deleteCalls)
+            assertTrue(dbTranscripts.deleteCalls.isEmpty())
+            assertTrue(dbSearch.deleteCalls.isEmpty())
         }
 }

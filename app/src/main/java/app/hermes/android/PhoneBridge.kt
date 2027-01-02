@@ -852,6 +852,7 @@ internal class PhoneBridge(
         val job: Job,
         val generation: Long,
         val execution: Execution?,
+        val method: String,
         val pluginOwner: PhoneCallScope? = null,
     )
 
@@ -986,12 +987,20 @@ internal class PhoneBridge(
         sid: String,
         id: String,
         plugin: Boolean? = null,
+        method: String? = null,
     ) {
-        pending[id]?.takeIf { it.session == sid && (plugin == null || (it.pluginOwner != null) == plugin) }?.let {
-            it.execution?.grant?.revoke()
-            it.job.cancel()
+        pending[id]
+            ?.takeIf {
+                it.session == sid &&
+                    (plugin == null || (it.pluginOwner != null) == plugin) &&
+                    (method == null || it.method == method)
+            }?.let {
+                it.execution?.grant?.revoke()
+                it.job.cancel()
+            }
+        if (plugin != true && (method == null || method == "device.authorize")) {
+            grants.values.firstOrNull { it.requestId == id && it.owner.session == sid }?.revoke()
         }
-        if (plugin != true) grants.values.firstOrNull { it.requestId == id && it.owner.session == sid }?.revoke()
     }
 
     // Socket frames are received in order. Apply withdrawals here, before an
@@ -1146,7 +1155,7 @@ internal class PhoneBridge(
                     error(id, 4500)
                 }
             }
-        pending[id] = Pending(sid, job, ticket, execution)
+        pending[id] = Pending(sid, job, ticket, execution, method = method)
         job.invokeOnCompletion {
             pending.remove(id)
             if (!entered.get() && supervisor.isActive) error(id, 4403, PHONE_OUTCOME_INVALID_REASON, PHONE_OUTCOME_INVALID_CODE)
@@ -1269,7 +1278,7 @@ internal class PhoneBridge(
                     error(id, 4500, "Could not complete the phone plugin request", sink = ::reportFailure)
                 }
             }
-        pending[id] = Pending(sid, job, ticket, null, pluginOwner = owner)
+        pending[id] = Pending(sid, job, ticket, null, method = "plugin.request", pluginOwner = owner)
         val revoke = if (weekly) profileAccess.onRevoked { job.cancel() } else null
         job.invokeOnCompletion {
             revoke?.dispose()

@@ -187,6 +187,28 @@ private class OfflineSummary(
         }
 }
 
+internal suspend fun clearOfflinePart(
+    part: OfflinePart,
+    chat: OfflineContent?,
+    workspaceRows: Int?,
+    photos: PhotoReview?,
+    search: LocalSessionSearch,
+    workbench: WorkspaceReadStores,
+    photoStore: SentPhotoStore?,
+    current: () -> Boolean,
+): Boolean {
+    if (!current()) return false
+    return when (part) {
+        OfflinePart.Photos -> photoStore?.clear(requireNotNull(photos), current = current) == true
+        OfflinePart.Workspace -> {
+            val caches = workbench.savedPreviews()
+            caches.sumOf { it.offlineCount() } == workspaceRows &&
+                caches.all { it.clearOffline(current = current) }
+        }
+        else -> search.removeOffline(requireNotNull(chat), part, current = current)
+    }
+}
+
 internal fun TemporaryReview.selectedAreas(choices: List<String>?): Set<TemporaryArea> =
     groups.map { it.area }.filter { choices == null || it.name in choices }.toSet()
 
@@ -831,16 +853,16 @@ private fun StorageContent(
                 execute("清理未完成，请重新检查。") {
                     val done =
                         withContext(Dispatchers.IO) {
-                            if (!access.current()) return@withContext false
-                            when (part) {
-                                OfflinePart.Photos -> access.photos?.clear(requireNotNull(snapshot.photos)) == true
-                                OfflinePart.Workspace -> {
-                                    val caches = access.workbench.savedPreviews()
-                                    caches.sumOf { it.offlineCount() } == snapshot.workspaceRows &&
-                                        caches.all { access.current() && it.clearOffline() }
-                                }
-                                else -> access.search.removeOffline(requireNotNull(snapshot.chat), part)
-                            }
+                            clearOfflinePart(
+                                part = part,
+                                chat = snapshot.chat,
+                                workspaceRows = snapshot.workspaceRows,
+                                photos = snapshot.photos,
+                                search = access.search,
+                                workbench = access.workbench,
+                                photoStore = access.photos,
+                                current = access.current,
+                            )
                         }
                     if (access.current()) {
                         report = if (done) null else "部分记录未清理，请重试。"

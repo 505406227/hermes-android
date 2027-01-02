@@ -1744,10 +1744,20 @@ internal class NativeGatewaySocket(
             val cancelSessionId = rawSession?.takeIf(String::isNotEmpty)
             if (cancelSessionId != null && cancelledId is String) {
                 if (cancelledMethod == null || cancelledMethod == "plugin.request") {
-                    pendingPhonePluginRequests[cancelledId]?.withdraw(cancelSessionId, cancelledId, plugin = true)
+                    pendingPhonePluginRequests[cancelledId]?.withdraw(
+                        cancelSessionId,
+                        cancelledId,
+                        plugin = true,
+                        method = cancelledMethod,
+                    )
                 }
                 if (cancelledMethod == null || cancelledMethod.startsWith("device.")) {
-                    bridge?.withdraw(cancelSessionId, cancelledId, plugin = false)
+                    bridge?.withdraw(
+                        cancelSessionId,
+                        cancelledId,
+                        plugin = false,
+                        method = cancelledMethod,
+                    )
                 }
             }
             if (cancelledId != null) {

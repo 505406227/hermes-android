@@ -214,12 +214,39 @@ internal class BotAvatarBook internal constructor(
                             }
                         }
                     if (!published) {
-                        keep =
+                        keep = next.files + prior.files
+                        val (rolledBack, keptFiles) =
                             withContext(ioDispatcher) {
-                                replace(key, next, prior)
-                                stored(key).files
+                                val restored =
+                                    try {
+                                        replace(key, next, prior)
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        false
+                                    }
+                                val currentFiles =
+                                    try {
+                                        stored(key).files
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        null
+                                    }
+                                val retained =
+                                    if (restored) {
+                                        currentFiles ?: (next.files + prior.files)
+                                    } else {
+                                        currentFiles.orEmpty() + next.files + prior.files
+                                    }
+                                restored to retained
                             }
-                        error("Bot 已更换，请重新选择")
+                        keep = keptFiles
+                        if (rolledBack) {
+                            error("Bot 已更换，请重新选择")
+                        } else {
+                            error("头像已写入但未能撤销，请重新打开查看")
+                        }
                     }
                     discard = prior.files - next.files
                     keep = next.files

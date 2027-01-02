@@ -427,6 +427,138 @@ class BotAvatarBookTest {
             assertEquals(before.files, dir.list().orEmpty().toSet())
         }
 
+    @Test
+    fun failedRollbackWhenCommitReturnsFalseKeepsNextAndPriorFiles() =
+        runBlocking {
+            val dir = temporary.newFolder()
+            val armed = AtomicBoolean(false)
+            val armedCommits = AtomicInteger(0)
+            lateinit var book: BotAvatarBook
+            // Once armed: commit 1 writes `next` (closing the book), commit 2 is the rollback write returning false,
+            // and commit 3 is commitOrRestore's internal restore of `next`.
+            val prefs =
+                ChatReadingPositionStoreTest.InMemoryReadingPrefs {
+                    if (!armed.get()) return@InMemoryReadingPrefs true
+                    when (armedCommits.incrementAndGet()) {
+                        1 -> {
+                            book.close()
+                            true
+                        }
+                        2 -> false
+                        else -> true
+                    }
+                }
+            book = BotAvatarBook(prefs, dir)
+            book.update("bot") { it.copy(still = create("png").apply { writeText("first") }.name) }
+            val prior = book.choice("bot")
+
+            armed.set(true)
+            var next = AvatarSettings()
+            val result =
+                runCatching {
+                    book.update("bot") {
+                        val created = it.copy(still = create("png").apply { writeText("second") }.name)
+                        next = created
+                        created
+                    }
+                }
+            assertTrue(result.isFailure)
+            assertEquals("头像已写入但未能撤销，请重新打开查看", result.exceptionOrNull()?.message)
+            assertEquals(3, armedCommits.get())
+            assertEquals(next, BotAvatarBook(prefs, dir).choice("bot"))
+            assertEquals(prior.files + next.files, dir.list().orEmpty().toSet())
+            assertEquals("first", File(dir, requireNotNull(prior.still)).readText())
+            assertEquals("second", File(dir, requireNotNull(next.still)).readText())
+        }
+
+    @Test
+    fun failedRollbackOnConcurrentWriteRaceKeepsStoredNextAndPriorFiles() =
+        runBlocking {
+            val dir = temporary.newFolder()
+            val thirdName = "${UUID.randomUUID()}.png"
+            File(dir, thirdName).writeText("third")
+            val third = AvatarSettings(still = thirdName, playback = AvatarPlayback.Always)
+            val raceOnCommit = AtomicBoolean(false)
+            lateinit var prefs: ChatReadingPositionStoreTest.InMemoryReadingPrefs
+            lateinit var book: BotAvatarBook
+            prefs =
+                ChatReadingPositionStoreTest.InMemoryReadingPrefs {
+                    if (raceOnCommit.compareAndSet(true, false)) {
+                        book.close()
+                        prefs.edit().putString("gallery.bot", third.encode()).commit()
+                    }
+                    true
+                }
+            book = BotAvatarBook(prefs, dir)
+            book.update("bot") { it.copy(still = create("png").apply { writeText("first") }.name) }
+            val prior = book.choice("bot")
+
+            raceOnCommit.set(true)
+            var next = AvatarSettings()
+            val result =
+                runCatching {
+                    book.update("bot") {
+                        val created = it.copy(still = create("png").apply { writeText("second") }.name)
+                        next = created
+                        created
+                    }
+                }
+            assertTrue(result.isFailure)
+            assertEquals("头像已写入但未能撤销，请重新打开查看", result.exceptionOrNull()?.message)
+            assertEquals(third, BotAvatarBook(prefs, dir).choice("bot"))
+            assertEquals(third.files + next.files + prior.files, dir.list().orEmpty().toSet())
+            assertEquals("first", File(dir, requireNotNull(prior.still)).readText())
+            assertEquals("second", File(dir, requireNotNull(next.still)).readText())
+            assertEquals("third", File(dir, thirdName).readText())
+        }
+
+    @Test
+    fun failedRollbackWhenRollbackThrowsKeepsNextAndPriorFiles() =
+        runBlocking {
+            val dir = temporary.newFolder()
+            val closeOnCommit = AtomicBoolean(false)
+            val throwOnGetString = AtomicBoolean(false)
+            lateinit var book: BotAvatarBook
+            val backing =
+                ChatReadingPositionStoreTest.InMemoryReadingPrefs {
+                    if (closeOnCommit.get()) {
+                        book.close()
+                        throwOnGetString.set(true)
+                    }
+                    true
+                }
+            val prefs =
+                object : SharedPreferences by backing {
+                    override fun getString(
+                        key: String?,
+                        defValue: String?,
+                    ): String? {
+                        if (throwOnGetString.get()) error("rollback read failure")
+                        return backing.getString(key, defValue)
+                    }
+                }
+            book = BotAvatarBook(prefs, dir)
+            book.update("bot") { it.copy(still = create("png").apply { writeText("first") }.name) }
+            val prior = book.choice("bot")
+
+            closeOnCommit.set(true)
+            var next = AvatarSettings()
+            val result =
+                runCatching {
+                    book.update("bot") {
+                        val created = it.copy(still = create("png").apply { writeText("second") }.name)
+                        next = created
+                        created
+                    }
+                }
+            assertTrue(result.isFailure)
+            assertEquals("头像已写入但未能撤销，请重新打开查看", result.exceptionOrNull()?.message)
+            assertEquals(next, BotAvatarBook(backing, dir).choice("bot"))
+            assertEquals(prior.files + next.files, dir.list().orEmpty().toSet())
+            assertEquals("first", File(dir, requireNotNull(prior.still)).readText())
+            assertEquals("second", File(dir, requireNotNull(next.still)).readText())
+        }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun drainSchedulers(
         first: TestDispatcher,

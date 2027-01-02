@@ -505,4 +505,146 @@ class NativeGatewayDeviceCancelTest {
                 pluginFixture.bridge.close()
             }
         }
+
+    @Test
+    fun requestCancelWithDeviceAuthorizeMethodRevokesIssuedDeviceGrant() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val deviceFixture = BridgeFixture(backgroundScope, dispatcher)
+            val pluginFixture = BridgeFixture(backgroundScope, dispatcher)
+            val (socket, ws) = openReadySocket()
+            try {
+                installBridge(socket, deviceFixture.bridge)
+                deviceFixture.approvalDecision.complete(true)
+                deviceFixture.sendDeviceAuthorize("srq-auth-revoke")
+                pluginFixture.sendPluginRequest("srq-auth-revoke")
+                runCurrent()
+                val grant =
+                    deviceFixture
+                        .drainFrames()
+                        .single { it.optString("id") == "srq-auth-revoke" }
+                        .getJSONObject("result")
+                        .getString("grant")
+                assertTrue(pluginFixture.pluginStarted.isCompleted)
+                registerPendingPlugin(socket, "srq-auth-revoke", pluginFixture.bridge)
+
+                sendCancel(socket, ws, "srq-auth-revoke", "s1", method = "device.authorize")
+                runCurrent()
+
+                assertNotNull(pluginFixture.bridge.pendingPlugin("srq-auth-revoke"))
+                deviceFixture.sendDeviceExec("srq-exec-after-auth-cancel", grant)
+                runCurrent()
+                val execError = deviceFixture.drainFrames().single { it.optString("id") == "srq-exec-after-auth-cancel" }
+                assertEquals(4403, execError.getJSONObject("error").getInt("code"))
+                assertFalse(deviceFixture.execEntered.get())
+
+                pluginFixture.pluginWait.complete(Unit)
+                runCurrent()
+                val pluginReply = pluginFixture.drainFrames().single { it.optString("id") == "srq-auth-revoke" }
+                assertTrue(pluginReply.getJSONObject("result").getBoolean("ok"))
+            } finally {
+                socket.close()
+                deviceFixture.bridge.close()
+                pluginFixture.bridge.close()
+            }
+        }
+
+    @Test
+    fun requestCancelWithStaleDeviceExecDoesNotCancelPendingAuthorizeOrRevokeItsGrant() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val firstFixture = BridgeFixture(backgroundScope, dispatcher)
+            val secondFixture = BridgeFixture(backgroundScope, dispatcher)
+            val (socket, ws) = openReadySocket()
+            try {
+                installBridge(socket, firstFixture.bridge)
+                firstFixture.sendDeviceAuthorize("srq-reused-pending")
+                runCurrent()
+                assertTrue(firstFixture.approvalAsked.isCompleted)
+
+                sendCancel(socket, ws, "srq-reused-pending", "s1", method = "device.exec")
+                runCurrent()
+                assertTrue(firstFixture.drainFrames().isEmpty())
+
+                firstFixture.approvalDecision.complete(true)
+                runCurrent()
+                val firstGrant =
+                    firstFixture
+                        .drainFrames()
+                        .single { it.optString("id") == "srq-reused-pending" }
+                        .getJSONObject("result")
+                        .getString("grant")
+
+                // Simulate a bridge replacement reusing the same srq-* ID across device.exec -> device.authorize.
+                firstFixture.sendDeviceExec("srq-reused-grant", firstGrant)
+                runCurrent()
+                assertTrue(firstFixture.execStarted.isCompleted)
+                installBridge(socket, secondFixture.bridge)
+                firstFixture.bridge.close()
+
+                secondFixture.approvalDecision.complete(true)
+                secondFixture.sendDeviceAuthorize("srq-reused-grant")
+                runCurrent()
+                val secondGrant =
+                    secondFixture
+                        .drainFrames()
+                        .single { it.optString("id") == "srq-reused-grant" }
+                        .getJSONObject("result")
+                        .getString("grant")
+
+                sendCancel(socket, ws, "srq-reused-grant", "s1", method = "device.exec")
+                sendCancel(socket, ws, "srq-reused-grant", "s1", method = "device.cancel")
+                sendCancel(socket, ws, "srq-reused-grant", "s1", method = "device.release")
+                runCurrent()
+
+                secondFixture.execWait.complete(Unit)
+                secondFixture.sendDeviceExec("srq-exec-second-grant", secondGrant)
+                runCurrent()
+                assertTrue(secondFixture.execEntered.get())
+                val execReply = secondFixture.drainFrames().single { it.optString("id") == "srq-exec-second-grant" }
+                assertEquals("ok", execReply.getJSONObject("result").getString("output"))
+                assertEquals(0, execReply.getJSONObject("result").getInt("exit_code"))
+            } finally {
+                socket.close()
+                firstFixture.bridge.close()
+                secondFixture.bridge.close()
+            }
+        }
+
+    @Test
+    fun requestCancelWithStaleDeviceAuthorizeDoesNotCancelPendingDeviceExec() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val deviceFixture = BridgeFixture(backgroundScope, dispatcher)
+            val (socket, ws) = openReadySocket()
+            try {
+                installBridge(socket, deviceFixture.bridge)
+                deviceFixture.approvalDecision.complete(true)
+                deviceFixture.sendDeviceAuthorize("srq-auth-setup")
+                runCurrent()
+                val grant =
+                    deviceFixture
+                        .drainFrames()
+                        .single { it.optString("id") == "srq-auth-setup" }
+                        .getJSONObject("result")
+                        .getString("grant")
+
+                deviceFixture.sendDeviceExec("srq-reused-exec", grant)
+                runCurrent()
+                assertTrue(deviceFixture.execStarted.isCompleted)
+
+                sendCancel(socket, ws, "srq-reused-exec", "s1", method = "device.authorize")
+                runCurrent()
+                assertTrue(deviceFixture.drainFrames().isEmpty())
+
+                deviceFixture.execWait.complete(Unit)
+                runCurrent()
+                val execReply = deviceFixture.drainFrames().single { it.optString("id") == "srq-reused-exec" }
+                assertEquals("ok", execReply.getJSONObject("result").getString("output"))
+                assertEquals(0, execReply.getJSONObject("result").getInt("exit_code"))
+            } finally {
+                socket.close()
+                deviceFixture.bridge.close()
+            }
+        }
 }

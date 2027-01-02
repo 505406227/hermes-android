@@ -467,6 +467,205 @@ class PhoneBridgeTest {
             assertEquals(0, actions.get())
         }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun withdrawWithExactMethodCancelsMatchingPendingAndRevokesAuthorizeGrant() =
+        runTest {
+            val client = Client(this, dispatcher = StandardTestDispatcher(testScheduler))
+            try {
+                with(client) {
+                    decision = CompletableDeferred()
+                    request("authorize", auth("call-pending"), "srq-exact-auth-pending")
+                    runCurrent()
+                    assertTrue(asked.isCompleted)
+                    link.withdraw("c", "srq-exact-auth-pending", plugin = false, method = "device.authorize")
+                    runCurrent()
+                    val pendingErr = outputs.tryReceive().getOrThrow()
+                    assertEquals("srq-exact-auth-pending", pendingErr.getString("id"))
+                    assertEquals(4403, pendingErr.getJSONObject("error").getInt("code"))
+
+                    decision = null
+                    allow = true
+                    request("authorize", auth("call-grant"), "srq-exact-auth-grant")
+                    runCurrent()
+                    val revokedGrant =
+                        outputs
+                            .tryReceive()
+                            .getOrThrow()
+                            .getJSONObject("result")
+                            .getString("grant")
+                    link.withdraw("c", "srq-exact-auth-grant", plugin = false, method = "device.authorize")
+                    assertFalse(checkNotNull(canContinue).invoke())
+                    request("exec", command(revokedGrant, "exec-revoked"), "srq-exec-revoked")
+                    runCurrent()
+                    val revokedErr = outputs.tryReceive().getOrThrow()
+                    assertEquals("srq-exec-revoked", revokedErr.getString("id"))
+                    assertEquals(4403, revokedErr.getJSONObject("error").getInt("code"))
+
+                    request("authorize", auth("call-exec"), "srq-auth-for-exec")
+                    runCurrent()
+                    val execGrant =
+                        outputs
+                            .tryReceive()
+                            .getOrThrow()
+                            .getJSONObject("result")
+                            .getString("grant")
+                    request("exec", command(execGrant, "exec-exact"), "srq-exact-exec")
+                    link.withdraw("c", "srq-exact-exec", plugin = false, method = "device.exec")
+                    assertFalse(checkNotNull(canContinue).invoke())
+                    runCurrent()
+                    val execErr = outputs.tryReceive().getOrThrow()
+                    assertEquals("srq-exact-exec", execErr.getString("id"))
+                    assertEquals(4403, execErr.getJSONObject("error").getInt("code"))
+                    assertEquals(0, actions.get())
+                }
+            } finally {
+                client.link.close()
+                runCurrent()
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun withdrawWithStaleDeviceExecDoesNotCancelPendingAuthorizeOrRevokeGrant() =
+        runTest {
+            val client = Client(this, dispatcher = StandardTestDispatcher(testScheduler))
+            try {
+                with(client) {
+                    decision = CompletableDeferred()
+                    request("authorize", auth("call-stale-pending"), "srq-stale-exec-pending")
+                    runCurrent()
+                    assertTrue(asked.isCompleted)
+
+                    link.withdraw("c", "srq-stale-exec-pending", plugin = false, method = "device.exec")
+                    runCurrent()
+                    assertTrue(outputs.tryReceive().isFailure)
+
+                    decision?.complete(true)
+                    runCurrent()
+                    val grant =
+                        outputs
+                            .tryReceive()
+                            .getOrThrow()
+                            .getJSONObject("result")
+                            .getString("grant")
+
+                    link.withdraw("c", "srq-stale-exec-pending", plugin = false, method = "device.exec")
+                    link.withdraw("c", "srq-stale-exec-pending", plugin = false, method = "device.cancel")
+                    link.withdraw("c", "srq-stale-exec-pending", plugin = false, method = "device.release")
+                    assertTrue(checkNotNull(canContinue).invoke())
+
+                    request("exec", command(grant, "exec-after-stale"), "srq-after-stale")
+                    runCurrent()
+                    val execReply = outputs.tryReceive().getOrThrow()
+                    assertEquals("srq-after-stale", execReply.getString("id"))
+                    assertEquals("ok", execReply.getJSONObject("result").getString("output"))
+                    assertEquals(1, actions.get())
+                }
+            } finally {
+                client.link.close()
+                runCurrent()
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun withdrawWithStaleDeviceAuthorizeDoesNotCancelPendingDeviceExec() =
+        runTest {
+            val client = Client(this, dispatcher = StandardTestDispatcher(testScheduler))
+            try {
+                with(client) {
+                    request("authorize", auth("call-exec-keep"), "srq-auth-keep")
+                    runCurrent()
+                    val token =
+                        outputs
+                            .tryReceive()
+                            .getOrThrow()
+                            .getJSONObject("result")
+                            .getString("grant")
+
+                    wait = CompletableDeferred()
+                    request("exec", command(token, "exec-keep"), "srq-reused-exec")
+                    link.withdraw("c", "srq-reused-exec", plugin = false, method = "device.authorize")
+                    runCurrent()
+                    assertTrue(began.isCompleted)
+                    assertTrue(checkNotNull(canContinue).invoke())
+
+                    link.withdraw("c", "srq-reused-exec", plugin = false, method = "device.authorize")
+                    runCurrent()
+                    assertTrue(outputs.tryReceive().isFailure)
+
+                    wait?.complete(Unit)
+                    runCurrent()
+                    val execReply = outputs.tryReceive().getOrThrow()
+                    assertEquals("srq-reused-exec", execReply.getString("id"))
+                    assertEquals("ok", execReply.getJSONObject("result").getString("output"))
+                    assertEquals(1, actions.get())
+                }
+            } finally {
+                client.link.close()
+                runCurrent()
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun withdrawWithNullMethodPreservesUntypedCancelAndGrantRevocation() =
+        runTest {
+            val client = Client(this, dispatcher = StandardTestDispatcher(testScheduler))
+            try {
+                with(client) {
+                    decision = CompletableDeferred()
+                    request("authorize", auth("call-null-auth"), "srq-null-auth")
+                    runCurrent()
+                    assertTrue(asked.isCompleted)
+                    link.withdraw("c", "srq-null-auth", plugin = false, method = null)
+                    runCurrent()
+                    val authErr = outputs.tryReceive().getOrThrow()
+                    assertEquals("srq-null-auth", authErr.getString("id"))
+                    assertEquals(4403, authErr.getJSONObject("error").getInt("code"))
+
+                    decision = null
+                    allow = true
+                    request("authorize", auth("call-null-grant"), "srq-null-grant")
+                    runCurrent()
+                    val revokedToken =
+                        outputs
+                            .tryReceive()
+                            .getOrThrow()
+                            .getJSONObject("result")
+                            .getString("grant")
+                    link.withdraw("c", "srq-null-grant", plugin = false, method = null)
+                    assertFalse(checkNotNull(canContinue).invoke())
+                    request("exec", command(revokedToken, "exec-null-1"), "srq-null-after")
+                    runCurrent()
+                    val afterErr = outputs.tryReceive().getOrThrow()
+                    assertEquals("srq-null-after", afterErr.getString("id"))
+                    assertEquals(4403, afterErr.getJSONObject("error").getInt("code"))
+
+                    request("authorize", auth("call-null-exec"), "srq-null-auth-2")
+                    runCurrent()
+                    val execToken =
+                        outputs
+                            .tryReceive()
+                            .getOrThrow()
+                            .getJSONObject("result")
+                            .getString("grant")
+                    request("exec", command(execToken, "exec-null-2"), "srq-null-exec")
+                    link.withdraw("c", "srq-null-exec", plugin = false, method = null)
+                    assertFalse(checkNotNull(canContinue).invoke())
+                    runCurrent()
+                    val execErr = outputs.tryReceive().getOrThrow()
+                    assertEquals("srq-null-exec", execErr.getString("id"))
+                    assertEquals(4403, execErr.getJSONObject("error").getInt("code"))
+                    assertEquals(0, actions.get())
+                }
+            } finally {
+                client.link.close()
+                runCurrent()
+            }
+        }
+
     @Test
     fun aTurnReplacedDuringTheLastProviderCheckCannotReceiveTheReadResult() =
         verify {
