@@ -552,7 +552,8 @@ jobs:
 
             if [[ "$p1_rc" -eq 0 ]]; then
               dumpsys_out="$(adb shell dumpsys package app.hermes.android.debug 2>&1)"
-              if ! printf '%s\n' "$dumpsys_out" | grep -Eq 'versionCode=53([[:space:]]|$)'; then
+              dumpsys_rc=$?
+              if [[ "$dumpsys_rc" -ne 0 || ! "$dumpsys_out" =~ (^|[[:space:]])versionCode=53([[:space:]]|$) ]]; then
                 echo "::error::Phase 1 did not leave versionCode=53 installed for overwrite upgrade!"
                 overall_rc=1
               fi
