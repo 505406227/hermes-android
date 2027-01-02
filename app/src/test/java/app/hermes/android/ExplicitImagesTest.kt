@@ -210,15 +210,32 @@ class ExplicitImagesTest {
                     runCatching {
                         connection.stageExplicitImages(f.owner, "a", files, { byteArrayOf(1, 2, 3) }) { false }
                     }.exceptionOrNull()
-                assertTrue(revoked != null)
+                assertTrue(revoked is NativeAttachmentInvalid)
+                assertEquals(1, f.methods.count { it == "runtime.describe" })
                 assertEquals(1, f.methods.count { it == "image.attach_bytes" })
 
                 val item = QueuedPrompt("steer-drop", "caption", files)
                 val transfer = SteeringPrompt(item, null, keptDraft = true)
                 val restored = ComposerQueue.decode(ComposerQueue(steering = transfer).encode())
+                assertEquals(transfer, restored.steering)
                 val settled = restored.settleSteer(SteerDelivery.Unknown, "caption")
                 assertEquals("caption", settled.draft)
                 assertEquals(ComposerQueue(), settled.queue)
+
+                val inFlight =
+                    ComposerQueue.decode(
+                        ComposerQueue(steering = transfer.copy(keptDraft = false)).encode(),
+                    )
+                val uncertain = inFlight.settleSteer(SteerDelivery.Unknown, "next draft")
+                assertEquals("next draft", uncertain.draft)
+                assertTrue(uncertain.queue.paused)
+                assertTrue(uncertain.queue.awaitingReview)
+                assertEquals(
+                    files,
+                    uncertain.queue.entries
+                        .single()
+                        .attachments,
+                )
             } finally {
                 connection.close()
             }

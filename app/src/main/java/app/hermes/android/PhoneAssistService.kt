@@ -1549,17 +1549,26 @@ class PhoneAssistService : AccessibilityService() {
             onRejection?.invoke(ScreenReadRejection.Restricted)
             return null
         }
-        val expected = visualOwner(client) ?: return null
+        val expected =
+            visualOwner(client) ?: run {
+                onRejection?.invoke(ScreenReadRejection.Unavailable)
+                return null
+            }
         val root = activeRoot(strict = true, onRejection = onRejection) ?: return null
         return try {
             val liveApproved = approved(current, root)
             if (liveApproved == null) {
                 val reason =
-                    if (!root.packageName.isNullOrBlank()) {
-                        ScreenReadRejection.Restricted
-                    } else {
-                        ScreenReadRejection.Unavailable
-                    }
+                    classifyForegroundWindowRejection(
+                        unlocked = true,
+                        permitted = true,
+                        focusedSystemWindow = false,
+                        allowSystemUi = current.grant?.allowSystemUi == true,
+                        hasActiveWindow = true,
+                        hasValidRoot = true,
+                        rawPackage = root.packageName?.toString(),
+                        approvedPackage = null,
+                    ) ?: ScreenReadRejection.Unavailable
                 onRejection?.invoke(reason)
                 return null
             }

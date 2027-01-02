@@ -988,8 +988,8 @@ internal class ScreenGuideSession(
             if (page == null || !live()) {
                 val reason =
                     when {
-                        focus is ForegroundFocusOutcome.Rejected -> focus.reason
                         !live() -> ScreenReadRejection.Restricted
+                        focus is ForegroundFocusOutcome.Rejected -> focus.reason
                         else -> ScreenReadRejection.Unavailable
                     }
                 return when (resolveScreenReadRejectionCode(reason)) {

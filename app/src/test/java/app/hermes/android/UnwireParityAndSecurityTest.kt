@@ -1,6 +1,9 @@
 package app.hermes.android
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONArray
 import org.json.JSONObject
@@ -783,6 +786,7 @@ class UnwireParityAndSecurityTest {
                             )
                         }.exceptionOrNull()
                     assertTrue(deniedErr is ApiException && deniedErr.httpCode == 403)
+                    if (retry != null) assertTrue(retry.available)
                 }
                 val noRetryErr =
                     runCatching {
@@ -800,32 +804,45 @@ class UnwireParityAndSecurityTest {
 
                 // Cold-start round-trip: denied stays withheld; restored access returns draft without sending.
                 val decoded = NativeCheckpoint.decode(saved.encode())
-                val freshState = ChatState()
-                val reloaded =
-                    SessionState("sess-drop-cold").apply {
-                        botProfile = owner.profile
-                        sessionId = "a"
-                        pendingText = "保留原文字与图片"
-                        lastCreateKey = "sub-drop-1"
-                        nativePending = decoded
-                    }
-                freshState.sessions[reloaded.key] = reloaded
-                assertFalse(freshState.returnUnsubmittedExisting(reloaded) { true })
-                assertEquals(decoded, reloaded.nativePending)
-                assertEquals("", reloaded.input)
-                assertTrue(reloaded.draftAttachments.isEmpty())
+                assertEquals(saved, decoded)
+                assertEquals(image.id, decoded.uploads.inFlight)
+                assertFalse(decoded.uploads.damaged)
+                Dispatchers.setMain(Dispatchers.Unconfined)
+                try {
+                    val freshState = ChatState()
+                    val reloaded =
+                        SessionState("sess-drop-cold").apply {
+                            botProfile = owner.profile
+                            sessionId = "a"
+                            pendingText = "保留原文字与图片"
+                            lastCreateKey = "sub-drop-1"
+                            nativePending = decoded
+                        }
+                    freshState.sessions[reloaded.key] = reloaded
+                    assertFalse(freshState.returnUnsubmittedExisting(reloaded) { true })
+                    assertEquals(decoded, reloaded.nativePending)
+                    assertEquals("", reloaded.input)
+                    assertTrue(reloaded.draftAttachments.isEmpty())
 
-                assertTrue(freshState.returnUnsubmittedExisting(reloaded) { false })
-                assertNull(reloaded.nativePending)
-                assertEquals("保留原文字与图片", reloaded.input)
-                assertEquals(listOf(image), reloaded.draftAttachments)
-                assertEquals(1, fixture.methods.count { it == "image.attach_bytes" })
-                assertEquals(0, fixture.methods.count { it in submitMethods })
+                    assertTrue(freshState.returnUnsubmittedExisting(reloaded) { false })
+                    assertNull(reloaded.nativePending)
+                    assertEquals("保留原文字与图片", reloaded.input)
+                    assertEquals(listOf(image), reloaded.draftAttachments)
+                    assertEquals(ComposerQueue(), reloaded.queue)
+                    assertTrue(freshState.returnedDrafts.waiting)
+                    assertEquals(1, fixture.methods.count { it == "image.attach_bytes" })
+                    assertEquals(0, fixture.methods.count { it in submitMethods })
+                    freshState.lockAccount()
+                } finally {
+                    Dispatchers.resetMain()
+                }
             } finally {
                 connection.close()
             }
 
             // Explicit non-success and wrong-session replies must fail closed with zero message submissions.
+            val submitMethods =
+                setOf("prompt.submit", "session.steer", "prompt.btw", "prompt.background", "slash.exec")
             val badReplies =
                 listOf(
                     JSONObject().put("attached", false).put("path", "/cache/staged.png").put("mime", "image/png"),
@@ -863,7 +880,8 @@ class UnwireParityAndSecurityTest {
                     } else {
                         assertTrue(err is NativeAttachmentInvalid)
                     }
-                    assertFalse("prompt.submit" in f.methods)
+                    assertEquals(1, f.methods.count { it == "image.attach_bytes" })
+                    assertEquals(0, f.methods.count { it in submitMethods })
                 } finally {
                     conn.close()
                 }

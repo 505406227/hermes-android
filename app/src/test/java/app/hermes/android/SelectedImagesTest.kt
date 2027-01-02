@@ -179,6 +179,8 @@ class SelectedImagesTest {
                 val connection = f.attach(receivePrompts = false, control = true)
                 try {
                     val selected = selection(target)
+                    val draft = SideAttachmentDraft(null, selected.text, selected.chosen, target, accessRevision = 0L)
+                    val stored = draft.remember(selected)
                     var prepared = false
                     var sent = false
                     val err =
@@ -211,13 +213,15 @@ class SelectedImagesTest {
                                 beforeSend = { sent = true },
                             )
                         }.exceptionOrNull()
-                    assertTrue(revokedErr != null)
+                    assertTrue(revokedErr is NativeAttachmentInvalid)
+                    assertEquals(1, f.methods.count { it == "runtime.describe" })
                     assertEquals(1, f.methods.count { it == "image.attach_bytes" })
                     assertEquals(0, f.methods.count { it == target.method })
+                    assertFalse(prepared)
+                    assertFalse(sent)
 
-                    val draft = SideAttachmentDraft(null, selected.text, selected.chosen, target)
-                    val stored = draft.remember(selected)
                     assertEquals(selected, draft.restore(stored))
+                    assertNull(draft.copy(accessRevision = 1L).restore(stored))
                 } finally {
                     connection.close()
                 }
