@@ -326,7 +326,7 @@ internal data class PreviewCommentScope(
 )
 
 internal fun hasCompletePreviewScope(provenance: WebPreviewProvenance): Boolean =
-    provenance.serverId.isNotBlank() &&
+    provenance.serverId.trimEnd('/').isNotBlank() &&
         provenance.accountKey.isNotBlank() &&
         provenance.botProfile.isNotBlank() &&
         provenance.sessionId.isNotBlank()
@@ -1086,7 +1086,7 @@ private fun BrowserFrame(
     val commentScope = commentBinding.scope
     val submitRecipient =
         recipient?.takeIf { commentBinding.verified && it.provenance.sessionScopeKey == resolvedProvenance.sessionScopeKey }
-    val submitPorts = composerPorts ?: if (commentBinding.verified) host?.composerPorts else null
+    val submitPorts = composerPorts ?: host?.composerPorts?.takeIf { commentBinding.verified && submitRecipient != null }
     val submit = rememberCommentSubmit(commentStore, commentScope, submitRecipient, submitPorts)
     val commentState = commentStore.stateFor(commentScope)
     var showReview by remember { mutableStateOf(false) }
