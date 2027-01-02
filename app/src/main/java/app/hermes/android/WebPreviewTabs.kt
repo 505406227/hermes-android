@@ -20,7 +20,10 @@ import java.net.Socket
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.URLDecoder
+import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
@@ -616,10 +619,19 @@ internal data class LocalProjectAsset(
     val isHtml: Boolean,
 )
 
+private val htmlPathDirectionOverride = Regex("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+private val htmlPathSchemePrefix = Regex("^[a-zA-Z][a-zA-Z0-9+.-]+:")
+private val doubleEncodedTraversal = Regex("(?i)%25(?:2e|2f|5c)")
+private val literalEncodedTraversal = Regex("(?i)(?:%2e){2}|%2f|%5c")
+
+internal fun shouldUsePrivateMode(target: WebPreviewTarget): Boolean =
+    target is WebPreviewTarget.InlineDocument && !target.scripts
+
 /**
  * Pure security and resource-boundary resolver for local multi-file HTML projects.
  * Permits only safe web asset types inside the canonical project root; blocks traversal,
- * symlink escape, dotfiles (`.env`, `.git`), credential/key files, and oversized files.
+ * symlinks (both escaping and intra-root), dotfiles (`.env`, `.git`), credential/key files,
+ * and oversized files.
  */
 internal object LocalProjectSecurity {
     const val MAX_TEXT_ASSET_BYTES: Long = 8L * 1024L * 1024L
@@ -662,31 +674,73 @@ internal object LocalProjectSecurity {
             Regex("""(?i)\.(?:pem|key|p12|pfx|jks|keystore|kdbx|sqlite|db|env)$"""),
         )
 
+    internal fun isBlockedFileName(fileName: String): Boolean = blockedFileNamePatterns.any { it.matches(fileName) }
+
+    /** Resolves a percent-encoded HTTP request relative path inside [rootDir]. */
     fun resolveAsset(
         rootDir: File,
         rawRequestRelativePath: String,
     ): LocalProjectAsset? {
         if (!rootDir.isDirectory) return null
         val withoutQuery = rawRequestRelativePath.substringBefore('?').substringBefore('#')
+        if (doubleEncodedTraversal.containsMatchIn(withoutQuery)) return null
         val decoded =
             try {
-                URLDecoder.decode(withoutQuery, StandardCharsets.UTF_8.name())
+                // Preserve literal '+' characters inside URL path segments instead of turning them into spaces.
+                URLDecoder.decode(withoutQuery.replace("+", "%2B"), StandardCharsets.UTF_8.name())
             } catch (_: Exception) {
                 return null
             }
-        if (decoded.any { it.code < 0x20 || it == '\\' || it == '\u0000' }) return null
-        val trimmed = decoded.trimStart('/')
-        val effective = trimmed.ifEmpty { "index.html" }
-        val segments = effective.split('/')
+        if (hasUnsafePathChars(decoded, allowLeadingSlash = true) || doubleEncodedTraversal.containsMatchIn(decoded)) {
+            return null
+        }
+        return resolveValidatedAsset(rootDir, decoded)
+    }
+
+    /** Resolves a literal on-disk relative path inside [rootDir] without URL-decoding filenames. */
+    internal fun resolveDiskAsset(
+        rootDir: File,
+        relativeDiskPath: String,
+    ): LocalProjectAsset? {
+        if (!rootDir.isDirectory || relativeDiskPath.startsWith("/")) return null
+        if (hasUnsafePathChars(relativeDiskPath, allowLeadingSlash = false) ||
+            doubleEncodedTraversal.containsMatchIn(relativeDiskPath) ||
+            literalEncodedTraversal.containsMatchIn(relativeDiskPath)
+        ) {
+            return null
+        }
+        return resolveValidatedAsset(rootDir, relativeDiskPath)
+    }
+
+    private fun hasUnsafePathChars(
+        value: String,
+        allowLeadingSlash: Boolean,
+    ): Boolean {
+        if (!allowLeadingSlash && value.startsWith("/")) return true
+        if ('?' in value || '#' in value || "://" in value || htmlPathSchemePrefix.containsMatchIn(value)) return true
+        if (htmlPathDirectionOverride.containsMatchIn(value)) return true
+        return value.any { it.isISOControl() || it == '\\' || it == '\u0000' }
+    }
+
+    private fun validateRelativeSegments(segments: List<String>): String? {
+        if (segments.isEmpty()) return null
         for (seg in segments) {
-            if (seg.isEmpty() || seg == "." || seg == "..") return null
-            // Reject all dotfiles and dot-directories (.env, .git, .ssh, .npmrc, etc.)
-            if (seg.startsWith(".")) return null
+            if (seg.isEmpty() || seg == "." || seg == ".." || seg.startsWith(".")) return null
         }
         val fileName = segments.last()
-        if (blockedFileNamePatterns.any { it.matches(fileName) }) return null
-        val ext = fileName.substringAfterLast('.', "").lowercase()
-        val mime = allowedMimeByExt[ext] ?: return null
+        if (isBlockedFileName(fileName)) return null
+        val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return ext.takeIf { it in allowedMimeByExt }
+    }
+
+    private fun resolveValidatedAsset(
+        rootDir: File,
+        normalizedInput: String,
+    ): LocalProjectAsset? {
+        val trimmed = normalizedInput.trimStart('/')
+        val effective = trimmed.ifEmpty { "index.html" }
+        val segments = effective.split('/')
+        if (validateRelativeSegments(segments) == null) return null
 
         val canonicalRoot =
             try {
@@ -694,6 +748,18 @@ internal object LocalProjectSecurity {
             } catch (_: IOException) {
                 return null
             }
+        var cursor = canonicalRoot
+        for (seg in segments) {
+            cursor = File(cursor, seg)
+            val symlink =
+                try {
+                    Files.isSymbolicLink(cursor.toPath())
+                } catch (_: Exception) {
+                    return null
+                }
+            if (symlink) return null
+        }
+
         val candidate =
             try {
                 File(canonicalRoot, effective).canonicalFile
@@ -702,9 +768,17 @@ internal object LocalProjectSecurity {
             }
         val rootPath = canonicalRoot.path
         val candPath = candidate.path
-        val insideRoot =
-            candPath.startsWith(rootPath + File.separator) || candPath == rootPath
+        val insideRoot = candPath.startsWith(rootPath + File.separator) || candPath == rootPath
         if (!insideRoot || !candidate.isFile || !candidate.canRead()) return null
+
+        val canonicalRelative =
+            try {
+                candidate.toRelativeString(canonicalRoot).replace('\\', '/')
+            } catch (_: IllegalArgumentException) {
+                return null
+            }
+        val canonicalExt = validateRelativeSegments(canonicalRelative.split('/')) ?: return null
+        val mime = allowedMimeByExt[canonicalExt] ?: return null
 
         val isText =
             mime.startsWith("text/") ||
@@ -717,9 +791,119 @@ internal object LocalProjectSecurity {
         return LocalProjectAsset(
             file = candidate,
             mimeType = mime,
-            isHtml = ext == "html" || ext == "htm",
+            isHtml = canonicalExt == "html" || canonicalExt == "htm",
         )
     }
+}
+
+internal data class WorkspaceHtmlEntry(
+    val rootDir: File,
+    val entryRelativePath: String,
+    val label: String,
+)
+
+/**
+ * Returns true when [path] is a valid, non-dotfile, non-blocked workspace path pointing to an `.html` or `.htm` document.
+ * Rejects control characters, bidi overrides, URL schemes, query/fragment suffixes, traversal (`..` / double-encoded),
+ * dotfiles/dot-directories, and blocked credential/key names.
+ */
+internal fun isHtmlPreviewPath(path: String): Boolean {
+    if (!isValidWorkspaceRemotePath(path)) return false
+    if ("://" in path || '?' in path || '#' in path || htmlPathSchemePrefix.containsMatchIn(path)) return false
+    if (doubleEncodedTraversal.containsMatchIn(path) || htmlPathDirectionOverride.containsMatchIn(path)) return false
+    if (path.any { it.isISOControl() || it == '\u0000' }) return false
+    val normalized = path.replace('\\', '/')
+    val rawSegments = normalized.split('/')
+    val segments = if (normalized.startsWith("/")) rawSegments.drop(1) else rawSegments
+    if (segments.isEmpty()) return false
+    for (seg in segments) {
+        if (seg.isEmpty() || seg == "." || seg == ".." || seg.startsWith(".")) return false
+    }
+    val fileName = segments.last()
+    if (LocalProjectSecurity.isBlockedFileName(fileName)) return false
+    val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    return ext == "html" || ext == "htm"
+}
+
+/**
+ * Validates a literal on-disk relative HTML entry path intended for [LocalProjectOrigin].
+ * Does not URL-decode disk filenames (so literal `%`, `+`, and `%20` names stay exact), while blocking
+ * absolute paths, backslashes, URL schemes, query/fragment suffixes, control/bidi characters, traversal
+ * (raw, `%2e%2e`/`%2f`/`%5c`, or double-encoded `%252e`/`%252f`/`%255c`), dotfiles, blocked names, and non-HTML files.
+ */
+internal fun isSafeHtmlEntryRelativePath(relativePath: String): Boolean {
+    if (relativePath.isBlank() || relativePath.trim() != relativePath) return false
+    if (relativePath.startsWith("/") || "://" in relativePath || '?' in relativePath || '#' in relativePath) return false
+    if (htmlPathSchemePrefix.containsMatchIn(relativePath) || htmlPathDirectionOverride.containsMatchIn(relativePath)) return false
+    if (doubleEncodedTraversal.containsMatchIn(relativePath) || literalEncodedTraversal.containsMatchIn(relativePath)) return false
+    if (relativePath.any { it.isISOControl() || it == '\\' || it == '\u0000' }) return false
+    val segments = relativePath.split('/')
+    if (segments.isEmpty()) return false
+    for (seg in segments) {
+        if (seg.isEmpty() || seg == "." || seg == ".." || seg.startsWith(".")) return false
+    }
+    val fileName = segments.last()
+    if (LocalProjectSecurity.isBlockedFileName(fileName)) return false
+    val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    return ext == "html" || ext == "htm"
+}
+
+/**
+ * Resolves a local workspace HTML file or project directory into a canonical [WorkspaceHtmlEntry]
+ * vetted by [LocalProjectSecurity.resolveDiskAsset].
+ * - For a file, requires a valid HTML file inside its parent directory (blocking symlinks/dotfiles/oversize).
+ * - For a directory, checks [preferredEntryRelativePath] (when non-empty) strictly without fallback,
+ *   or otherwise looks for `index.html` then `index.htm`.
+ */
+internal fun resolveWorkspaceHtmlEntry(
+    path: String,
+    preferredEntryRelativePath: String? = null,
+): WorkspaceHtmlEntry? {
+    if (path.isBlank() || path.any { it.isISOControl() || it == '\u0000' } || htmlPathDirectionOverride.containsMatchIn(path)) {
+        return null
+    }
+    val target = File(path)
+    if (target.isFile) {
+        if (!isSafeHtmlEntryRelativePath(target.name)) return null
+        val parent = target.parentFile ?: return null
+        val asset = LocalProjectSecurity.resolveDiskAsset(parent, target.name) ?: return null
+        if (!asset.isHtml) return null
+        val canonicalParent =
+            try {
+                parent.canonicalFile
+            } catch (_: IOException) {
+                return null
+            }
+        return WorkspaceHtmlEntry(
+            rootDir = canonicalParent,
+            entryRelativePath = target.name,
+            label = target.name,
+        )
+    }
+    if (!target.isDirectory) return null
+    val candidates =
+        if (!preferredEntryRelativePath.isNullOrEmpty()) {
+            if (!isSafeHtmlEntryRelativePath(preferredEntryRelativePath)) return null
+            listOf(preferredEntryRelativePath)
+        } else {
+            listOf("index.html", "index.htm")
+        }
+    val canonicalRoot =
+        try {
+            target.canonicalFile
+        } catch (_: IOException) {
+            return null
+        }
+    for (entry in candidates) {
+        val asset = LocalProjectSecurity.resolveDiskAsset(canonicalRoot, entry) ?: continue
+        if (!asset.isHtml) continue
+        return WorkspaceHtmlEntry(
+            rootDir = canonicalRoot,
+            entryRelativePath = entry,
+            label = canonicalRoot.name.ifBlank { entry },
+        )
+    }
+    return null
 }
 
 internal data class LocalProjectMount(
@@ -757,7 +941,10 @@ internal class LocalProjectOrigin {
     ): LocalProjectMount {
         require(rootDir.isDirectory) { "Local preview root is not a directory: ${rootDir.path}" }
         val cleanEntry = entryRelativePath.trim().trimStart('/').ifEmpty { "index.html" }
-        require(LocalProjectSecurity.resolveAsset(rootDir, cleanEntry) != null) {
+        require(isSafeHtmlEntryRelativePath(cleanEntry)) {
+            "Entry path is invalid or not an HTML document: $cleanEntry"
+        }
+        require(LocalProjectSecurity.resolveDiskAsset(rootDir, cleanEntry) != null) {
             "Entry file is missing or blocked by security policy: $cleanEntry"
         }
         val canonicalRoot = rootDir.canonicalFile
@@ -766,7 +953,13 @@ internal class LocalProjectOrigin {
             val mountId = "mount-${UUID.randomUUID()}"
             val token = UUID.randomUUID().toString().replace("-", "")
             val baseUrl = "http://127.0.0.1:$activePort/$token/"
-            val entryUrl = "$baseUrl$cleanEntry"
+            val encodedEntry =
+                cleanEntry
+                    .split('/')
+                    .joinToString("/") { segment ->
+                        URLEncoder.encode(segment, StandardCharsets.UTF_8.name()).replace("+", "%20")
+                    }
+            val entryUrl = "$baseUrl$encodedEntry"
             val mount =
                 LocalProjectMount(
                     mountId = mountId,
