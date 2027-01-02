@@ -918,4 +918,292 @@ class GatewayConnectionTest {
             assertTrue(runCatching { gw.disconnectSshTunnel("../bad") }.isFailure)
             assertEquals(requestCountBeforeBadId, requests.size)
         }
+
+    @Test
+    fun startupServerResolutionHonorsPolicyFallbacksAndSafetyInvariants() {
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val store = DashboardServerStore(prefs)
+        val prod = DashboardServer("https://prod.example.com/".toHttpUrl())
+        val staging = DashboardServer("https://staging.example.com/".toHttpUrl())
+        val other = DashboardServer("https://other.example.com/".toHttpUrl())
+        val lanHttp = DashboardServer("http://192.168.1.42:8642/".toHttpUrl())
+        val servers = listOf(prod, staging, other, lanHttp)
+        val creds = setOf(prod, staging, other, lanHttp)
+
+        // Fresh install / phone local mode (active == null) never switches or probes credentials.
+        var credentialChecks = 0
+        val countCreds: (DashboardServer) -> Boolean = { server ->
+            credentialChecks++
+            server in creds
+        }
+        assertNull(
+            store.resolveStartupServer(
+                servers = servers,
+                active = null,
+                policy = GatewayStartupPolicySnapshot(GatewayLaunchMode.PRIMARY, prod.originKey, staging.originKey),
+                hasCredentials = countCreds,
+            ),
+        )
+        assertEquals(0, credentialChecks)
+
+        // Null policy preserves active without probing credentials.
+        assertEquals(
+            staging,
+            store.resolveStartupServer(servers = servers, active = staging, policy = null, hasCredentials = countCreds),
+        )
+        assertEquals(0, credentialChecks)
+
+        // PRIMARY vs LAST_USED normalize policy origins without trailing slash to DashboardServer.originKey.
+        assertEquals(
+            prod,
+            store.resolveStartupServer(
+                servers = servers,
+                active = staging,
+                policy = GatewayStartupPolicySnapshot(GatewayLaunchMode.PRIMARY, prod.display, staging.display),
+                hasCredentials = { it in creds },
+            ),
+        )
+        assertEquals(
+            staging,
+            store.resolveStartupServer(
+                servers = servers,
+                active = prod,
+                policy = GatewayStartupPolicySnapshot(GatewayLaunchMode.LAST_USED, prod.display, staging.display),
+                hasCredentials = { it in creds },
+            ),
+        )
+
+        // Deleted primary falls back to lastUsed; deleted lastUsed falls back to primary.
+        assertEquals(
+            staging,
+            store.resolveStartupServer(
+                servers = servers,
+                active = other,
+                policy = GatewayStartupPolicySnapshot(GatewayLaunchMode.PRIMARY, "https://deleted.example.com", staging.originKey),
+                hasCredentials = { it in creds },
+            ),
+        )
+        assertEquals(
+            prod,
+            store.resolveStartupServer(
+                servers = servers,
+                active = other,
+                policy = GatewayStartupPolicySnapshot(GatewayLaunchMode.LAST_USED, prod.originKey, "https://deleted.example.com"),
+                hasCredentials = { it in creds },
+            ),
+        )
+
+        // Missing credentials fail closed: ineligible primary falls back to credentialed lastUsed,
+        // and when neither policy target is eligible we stay on active (even if active itself lacks credentials).
+        val withoutProdCreds = setOf(staging, other)
+        assertEquals(
+            staging,
+            store.resolveStartupServer(
+                servers = servers,
+                active = other,
+                policy = GatewayStartupPolicySnapshot(GatewayLaunchMode.PRIMARY, prod.originKey, staging.originKey),
+                hasCredentials = { it in withoutProdCreds },
+            ),
+        )
+        assertEquals(
+            prod,
+            store.resolveStartupServer(
+                servers = servers,
+                active = prod,
+                policy = GatewayStartupPolicySnapshot(GatewayLaunchMode.PRIMARY, "https://deleted.example.com", "https://gone.example.com"),
+                hasCredentials = { it in setOf(other) },
+            ),
+        )
+        assertEquals(
+            staging,
+            store.resolveStartupServer(
+                servers = servers,
+                active = staging,
+                policy = GatewayStartupPolicySnapshot(GatewayLaunchMode.PRIMARY, prod.originKey, staging.originKey),
+                hasCredentials = { false },
+            ),
+        )
+
+        // Servers not present in the saved list are never chosen.
+        val unknown = DashboardServer("https://unknown.example.com/".toHttpUrl())
+        assertEquals(
+            staging,
+            store.resolveStartupServer(
+                servers = listOf(prod, staging),
+                active = staging,
+                policy = GatewayStartupPolicySnapshot(GatewayLaunchMode.PRIMARY, unknown.originKey, null),
+                hasCredentials = { true },
+            ),
+        )
+
+        // Cleartext HTTP is rejected as policy target and as active server.
+        assertEquals(
+            staging,
+            store.resolveStartupServer(
+                servers = servers,
+                active = staging,
+                policy = GatewayStartupPolicySnapshot(GatewayLaunchMode.PRIMARY, lanHttp.originKey, null),
+                hasCredentials = { true },
+            ),
+        )
+        assertNull(
+            store.resolveStartupServer(
+                servers = servers,
+                active = lanHttp,
+                policy = GatewayStartupPolicySnapshot(GatewayLaunchMode.PRIMARY, prod.originKey, staging.originKey),
+                hasCredentials = { true },
+            ),
+        )
+    }
+
+    @Test
+    fun launchPolicyStoreRoundTripSanitizesOriginsAndClearsRemovedOrInvalidEntries() {
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val store = DashboardServerStore(prefs)
+        val prod = DashboardServer("https://prod.example.com/".toHttpUrl())
+        val staging = DashboardServer("https://staging.example.com/".toHttpUrl())
+        store.add(prod)
+        store.add(staging)
+        assertNull(store.launchPolicy())
+
+        // Round-trip normalizes HTTPS origins and strips blank/HTTP/invalid values.
+        store.saveLaunchPolicy(
+            GatewayStartupPolicySnapshot(
+                mode = GatewayLaunchMode.LAST_USED,
+                primaryOrigin = "https://PROD.EXAMPLE.COM:443",
+                lastUsedOrigin = "https://staging.example.com",
+            ),
+        )
+        assertEquals(
+            GatewayStartupPolicySnapshot(
+                mode = GatewayLaunchMode.LAST_USED,
+                primaryOrigin = prod.originKey,
+                lastUsedOrigin = staging.originKey,
+            ),
+            store.launchPolicy(),
+        )
+
+        store.saveLaunchPolicy(
+            GatewayStartupPolicySnapshot(
+                mode = GatewayLaunchMode.PRIMARY,
+                primaryOrigin = "http://192.168.1.42:8642",
+                lastUsedOrigin = "   ",
+            ),
+        )
+        assertEquals(
+            GatewayStartupPolicySnapshot(mode = GatewayLaunchMode.PRIMARY, primaryOrigin = null, lastUsedOrigin = null),
+            store.launchPolicy(),
+        )
+        assertFalse(prefs.contains("gateway_launch_primary_origin"))
+        assertFalse(prefs.contains("gateway_launch_last_used_origin"))
+
+        // Pre-existing invalid/blank string origins are cleared on read.
+        prefs.edit().putString("gateway_launch_primary_origin", "http://10.0.0.2:8642").apply()
+        prefs.edit().putString("gateway_launch_last_used_origin", "").apply()
+        assertEquals(
+            GatewayStartupPolicySnapshot(mode = GatewayLaunchMode.PRIMARY, primaryOrigin = null, lastUsedOrigin = null),
+            store.launchPolicy(),
+        )
+        assertFalse(prefs.contains("gateway_launch_primary_origin"))
+        assertFalse(prefs.contains("gateway_launch_last_used_origin"))
+
+        // Removing a saved server clears any matching policy origin reference.
+        store.saveLaunchPolicy(
+            GatewayStartupPolicySnapshot(
+                mode = GatewayLaunchMode.LAST_USED,
+                primaryOrigin = prod.originKey,
+                lastUsedOrigin = staging.originKey,
+            ),
+        )
+        store.remove(staging)
+        assertEquals(
+            GatewayStartupPolicySnapshot(mode = GatewayLaunchMode.LAST_USED, primaryOrigin = prod.originKey, lastUsedOrigin = null),
+            store.launchPolicy(),
+        )
+
+        // Unknown mode returns null without guessing PRIMARY.
+        prefs.edit().putString("gateway_launch_mode", "unknown").apply()
+        assertNull(store.launchPolicy())
+
+        // Registry projection maps local only on remote host, drops SSH/HTTP/deleted, and skips unsupported surfaces.
+        val hubOrigin = "https://hub.example.com/".toHttpUrl()
+        val reg =
+            GatewayConnectionsRegistry(
+                connections =
+                    listOf(
+                        SavedGatewayConnection("local", "本机", GatewayConnectionKind.LOCAL),
+                        SavedGatewayConnection("prod", "生产", GatewayConnectionKind.URL, url = "https://prod.example.com"),
+                        SavedGatewayConnection("ssh", "开发机", GatewayConnectionKind.SSH),
+                        SavedGatewayConnection("lan", "内网", GatewayConnectionKind.URL, url = "http://192.168.1.42:8642"),
+                    ),
+                primaryId = "local",
+                lastUsedId = "ssh",
+                launchMode = GatewayLaunchMode.LAST_USED,
+            )
+        assertEquals(
+            GatewayStartupPolicySnapshot(GatewayLaunchMode.LAST_USED, hubOrigin.toString(), null),
+            reg.toStartupPolicySnapshot(hubOrigin, isLocalPhone = false),
+        )
+        assertEquals(
+            GatewayStartupPolicySnapshot(GatewayLaunchMode.LAST_USED, null, null),
+            reg.toStartupPolicySnapshot(hubOrigin, isLocalPhone = true),
+        )
+        assertEquals(
+            GatewayStartupPolicySnapshot(GatewayLaunchMode.PRIMARY, prod.originKey, null),
+            reg
+                .copy(launchMode = GatewayLaunchMode.PRIMARY, primaryId = "prod", lastUsedId = "lan")
+                .toStartupPolicySnapshot(hubOrigin, isLocalPhone = false),
+        )
+        assertNull(reg.copy(surfaceUnsupported = true).toStartupPolicySnapshot(hubOrigin, isLocalPhone = false))
+    }
+
+    @Test
+    fun launchTargetPreviewMatchesResolverAndFallbackStates() {
+        val local = SavedGatewayConnection("local", "本机", GatewayConnectionKind.LOCAL)
+        val prod = SavedGatewayConnection("prod", "生产集群", GatewayConnectionKind.URL, isPrimary = true)
+        val staging = SavedGatewayConnection("staging", "预发环境", GatewayConnectionKind.URL)
+
+        val regPrimary =
+            GatewayConnectionsRegistry(
+                connections = listOf(local, prod, staging),
+                primaryId = "prod",
+                lastUsedId = "staging",
+                launchMode = GatewayLaunchMode.PRIMARY,
+            )
+        assertEquals("下次启动默认连接：生产集群", formatLaunchTargetPreview(regPrimary, "local"))
+        assertEquals(
+            "下次启动默认连接：预发环境",
+            formatLaunchTargetPreview(regPrimary.copy(launchMode = GatewayLaunchMode.LAST_USED), "local"),
+        )
+        assertEquals(
+            "下次启动默认连接：生产集群（上次使用的服务器已移除，已回退到主服务器）",
+            formatLaunchTargetPreview(regPrimary.copy(launchMode = GatewayLaunchMode.LAST_USED, lastUsedId = "gone"), "local"),
+        )
+        assertEquals(
+            "下次启动默认连接：预发环境（主服务器已移除，已回退到上次使用）",
+            formatLaunchTargetPreview(
+                GatewayConnectionsRegistry(
+                    connections = listOf(local, staging),
+                    primaryId = "gone",
+                    lastUsedId = "staging",
+                    launchMode = GatewayLaunchMode.PRIMARY,
+                ),
+                "local",
+            ),
+        )
+        assertEquals(
+            "下次启动默认连接：本机（主服务器已移除，已回退）",
+            formatLaunchTargetPreview(
+                GatewayConnectionsRegistry(
+                    connections = listOf(local, staging),
+                    primaryId = "gone",
+                    lastUsedId = "gone-too",
+                    launchMode = GatewayLaunchMode.PRIMARY,
+                ),
+                "local",
+            ),
+        )
+        assertNull(formatLaunchTargetPreview(regPrimary.copy(surfaceUnsupported = true), "local"))
+        assertNull(formatLaunchTargetPreview(GatewayConnectionsRegistry(), "local"))
+    }
 }

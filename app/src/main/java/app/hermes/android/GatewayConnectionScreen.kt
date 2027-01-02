@@ -255,7 +255,8 @@ internal fun GatewayConnectionScreen(
                 }
 
                 LaunchPolicyCard(
-                    current = state.registry.launchMode,
+                    registry = state.registry,
+                    activeConnectionId = state.activeConnectionId,
                     enabled = !state.loading,
                     onSelect = { mode ->
                         actionError = null
@@ -580,14 +581,50 @@ private fun humanizeGatewayCapability(slug: String): String =
         else -> slug.trim()
     }
 
+internal fun formatLaunchTargetPreview(
+    registry: GatewayConnectionsRegistry,
+    localFallbackId: String? = null,
+): String? {
+    if (registry.surfaceUnsupported || registry.connections.isEmpty()) return null
+    val resolved = GatewayLaunchResolver.resolveStartupTarget(registry, localFallbackId) ?: return null
+    val byId = registry.connections.associateBy { it.id }
+    val preferredPrimary = registry.primaryId?.let(byId::get) ?: registry.connections.firstOrNull { it.isPrimary }
+    val preferredLastUsed = registry.lastUsedId?.let(byId::get)
+    val suffix =
+        when (registry.launchMode) {
+            GatewayLaunchMode.PRIMARY ->
+                if (preferredPrimary != null) {
+                    ""
+                } else {
+                    val reason = if (registry.primaryId != null) "主服务器已移除" else "尚未设置主服务器"
+                    val targetHint = if (preferredLastUsed?.id == resolved.id) "，已回退到上次使用" else "，已回退"
+                    "（$reason$targetHint）"
+                }
+            GatewayLaunchMode.LAST_USED ->
+                if (preferredLastUsed != null) {
+                    ""
+                } else {
+                    val reason = if (registry.lastUsedId != null) "上次使用的服务器已移除" else "尚无上次使用记录"
+                    val targetHint = if (preferredPrimary?.id == resolved.id) "，已回退到主服务器" else "，已回退"
+                    "（$reason$targetHint）"
+                }
+        }
+    return "下次启动默认连接：${resolved.label}$suffix"
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LaunchPolicyCard(
-    current: GatewayLaunchMode,
+    registry: GatewayConnectionsRegistry,
+    activeConnectionId: String?,
     enabled: Boolean,
     onSelect: (GatewayLaunchMode) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val current = registry.launchMode
+    val localFallbackId =
+        activeConnectionId ?: registry.connections.firstOrNull { it.kind == GatewayConnectionKind.LOCAL }?.id
+    val nextTargetPreview = formatLaunchTargetPreview(registry, localFallbackId)
     Column(
         modifier =
             Modifier
@@ -620,6 +657,16 @@ private fun LaunchPolicyCard(
             style = MaterialTheme.typography.bodySmall,
             color = scheme.onSurfaceVariant,
         )
+        nextTargetPreview?.let { preview ->
+            Text(
+                text = preview,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = scheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
