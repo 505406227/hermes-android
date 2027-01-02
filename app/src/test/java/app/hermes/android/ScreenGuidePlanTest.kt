@@ -755,6 +755,8 @@ class ScreenGuidePlanTest {
         assertNull(ScreenReadOutcome.Rejected(ScreenReadRejection.Unavailable).frameOrNull())
         assertEquals("not_allowed", resolveScreenReadRejectionCode(ScreenReadRejection.Restricted))
         assertEquals("no_window", resolveScreenReadRejectionCode(ScreenReadRejection.Unavailable))
+        assertEquals("not_allowed", resolveSecondaryReadRejectionCode(ScreenReadRejection.Restricted))
+        assertEquals("stale_element", resolveSecondaryReadRejectionCode(ScreenReadRejection.Unavailable))
         assertEquals(3, foregroundReadAttempts(wait = false))
         assertEquals(60L, foregroundReadStepDelayMs(wait = false))
         assertEquals(10, foregroundReadAttempts(wait = true))

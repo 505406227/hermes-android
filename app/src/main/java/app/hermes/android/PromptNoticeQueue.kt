@@ -38,22 +38,34 @@ internal fun privatePromptNotices(
 
 /** Tokens live only for the owning signed-in screen and only while the exact request is pending. */
 internal class PromptNoticeQueue(
-    private val publish: (String, PrivatePromptNotice) -> Boolean,
-    private val cancel: (String) -> Unit,
+    private var publish: (String, PrivatePromptNotice) -> Boolean,
+    private var cancel: (String) -> Unit,
 ) {
     private var observed: Set<PrivatePromptNotice>? = null
     private val posted = mutableMapOf<String, PrivatePromptNotice>()
     private val baselineOrHandledKeys = linkedSetOf<String>()
     private val unreadForegroundPending = linkedMapOf<String, PrivatePromptNotice>()
 
+    fun rebind(
+        publish: (String, PrivatePromptNotice) -> Boolean,
+        cancel: (String) -> Unit,
+    ) {
+        this.publish = publish
+        this.cancel = cancel
+    }
+
     fun refresh(
         now: Set<PrivatePromptNotice>,
         background: Boolean,
+        visibleSessionKeys: Set<String> = emptySet(),
+        canNotify: Boolean = true,
     ) {
         val previous = observed
         observed = now
         posted.entries.removeAll { (token, target) ->
-            (target !in now).also { if (it) cancel(token) }
+            (target !in now || target.route?.current == false || !canNotify).also {
+                if (it) cancel(token)
+            }
         }
         // Any deferred foreground prompt that was read, resolved, expired, or replaced
         // moves to baselineOrHandledKeys and must never replay later.
@@ -65,24 +77,28 @@ internal class PromptNoticeQueue(
                 baselineOrHandledKeys.add(key)
             }
         }
-        // Baseline snapshots never notify. New unread same-turn foreground prompts wait
-        // in unreadForegroundPending and notify at most once on transition to background.
+        // Baseline snapshots never notify. New unread same-turn prompts seen in the foreground
+        // or inside an open bubble wait in unreadForegroundPending and notify at most once on
+        // transition to background without that bubble visible (only while canNotify is true).
         if (previous == null) {
             for (item in now) baselineOrHandledKeys.add(item.requestKey)
         } else {
             for (item in now) {
                 val key = item.requestKey
                 if (key in baselineOrHandledKeys) continue
+                val itemBackground = background && item.target.sessionKey !in visibleSessionKeys
                 val pendingItem = unreadForegroundPending[key]
                 if (pendingItem != null) {
                     if (pendingItem != item) {
                         unreadForegroundPending.remove(key)
                         baselineOrHandledKeys.add(key)
-                    } else if (background) {
+                    } else if (itemBackground) {
                         unreadForegroundPending.remove(key)
                         baselineOrHandledKeys.add(key)
-                        val token = UUID.randomUUID().toString()
-                        if (publish(token, item)) posted[token] = item
+                        if (canNotify) {
+                            val token = UUID.randomUUID().toString()
+                            if (publish(token, item)) posted[token] = item
+                        }
                     }
                     continue
                 }
@@ -90,12 +106,14 @@ internal class PromptNoticeQueue(
                     baselineOrHandledKeys.add(key)
                     continue
                 }
-                if (!background) {
+                if (!itemBackground) {
                     unreadForegroundPending[key] = item
                 } else {
                     baselineOrHandledKeys.add(key)
-                    val token = UUID.randomUUID().toString()
-                    if (publish(token, item)) posted[token] = item
+                    if (canNotify) {
+                        val token = UUID.randomUUID().toString()
+                        if (publish(token, item)) posted[token] = item
+                    }
                 }
             }
         }
@@ -106,6 +124,29 @@ internal class PromptNoticeQueue(
             val iterator = baselineOrHandledKeys.iterator()
             while (baselineOrHandledKeys.size > 1024 && iterator.hasNext()) {
                 if (iterator.next() !in current) iterator.remove()
+            }
+        }
+    }
+
+    fun restoreMissingVisible(
+        now: Set<PrivatePromptNotice>,
+        background: Boolean,
+        visibleSessionKeys: Set<String> = emptySet(),
+        canNotify: Boolean = true,
+        isStillPosted: (String) -> Boolean,
+        republishSilent: (String, PrivatePromptNotice) -> Boolean,
+    ) {
+        val iterator = posted.entries.iterator()
+        while (iterator.hasNext()) {
+            val (token, item) = iterator.next()
+            if (item !in now || item.route?.current == false || !canNotify) {
+                cancel(token)
+                iterator.remove()
+                continue
+            }
+            val itemBackground = background && item.target.sessionKey !in visibleSessionKeys
+            if (itemBackground && !isStillPosted(token)) {
+                if (!republishSilent(token, item)) iterator.remove()
             }
         }
     }

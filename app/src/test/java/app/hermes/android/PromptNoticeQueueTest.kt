@@ -274,4 +274,206 @@ class PromptNoticeQueueTest {
         assertEquals(1, attempts.size)
         assertNull(gated.take(attempts.single(), setOf(approval)))
     }
+
+    @Test fun bubbleOpenDefersAlertAndClosingBubbleNotifiesOnceWithoutReplayingOtherOrReadItems() {
+        val markers = MessageReadState(ChatReadingPositionStoreTest.InMemoryReadingPrefs(), "owner")
+        val bubbleSession = awaiting("bubble", true)
+        val readBubbleSession = awaiting("bubble-read", true)
+        val otherSession = awaiting("other", true)
+
+        fun active() =
+            privatePromptNotices(
+                listOf(bubbleSession, readBubbleSession, otherSession),
+                { true },
+                { _, _ -> false },
+                markers::hasRead,
+            )
+        queue.refresh(emptySet(), background = true)
+        queue.refresh(
+            active(),
+            background = true,
+            visibleSessionKeys = setOf("bubble", "bubble-read"),
+        )
+        // Other background session alerts immediately; both visible bubble sessions are deferred.
+        assertEquals(1, published.size)
+        val otherToken = published.single()
+        assertEquals("other", queue.take(otherToken, active())?.target?.sessionKey)
+
+        // Read bubble-read before closing the bubble.
+        markers.read(readBubbleSession.messageRequests().map { it.key })
+        queue.refresh(
+            active(),
+            background = true,
+            visibleSessionKeys = setOf("bubble", "bubble-read"),
+        )
+        assertEquals(1, published.size)
+
+        // Closing the bubble alerts only the remaining unread bubble session once.
+        queue.refresh(active(), background = true, visibleSessionKeys = emptySet())
+        assertEquals(2, published.size)
+        val bubbleToken = published.last()
+        assertEquals("bubble", queue.take(bubbleToken, active())?.target?.sessionKey)
+
+        // Re-entering background or cycling visibility never replays either item.
+        queue.refresh(active(), background = true, visibleSessionKeys = setOf("bubble"))
+        queue.refresh(active(), background = true, visibleSessionKeys = emptySet())
+        assertEquals(2, published.size)
+    }
+
+    @Test fun backgroundArrivalSurvivesRecreateRebindSameIdReplayAndRetractsCleanly() {
+        val initialPublished = mutableListOf<String>()
+        val initialCancelled = mutableListOf<String>()
+        val scope = PromptNoticeSessionScope("acct-a", chatAuthGeneration = 3, gatewayAuthGeneration = 7L)
+        PromptNoticeSessionRegistry.clear()
+        try {
+            val first =
+                PromptNoticeSessionRegistry.acquireOrRebind(
+                    scope,
+                    publish = { token, _ -> initialPublished.add(token) },
+                    cancel = { initialCancelled.add(it) },
+                )
+            assertFalse(first.rebound)
+            first.queue.refresh(emptySet(), background = true)
+            first.queue.refresh(setOf(approval), background = true)
+            assertEquals(1, initialPublished.size)
+            val originalToken = initialPublished.single()
+
+            // Simulate Activity recreate: rebind same scope without double-alerting if still posted.
+            val reboundPublished = mutableListOf<String>()
+            val reboundCancelled = mutableListOf<String>()
+            val second =
+                PromptNoticeSessionRegistry.acquireOrRebind(
+                    scope,
+                    publish = { token, _ -> reboundPublished.add(token) },
+                    cancel = { reboundCancelled.add(it) },
+                )
+            assertTrue(second.rebound)
+            assertTrue(second.queue === first.queue)
+            val silentRepublished = mutableListOf<String>()
+            second.queue.restoreMissingVisible(
+                now = setOf(approval),
+                background = true,
+                isStillPosted = { it == originalToken },
+                republishSilent = { token, _ ->
+                    silentRepublished.add(token)
+                    true
+                },
+            )
+            assertTrue(silentRepublished.isEmpty())
+            assertTrue(reboundPublished.isEmpty())
+
+            // Same-ID replay does not alert again.
+            second.queue.refresh(setOf(approval), background = true)
+            assertTrue(reboundPublished.isEmpty())
+
+            // Missing notification after recreate silently republishes the same token once.
+            second.queue.restoreMissingVisible(
+                now = setOf(approval),
+                background = true,
+                isStillPosted = { false },
+                republishSilent = { token, _ ->
+                    silentRepublished.add(token)
+                    true
+                },
+            )
+            assertEquals(listOf(originalToken), silentRepublished)
+            assertTrue(reboundPublished.isEmpty())
+
+            // If silent republish fails, the unshown token is dropped from posted.
+            second.queue.restoreMissingVisible(
+                now = setOf(approval),
+                background = true,
+                isStillPosted = { false },
+                republishSilent = { _, _ -> false },
+            )
+            assertNull(second.queue.take(originalToken, setOf(approval)))
+
+            // Re-publish a new request, then retract it and confirm cancel fires immediately.
+            val next = clarify.copy(requestKey = "bg-retract-2")
+            second.queue.refresh(setOf(next), background = true)
+            assertEquals(1, reboundPublished.size)
+            val secondToken = reboundPublished.single()
+            second.queue.refresh(emptySet(), background = true)
+            assertEquals(listOf(secondToken), reboundCancelled)
+            assertNull(second.queue.take(secondToken, setOf(next)))
+        } finally {
+            PromptNoticeSessionRegistry.clear()
+        }
+    }
+
+    @Test fun mutedOrRevokedNotificationsCancelPostedTokensImmediatelyAndNeverReplay() {
+        queue.refresh(emptySet(), background = true)
+        queue.refresh(setOf(approval), background = true, canNotify = true)
+        assertEquals(1, published.size)
+        val firstToken = published.single()
+
+        // Revoking/muting cancels already-posted token immediately.
+        queue.refresh(setOf(approval), background = true, canNotify = false)
+        assertEquals(listOf(firstToken), removed)
+        assertNull(queue.take(firstToken, setOf(approval)))
+
+        // New arrival while muted is suppressed and marked handled.
+        val mutedArrival = clarify.copy(requestKey = "muted-arrival")
+        queue.refresh(setOf(approval, mutedArrival), background = true, canNotify = false)
+        assertEquals(1, published.size)
+
+        // Restoring permission never replays either the cancelled token or the muted arrival.
+        queue.refresh(setOf(approval, mutedArrival), background = true, canNotify = true)
+        assertEquals(1, published.size)
+
+        // Deferred foreground item that moves to background while muted also never replays later.
+        val fgDeferred = notice("clarify:deferred-muted").copy(requestKey = "deferred-muted")
+        queue.refresh(setOf(approval, mutedArrival, fgDeferred), background = false, canNotify = true)
+        assertEquals(1, published.size)
+        queue.refresh(setOf(approval, mutedArrival, fgDeferred), background = true, canNotify = false)
+        queue.refresh(setOf(approval, mutedArrival, fgDeferred), background = true, canNotify = true)
+        assertEquals(1, published.size)
+    }
+
+    @Test fun promptNoticeSessionRegistryRebindsSameScopeAndClearsOnScopeChange() {
+        val cancelledA = mutableListOf<String>()
+        val publishedA = mutableListOf<String>()
+        val scopeA = PromptNoticeSessionScope("acct-a", chatAuthGeneration = 1, gatewayAuthGeneration = 10L)
+        val scopeB = PromptNoticeSessionScope("acct-b", chatAuthGeneration = 1, gatewayAuthGeneration = 10L)
+        PromptNoticeSessionRegistry.clear()
+        try {
+            val first =
+                PromptNoticeSessionRegistry.acquireOrRebind(
+                    scopeA,
+                    publish = { token, _ -> publishedA.add(token) },
+                    cancel = { cancelledA.add(it) },
+                )
+            assertFalse(first.rebound)
+            first.queue.refresh(emptySet(), background = true)
+            first.queue.refresh(setOf(approval), background = true)
+            val tokenA = publishedA.single()
+
+            val rebound =
+                PromptNoticeSessionRegistry.acquireOrRebind(
+                    scopeA,
+                    publish = { token, _ -> publishedA.add(token) },
+                    cancel = { cancelledA.add(it) },
+                )
+            assertTrue(rebound.rebound)
+            assertTrue(rebound.queue === first.queue)
+            assertTrue(cancelledA.isEmpty())
+
+            // Switching scope clears the previous queue and cancels its posted token.
+            val switched =
+                PromptNoticeSessionRegistry.acquireOrRebind(
+                    scopeB,
+                    publish = { _, _ -> true },
+                    cancel = {},
+                )
+            assertFalse(switched.rebound)
+            assertFalse(switched.queue === first.queue)
+            assertEquals(listOf(tokenA), cancelledA)
+
+            // Clearing a stale scope does not clear the newly active scope.
+            assertFalse(PromptNoticeSessionRegistry.clear(scopeA))
+            assertTrue(PromptNoticeSessionRegistry.clear(scopeB))
+        } finally {
+            PromptNoticeSessionRegistry.clear()
+        }
+    }
 }

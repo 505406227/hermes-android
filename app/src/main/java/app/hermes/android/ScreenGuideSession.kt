@@ -34,6 +34,12 @@ internal fun resolveScreenReadRejectionCode(reason: ScreenReadRejection): String
         ScreenReadRejection.Unavailable -> "no_window"
     }
 
+internal fun resolveSecondaryReadRejectionCode(reason: ScreenReadRejection): String =
+    when (reason) {
+        ScreenReadRejection.Restricted -> "not_allowed"
+        ScreenReadRejection.Unavailable -> "stale_element"
+    }
+
 internal sealed interface NextScrollDecision {
     data class Continue(
         val target: PhoneElement,
@@ -878,6 +884,12 @@ internal class ScreenGuideSession(
 
     private fun restricted() = computerFailure("not_allowed", "Unavailable in this app or screen.")
 
+    private fun secondaryReadFailure(reason: ScreenReadRejection): JSONObject =
+        when (resolveSecondaryReadRejectionCode(reason)) {
+            "not_allowed" -> pausedOr(::restricted)
+            else -> pausedOr(::stale)
+        }
+
     private fun unknown() =
         if (commandDeadline?.inputSubmitted == false) {
             restricted()
@@ -1190,7 +1202,11 @@ internal class ScreenGuideSession(
                     delay(300L)
                     if (paused) return pausedError()
                     if (!live()) return pausedOr(::stale)
-                    val refreshed = reader.read() ?: return pausedOr(::stale)
+                    val refreshed =
+                        when (val outcome = reader.readWithOutcome()) {
+                            is ScreenReadOutcome.Frame -> outcome.frame
+                            is ScreenReadOutcome.Rejected -> return secondaryReadFailure(outcome.reason)
+                        }
                     if (!refreshed.sameWindow(activeFrame)) return pausedOr(::stale)
                     val refreshedCount = minOf(refreshed.elements.size, maxElements)
                     if (refreshedCount > 0 || refreshed.redactedBoxes.isNotEmpty() || refreshed.hasVisibleEditable) {
@@ -1221,8 +1237,12 @@ internal class ScreenGuideSession(
             }
         }
         val captured = captureResult as? PixelCapture.Captured
-        val latest = reader.read()
-        if (!live() || latest == null || !latest.sameWindow(activeFrame)) return pausedOr(::stale)
+        val latest =
+            when (val outcome = reader.readWithOutcome()) {
+                is ScreenReadOutcome.Frame -> outcome.frame
+                is ScreenReadOutcome.Rejected -> return secondaryReadFailure(outcome.reason)
+            }
+        if (!live() || !latest.sameWindow(activeFrame)) return pausedOr(::stale)
         if (captured == null && activeCount == 0) {
             if (mode == "ax") {
                 val sensitive =
@@ -2197,7 +2217,11 @@ internal class ScreenGuideSession(
             val localArea = visibleLocalTargetBox(pixels.area, area, px, py) ?: return stale()
             val fresh = picture(liveFrame, 0, false) ?: return pausedOr(::stale)
             if (fresh.area != pixels.area || !pixels.regionMatches(fresh, localArea)) return stale()
-            val latest = reader.read() ?: return pausedOr(::stale)
+            val latest =
+                when (val outcome = reader.readWithOutcome()) {
+                    is ScreenReadOutcome.Frame -> outcome.frame
+                    is ScreenReadOutcome.Rejected -> return secondaryReadFailure(outcome.reason)
+                }
             if (!latest.sameWindow(liveFrame) ||
                 latest.redactedBoxes.any { it.intersects(area) || it.contains(px, py) } ||
                 hasForbiddenVisualOverlap(latest, fresh, px, py, area, resolved.checkable) ||
@@ -2258,7 +2282,11 @@ internal class ScreenGuideSession(
             val localArea = visibleLocalTargetBox(pixels.area, area, px, py) ?: return stale()
             val fresh = picture(liveFrame, 0, false) ?: return pausedOr(::stale)
             if (fresh.area != pixels.area || !pixels.regionMatches(fresh, localArea)) return stale()
-            val latest = reader.read() ?: return pausedOr(::stale)
+            val latest =
+                when (val outcome = reader.readWithOutcome()) {
+                    is ScreenReadOutcome.Frame -> outcome.frame
+                    is ScreenReadOutcome.Rejected -> return secondaryReadFailure(outcome.reason)
+                }
             if (!latest.sameWindow(liveFrame) ||
                 latest.redactedBoxes.any { it.intersects(area) || it.contains(px, py) } ||
                 hasForbiddenVisualOverlap(latest, fresh, px, py, area, resolved.checkable) ||
@@ -2313,7 +2341,11 @@ internal class ScreenGuideSession(
         if (args.hasDragElements()) {
             val (fromItem, toItem) = view.locateDrag(args) ?: return stale()
             if (!isSafeGestureElement(fromItem) || !isSafeGestureElement(toItem)) return restricted()
-            val latest = reader.read() ?: return pausedOr(::stale)
+            val latest =
+                when (val outcome = reader.readWithOutcome()) {
+                    is ScreenReadOutcome.Frame -> outcome.frame
+                    is ScreenReadOutcome.Rejected -> return secondaryReadFailure(outcome.reason)
+                }
             if (!latest.sameWindow(frame)) return stale()
             val freshFromIdx = locateTargetElementIndex(fromItem, latest.elements) ?: return stale()
             val freshToIdx = locateTargetElementIndex(toItem, latest.elements) ?: return stale()
@@ -2360,7 +2392,11 @@ internal class ScreenGuideSession(
             ) {
                 return stale()
             }
-            val latest = reader.read() ?: return pausedOr(::stale)
+            val latest =
+                when (val outcome = reader.readWithOutcome()) {
+                    is ScreenReadOutcome.Frame -> outcome.frame
+                    is ScreenReadOutcome.Rejected -> return secondaryReadFailure(outcome.reason)
+                }
             if (!latest.sameWindow(frame)) return stale()
             if (hasForbiddenVisualOverlap(
                     latest,
@@ -2513,7 +2549,11 @@ internal class ScreenGuideSession(
             PhoneSubmission.NeedsReverify -> {
                 if (paused) return pausedError()
                 val pixels = somSeenPixels ?: return stale()
-                val freshFrame = reader.read() ?: return pausedOr(::stale)
+                val freshFrame =
+                    when (val outcome = reader.readWithOutcome()) {
+                        is ScreenReadOutcome.Frame -> outcome.frame
+                        is ScreenReadOutcome.Rejected -> return secondaryReadFailure(outcome.reason)
+                    }
                 if (!freshFrame.sameWindow(frame)) return stale()
                 val freshIdx = locateTargetElementIndex(target, freshFrame.elements) ?: return stale()
                 val freshTarget = freshFrame.elements[freshIdx]
@@ -2634,7 +2674,11 @@ internal class ScreenGuideSession(
         }
         if (covered(area)) return restricted()
         val fresh = picture(frame, 0, false) ?: return pausedOr(::stale)
-        val latest = reader.read() ?: return pausedOr(::stale)
+        val latest =
+            when (val outcome = reader.readWithOutcome()) {
+                is ScreenReadOutcome.Frame -> outcome.frame
+                is ScreenReadOutcome.Rejected -> return secondaryReadFailure(outcome.reason)
+            }
         if (!latest.sameWindow(frame) ||
             fresh.area != pixels.area ||
             !pixels.regionMatches(fresh, localArea)

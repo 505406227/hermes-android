@@ -86,6 +86,7 @@ internal class PromptNotifications(
     fun notification(
         token: String,
         timeoutMs: Long = 0L,
+        silent: Boolean = false,
     ): Notification =
         Notification
             .Builder(app, channel)
@@ -98,6 +99,10 @@ internal class PromptNotifications(
                     setTimeoutAfter(timeoutMs)
                     setOnlyAlertOnce(true)
                 }
+                if (silent) {
+                    setSilent(true)
+                    setOnlyAlertOnce(true)
+                }
             }.setContentIntent(checkNotNull(handle(token, PendingIntent.FLAG_CANCEL_CURRENT)))
             .setVisibility(Notification.VISIBILITY_SECRET)
             .setAutoCancel(true)
@@ -106,6 +111,7 @@ internal class PromptNotifications(
     fun publish(
         token: String,
         timeoutMs: Long = 0L,
+        silent: Boolean = false,
     ): Boolean {
         if (!notificationAvailable(app, channel)) return false
         return runCatching {
@@ -117,11 +123,21 @@ internal class PromptNotifications(
                 ).apply { lockscreenVisibility = Notification.VISIBILITY_SECRET },
             )
             if (handoff) {
-                manager.notify(MOBILE_HANDOFF_NOTICE_ID, notification(token, timeoutMs))
+                manager.notify(MOBILE_HANDOFF_NOTICE_ID, notification(token, timeoutMs, silent))
             } else {
-                manager.notify(token, PROMPT_NOTICE_ID, notification(token))
+                manager.notify(token, PROMPT_NOTICE_ID, notification(token, silent = silent))
             }
         }.isSuccess
+    }
+
+    fun isPosted(token: String): Boolean {
+        if (handoff) return false
+        val posted = runCatching { manager.activeNotifications }.getOrNull() ?: return false
+        return posted.any {
+            it.id == PROMPT_NOTICE_ID &&
+                it.tag == token &&
+                it.notification.channelId == channel
+        }
     }
 
     fun release(token: String) {
@@ -153,6 +169,60 @@ internal class PromptNotifications(
     }
 }
 
+internal data class PromptNoticeSessionScope(
+    val storageKey: String,
+    val chatAuthGeneration: Int,
+    val gatewayAuthGeneration: Long,
+)
+
+internal object PromptNoticeSessionRegistry {
+    data class Binding(
+        val queue: PromptNoticeQueue,
+        val rebound: Boolean,
+    )
+
+    private var activeScope: PromptNoticeSessionScope? = null
+    private var activeQueue: PromptNoticeQueue? = null
+
+    fun acquireOrRebind(
+        scope: PromptNoticeSessionScope,
+        publish: (String, PrivatePromptNotice) -> Boolean,
+        cancel: (String) -> Unit,
+    ): Binding {
+        val replaced: PromptNoticeQueue?
+        val binding =
+            synchronized(this) {
+                val existing = activeQueue
+                if (existing != null && activeScope == scope) {
+                    existing.rebind(publish, cancel)
+                    replaced = null
+                    Binding(existing, rebound = true)
+                } else {
+                    replaced = existing
+                    val created = PromptNoticeQueue(publish, cancel)
+                    activeScope = scope
+                    activeQueue = created
+                    Binding(created, rebound = false)
+                }
+            }
+        replaced?.clear()
+        return binding
+    }
+
+    fun clear(scope: PromptNoticeSessionScope? = null): Boolean {
+        val removed =
+            synchronized(this) {
+                if (scope != null && activeScope != scope) return false
+                val existing = activeQueue
+                activeQueue = null
+                activeScope = null
+                existing
+            }
+        removed?.clear()
+        return true
+    }
+}
+
 internal fun Context.promptNoticePrefs(account: DashboardAccount) =
     applicationContext.accountPreferences("private_prompt_notices", account.storage.key)
 
@@ -169,7 +239,10 @@ internal fun Context.setPromptNoticesEnabled(
     if (enabled && !notificationAvailable(this, channel)) return false
     val saved = promptNoticePrefs(account).commitOrRestore(mapOf(ENABLED to enabled))
     if (saved) {
-        if (!enabled) PromptNotifications(this, channel).clearOrphans()
+        if (!enabled) {
+            PromptNoticeSessionRegistry.clear()
+            PromptNotifications(this, channel).clearOrphans()
+        }
         PushRelayCoordinator.refreshFlags(this, account)
     }
     return saved
@@ -255,10 +328,15 @@ internal fun BindPromptNotifications(
     val generation = state.authGeneration
     DisposableEffect(activity, account, state, generation, enabled, markers, openings) {
         val system = PromptNotifications(activity)
-        system.clearOrphans()
-        if (!enabled) return@DisposableEffect onDispose {}
+        val appSystem = PromptNotifications(activity.applicationContext)
+        if (!enabled) {
+            PromptNoticeSessionRegistry.clear()
+            system.clearOrphans()
+            return@DisposableEffect onDispose {}
+        }
         val gateway = account.api.nativeGateway
         val auth = gateway.authenticationGeneration
+        val scopeKey = PromptNoticeSessionScope(account.storage.key, generation, auth)
         var stopped = false
         var opening: Job? = null
 
@@ -292,17 +370,23 @@ internal fun BindPromptNotifications(
                     .filter { it.startsWith("clarify:") }
                     .asReversed()
             }
-        val queue =
-            PromptNoticeQueue({ token, request ->
-                if (!valid() || !account.permitsNotice(activity, request.profile)) {
-                    false
-                } else if (PushRelayStore(activity).enabled(account, request.profile) != null) {
-                    RelayJobs.request(activity, urgent = true)
-                    false
-                } else {
-                    system.publish(token)
-                }
-            }, system::cancel)
+        val publishNotice: (String, PrivatePromptNotice) -> Boolean = { token, request ->
+            if (!valid() ||
+                !notificationAvailable(activity, PROMPT_NOTICE_CHANNEL) ||
+                !account.permitsNotice(activity, request.profile)
+            ) {
+                false
+            } else if (PushRelayStore(activity).enabled(account, request.profile) != null) {
+                RelayJobs.request(activity, urgent = true)
+                false
+            } else {
+                system.publish(token)
+            }
+        }
+        val binding = PromptNoticeSessionRegistry.acquireOrRebind(scopeKey, publishNotice, system::cancel)
+        val queue = binding.queue
+        if (!binding.rebound) system.clearOrphans()
+        var needsRestore = binding.rebound
         val observe =
             scope.launch {
                 combine(
@@ -310,10 +394,41 @@ internal fun BindPromptNotifications(
                     activity.lifecycle.currentStateFlow
                         .map { !it.isAtLeast(Lifecycle.State.STARTED) }
                         .distinctUntilChanged(),
-                ) { active, background -> active to background }
-                    .collect { (active, background) ->
-                        queue.refresh(active, background && valid())
+                    snapshotFlow {
+                        SessionBubbleHost.current
+                            ?.takeIf { it.isAvailable() }
+                            ?.session
+                            ?.key
+                            ?.let(::setOf)
+                            ?: emptySet()
+                    }.distinctUntilChanged(),
+                ) { active, background, visibleSessions ->
+                    Triple(active, background, visibleSessions)
+                }.collect { (active, background, visibleSessions) ->
+                    val isValid = valid()
+                    val canNotify = isValid && notificationAvailable(activity, PROMPT_NOTICE_CHANNEL)
+                    val itemBg = background && isValid
+                    if (needsRestore) {
+                        needsRestore = false
+                        queue.restoreMissingVisible(
+                            now = active,
+                            background = itemBg,
+                            visibleSessionKeys = visibleSessions,
+                            canNotify = canNotify,
+                            isStillPosted = system::isPosted,
+                            republishSilent = { token, request ->
+                                if (!canNotify || !account.permitsNotice(activity, request.profile)) {
+                                    false
+                                } else if (PushRelayStore(activity).enabled(account, request.profile) != null) {
+                                    false
+                                } else {
+                                    system.publish(token, silent = true)
+                                }
+                            },
+                        )
                     }
+                    queue.refresh(active, itemBg, visibleSessions, canNotify)
+                }
             }
         val listener =
             Consumer<Intent> { intent ->
@@ -361,20 +476,30 @@ internal fun BindPromptNotifications(
                     }
             }
 
-        fun stop() {
-            stopped = true
-            releaseViewer()
-            opening?.cancel()
-            observe.cancel()
-            activity.removeOnNewIntentListener(listener)
-            queue.clear()
+        fun stop(clearSession: Boolean) {
+            if (!stopped) {
+                stopped = true
+                releaseViewer()
+                opening?.cancel()
+                observe.cancel()
+                activity.removeOnNewIntentListener(listener)
+            }
+            if (clearSession) {
+                if (PromptNoticeSessionRegistry.clear(scopeKey)) {
+                    appSystem.clearOrphans()
+                }
+            } else {
+                queue.rebind(publish = { _, _ -> false }, cancel = appSystem::cancel)
+            }
         }
-        val detach = account.attachView(::stop)
+        val detach = account.attachView { stop(clearSession = true) }
         activity.intent?.let(listener::accept)
         activity.addOnNewIntentListener(listener)
         onDispose {
             detach()
-            stop()
+            val keepForRecreate =
+                valid() && (activity.isChangingConfigurations || (!activity.isFinishing && !activity.isDestroyed))
+            stop(clearSession = !keepForRecreate)
         }
     }
 }
