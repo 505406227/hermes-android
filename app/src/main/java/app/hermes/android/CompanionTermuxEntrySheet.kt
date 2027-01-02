@@ -78,7 +78,7 @@ private fun localizedTermuxRejection(
         },
     )
 
-private fun localizedTermuxLaunchResult(
+internal fun localizedTermuxLaunchResult(
     result: TermuxRunCommandDispatchResult,
     resources: Resources,
 ): Pair<String, HermesBadgeTone> =
@@ -87,7 +87,7 @@ private fun localizedTermuxLaunchResult(
             resources.getString(
                 R.string.termux_launch_result_dispatched,
                 formatTermuxGatewayCommand(result.action),
-            ) to HermesBadgeTone.Success
+            ) to HermesBadgeTone.Neutral
         is TermuxRunCommandDispatchResult.Denied ->
             resources.getString(R.string.termux_launch_result_denied, result.reason.name) to HermesBadgeTone.Danger
         is TermuxRunCommandDispatchResult.InvalidEndpoint ->
