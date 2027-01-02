@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.os.Process
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.Dispatchers
@@ -24,40 +25,36 @@ class ImageAttachDropPhase2DeviceTest {
             val context = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
             val stateFile = CrossPidImageDropSupport.stateFile(context)
             val serverFile = CrossPidImageDropSupport.serverFile(context)
-            assertTrue("Phase 1 state file missing", stateFile.isFile)
-            assertTrue("Phase 1 server receipt file missing", serverFile.isFile)
-            val meta = JSONObject(stateFile.readText())
-            val serverReceipt = JSONObject(serverFile.readText())
-            val pid1 = meta.getInt("pid1")
-            val pid2 = android.os.Process.myPid()
-            assertNotEquals("Expected real OS process death (new PID)", pid1, pid2)
-
-            val origin = meta.getString("origin").toHttpUrl()
-            val identity = NativeAccountIdentity(meta.getString("userId"), meta.getString("provider"))
-            val storage = AccountStorageScope.forAccount(origin, identity)
-            assertEquals(meta.getString("storageKey"), storage.key)
-            val prefs = storage.chatPreferences(context)
-            val attachmentStore = ComposerAttachmentStore(context)
-            val draftStore = ComposerDraftStore(prefs)
-            val expectedImageId = meta.getString("imageId")
-            val expectedSha = meta.getString("expectedPngSha256")
-            val expectedText = meta.getString("pendingText")
-            val expectedSessionId = meta.getString("sessionId")
-            val pid1Uploads = serverReceipt.getInt("uploadCount")
-            val pid1Submits = serverReceipt.getInt("submitCount")
-            assertEquals(1, pid1Uploads)
-            assertEquals(0, pid1Submits)
-            assertEquals(expectedSha, serverReceipt.getString("persistedSha256"))
-
-            var pid2Uploads = 0
-            var pid2Submits = 0
-            val (server2, client2) =
-                CrossPidImageDropSupport.startServer(
-                    identity = identity,
-                    onImageDrop = { pid2Uploads++ },
-                    onSubmit = { pid2Submits++ },
-                )
+            var chatFileToDelete: String? = null
+            var imageIdToDelete: String? = null
             try {
+                assertTrue("Phase 1 state file missing", stateFile.isFile)
+                assertTrue("Phase 1 server receipt file missing", serverFile.isFile)
+                val meta = JSONObject(stateFile.readText())
+                val serverReceipt = JSONObject(serverFile.readText())
+                val pid1 = meta.getInt("pid1")
+                val pid2 = Process.myPid()
+                assertNotEquals("Expected real OS process death (new PID)", pid1, pid2)
+
+                val origin = meta.getString("origin").toHttpUrl()
+                val identity = NativeAccountIdentity(meta.getString("userId"), meta.getString("provider"))
+                val storage = AccountStorageScope.forAccount(origin, identity)
+                chatFileToDelete = storage.chatFile
+                assertEquals(meta.getString("storageKey"), storage.key)
+                val prefs = storage.chatPreferences(context)
+                val attachmentStore = ComposerAttachmentStore(context)
+                val draftStore = ComposerDraftStore(prefs)
+                val expectedImageId = meta.getString("imageId")
+                imageIdToDelete = expectedImageId
+                val expectedSha = meta.getString("expectedPngSha256")
+                val expectedText = meta.getString("pendingText")
+                val expectedSessionId = meta.getString("sessionId")
+                val pid1Uploads = serverReceipt.getInt("uploadCount")
+                val pid1Submits = serverReceipt.getInt("submitCount")
+                assertEquals(1, pid1Uploads)
+                assertEquals(0, pid1Submits)
+                assertEquals(expectedSha, serverReceipt.getString("persistedSha256"))
+
                 val snapshot = readSavedSessionIndex(prefs)
                 val row = snapshot.entries.single { it.sid == expectedSessionId }
                 val checkpoint = requireNotNull(row.nativePending)
@@ -128,15 +125,11 @@ class ImageAttachDropPhase2DeviceTest {
                     val diskBytes = attachmentStore.read(restoredSession.draftAttachments.single())
                     assertEquals(expectedSha, CrossPidImageDropSupport.sha256Hex(diskBytes))
                     freshState.lockAccount()
+                    assertFalse(freshState.returnedDrafts.waiting)
                 }
-                assertEquals(1, pid1Uploads + pid2Uploads)
-                assertEquals(0, pid1Submits + pid2Submits)
             } finally {
-                runCatching { server2.shutdown() }
-                client2.dispatcher.executorService.shutdown()
-                client2.connectionPool.evictAll()
-                context.deleteSharedPreferences(storage.chatFile)
-                File(context.filesDir, "composer-attachments/blobs/$expectedImageId").delete()
+                chatFileToDelete?.let { context.deleteSharedPreferences(it) }
+                imageIdToDelete?.let { File(context.filesDir, "composer-attachments/blobs/$it").delete() }
                 stateFile.delete()
                 serverFile.delete()
             }

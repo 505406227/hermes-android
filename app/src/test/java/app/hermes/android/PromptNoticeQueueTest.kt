@@ -833,7 +833,13 @@ class PromptNoticeQueueTest {
         bgQueue.refresh(active(), background = true, freshRequestKeys = freshKeys())
         assertEquals(1, firstPublished.size)
         val freshToken = firstPublished.single()
-        assertEquals("fresh-bg", bgQueue.captureTap(freshToken)?.notice?.target?.sessionKey)
+        val freshKey =
+            bgQueue
+                .captureTap(freshToken)
+                ?.notice
+                ?.target
+                ?.sessionKey
+        assertEquals("fresh-bg", freshKey)
         // Old baseline never rang yet remains discoverable in active().
         assertTrue(active().any { it.target.sessionKey == "old-base" })
         // Subsequent refresh never replays either request.
@@ -887,7 +893,13 @@ class PromptNoticeQueueTest {
             freshRequestKeys = fresh2(),
         )
         assertEquals(1, fgPublished.size)
-        assertEquals("fresh-fg", fgQueue.captureTap(fgPublished.single())?.notice?.target?.sessionKey)
+        val fgKey =
+            fgQueue
+                .captureTap(fgPublished.single())
+                ?.notice
+                ?.target
+                ?.sessionKey
+        assertEquals("fresh-fg", fgKey)
 
         // Muted on first non-empty frame suppresses and never replays when re-enabled.
         val mutedPub = mutableListOf<String>()

@@ -252,13 +252,14 @@ class ImageAttachDropPhase1DeviceTest {
             val identity = NativeAccountIdentity(UUID.randomUUID().toString(), "test")
             val serverUploads = AtomicInteger(0)
             val serverSubmits = AtomicInteger(0)
+            val receivedDigest = java.util.concurrent.atomic.AtomicReference("")
             val (server, client) =
                 CrossPidImageDropSupport.startServer(
                     identity = identity,
                     onImageDrop = { b64 ->
                         val decoded = Base64.getDecoder().decode(b64)
                         val digest = CrossPidImageDropSupport.sha256Hex(decoded)
-                        assertEquals(expectedSha, digest)
+                        receivedDigest.set(digest)
                         val count = serverUploads.incrementAndGet()
                         val receipt =
                             JSONObject()
@@ -278,7 +279,13 @@ class ImageAttachDropPhase1DeviceTest {
                         CrossPidImageDropSupport.serverFile(context).writeText(receipt)
                     },
                 )
-            val origin = okhttp3.HttpUrl.Builder().scheme("https").host("127.0.0.1").port(server.port).build()
+            val origin =
+                okhttp3.HttpUrl
+                    .Builder()
+                    .scheme("https")
+                    .host("127.0.0.1")
+                    .port(server.port)
+                    .build()
             val api =
                 Api(
                     origin,
@@ -343,6 +350,7 @@ class ImageAttachDropPhase1DeviceTest {
                 assertFalse(saved.maybeAccepted)
                 assertEquals(1, serverUploads.get())
                 assertEquals(0, serverSubmits.get())
+                assertEquals(expectedSha, receivedDigest.get())
                 assertTrue(CrossPidImageDropSupport.serverFile(context).isFile)
 
                 val state =
@@ -353,17 +361,14 @@ class ImageAttachDropPhase1DeviceTest {
                         .put("provider", identity.provider)
                         .put("storageKey", storage.key)
                         .put("sessionId", CrossPidImageDropSupport.SESSION_ID)
-                        .put("submissionId", CrossPidImageDropSupport.SUBMISSION_ID)
                         .put("pendingText", CrossPidImageDropSupport.PENDING_TEXT)
                         .put("imageId", image.id)
                         .put("expectedPngSha256", expectedSha)
-                        .put("serverUploadCount", serverUploads.get())
-                        .put("serverSubmitCount", serverSubmits.get())
                         .toString()
                 CrossPidImageDropSupport.stateFile(context).writeText(state)
             } finally {
                 connection.close()
-                runCatching { server.shutdown() }
+                runCatching { server.shutdown() }.getOrNull()
                 client.dispatcher.executorService.shutdown()
                 client.connectionPool.evictAll()
             }

@@ -1338,7 +1338,8 @@ internal class NativeTurnStream(
         val events = reply.optJSONArray("events") ?: return null
         for (index in 0 until events.length()) {
             val params = events.optJSONObject(index) ?: continue
-            apply(turn, attached.sessionId, NativeEvent.read(params), onSubagentEvent)?.let { return it }
+            applyEvent(turn, attached.sessionId, NativeEvent.read(params), onSubagentEvent, null, fromReplay = true)
+                ?.let { return it }
         }
         restoreBatches(connection, attached.sessionId, turn, reply)
         return null
@@ -1349,7 +1350,7 @@ internal class NativeTurnStream(
         sessionId: String,
         event: NativeEvent,
         onSubagentEvent: (NativeEvent) -> Unit = {},
-    ): NativeCompletion? = applyEvent(turn, sessionId, event, onSubagentEvent, null)
+    ): NativeCompletion? = applyEvent(turn, sessionId, event, onSubagentEvent, null, fromReplay = true)
 
     private fun applyEvent(
         turn: LiveTurn,
@@ -1357,6 +1358,7 @@ internal class NativeTurnStream(
         event: NativeEvent,
         onSubagentEvent: (NativeEvent) -> Unit,
         onPromptChanged: (() -> Unit)?,
+        fromReplay: Boolean = false,
     ): NativeCompletion? {
         if (event.sessionId != sessionId || event.epoch != epoch || event.seq <= sequence) return null
         sequence = event.seq
@@ -1384,7 +1386,12 @@ internal class NativeTurnStream(
                 (event.generation == null || event.generation == execution)
             ) {
                 val previous = turn.parts
-                applyPrompt(turn, event.type, event.payload)
+                val markFresh =
+                    !fromReplay ||
+                        promptSnapshot?.let { (owner, cursor) ->
+                            event.epoch == owner && event.seq > cursor
+                        } == true
+                applyPrompt(turn, event.type, event.payload, markFresh = markFresh)
                 // A local deadline may expire a different card. Only the server change is progress.
                 if (turn.parts !== previous) onPromptChanged?.invoke()
                 turn.expirePrompts()
@@ -1506,9 +1513,10 @@ internal class NativeTurnStream(
         turn: LiveTurn,
         type: String,
         payload: JSONObject,
+        markFresh: Boolean = false,
     ) {
         when (type) {
-            "approval.request" -> showApproval(turn, payload)
+            "approval.request" -> showApproval(turn, payload, markFresh = markFresh)
             "approval.settled" -> {
                 val promptId = payload.clean("prompt_id")
                 if (turn.parts.any { it is Part.Approval && it.requestId == promptId && it.resolved == null }) {
@@ -1518,10 +1526,11 @@ internal class NativeTurnStream(
             "clarify.request" ->
                 nativeSingleClarification(payload)?.let { part ->
                     val isNew =
-                        !part.restored &&
+                        markFresh &&
+                            !part.restored &&
                             turn.parts.none { it is Part.Clarify && it.requestId == part.requestId }
-                    turn.showClarification(part)
                     if (isNew) turn.markLivePromptArrival("clarify:${part.requestId}")
+                    turn.showClarification(part)
                 }
             "clarify.settled" -> turn.resolveClarification(payload.clean("prompt_id"), "resolved")
         }
@@ -1559,8 +1568,8 @@ internal class NativeTurnStream(
         val execution = ownedPromptGeneration() ?: return
         if (request.sessionId != sessionId) return
         val isNew = turn.parts.none { it is Part.Clarify && it.requestId == request.prompt.requestId }
-        turn.showClarification(request.prompt)
         if (isNew) turn.markLivePromptArrival("clarify:${request.prompt.requestId}")
+        turn.showClarification(request.prompt)
         if (turn.parts.filterIsInstance<Part.Clarify>().any { it.requestId == request.prompt.requestId && it.resolved == null }) {
             connection.bindClarificationBatch(request.prompt.requestId, sessionId, execution)
         }
@@ -1669,12 +1678,15 @@ internal class NativeTurnStream(
     private fun showApproval(
         turn: LiveTurn,
         payload: JSONObject,
+        markFresh: Boolean = false,
     ) {
         if (payload.executionGeneration() != generation) return
         nativeApproval(payload)?.let { approval ->
-            val isNew = turn.parts.none { it is Part.Approval && it.requestId == approval.requestId }
-            turn.addApproval(approval)
+            val isNew =
+                markFresh &&
+                    turn.parts.none { it is Part.Approval && it.requestId == approval.requestId }
             if (isNew) turn.markLivePromptArrival("approval:${approval.requestId}")
+            turn.addApproval(approval)
         }
         turn.waitingApproval = turn.parts.any { it is Part.Approval && it.resolved == null }
     }

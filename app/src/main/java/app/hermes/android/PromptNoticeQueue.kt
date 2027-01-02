@@ -24,6 +24,26 @@ internal fun PrivatePromptNotice.sameRecreateIdentity(other: PrivatePromptNotice
 
 private fun PrivatePromptNotice.isReattaching(revs: Map<String, Long>) = revs[target.sessionKey] == accessRevision
 
+private inline fun forEachEligiblePromptRequest(
+    sessions: Collection<SessionState>,
+    allowed: (String?) -> Boolean,
+    denied: (String?, String?) -> Boolean,
+    hasRead: (String) -> Boolean,
+    block: (SessionState, LiveTurn, String, String, MessageRequest) -> Unit,
+) {
+    for (session in sessions) {
+        val turn = session.pendingInboxTurn(denied, allowed) ?: continue
+        if (session.blocksPromptResponses(turn)) continue
+        val profile = session.botProfile?.takeIf(nativeProfileName::matches) ?: continue
+        val id = session.sessionId?.takeIf(String::isNotBlank) ?: continue
+        if (session.placeholderSid || isExternalChannelSource(session.sourceChannel)) continue
+        for (request in session.messageRequests()) {
+            if (hasRead(request.key)) continue
+            block(session, turn, profile, id, request)
+        }
+    }
+}
+
 internal fun privatePromptNotices(
     sessions: Collection<SessionState>,
     allowed: (String?) -> Boolean,
@@ -32,17 +52,9 @@ internal fun privatePromptNotices(
     route: (String) -> PhoneProfileAccess? = { null },
 ): Set<PrivatePromptNotice> =
     buildSet {
-        for (session in sessions) {
-            val turn = session.pendingInboxTurn(denied, allowed) ?: continue
-            if (session.blocksPromptResponses(turn)) continue
-            val profile = session.botProfile?.takeIf(nativeProfileName::matches) ?: continue
-            val id = session.sessionId?.takeIf(String::isNotBlank) ?: continue
-            if (session.placeholderSid || isExternalChannelSource(session.sourceChannel)) continue
-            for (request in session.messageRequests()) {
-                if (hasRead(request.key)) continue
-                val target = InboxTarget.Prompt(session.key, turn.startedAt, request.section)
-                add(PrivatePromptNotice(profile, id, target, request.key, session.accessRevision, route(profile)))
-            }
+        forEachEligiblePromptRequest(sessions, allowed, denied, hasRead) { session, turn, profile, id, request ->
+            val target = InboxTarget.Prompt(session.key, turn.startedAt, request.section)
+            add(PrivatePromptNotice(profile, id, target, request.key, session.accessRevision, route(profile)))
         }
     }
 
@@ -54,17 +66,9 @@ internal fun freshPrivatePromptKeys(
     observedSinceSeq: Long,
 ): Set<String> =
     buildSet {
-        for (session in sessions) {
-            val turn = session.pendingInboxTurn(denied, allowed) ?: continue
-            if (session.blocksPromptResponses(turn)) continue
-            val profile = session.botProfile?.takeIf(nativeProfileName::matches) ?: continue
-            val id = session.sessionId?.takeIf(String::isNotBlank) ?: continue
-            if (session.placeholderSid || isExternalChannelSource(session.sourceChannel)) continue
-            for (request in session.messageRequests()) {
-                if (hasRead(request.key)) continue
-                val arrivalSeq = turn.livePromptArrivals[request.section] ?: continue
-                if (arrivalSeq > observedSinceSeq) add(request.key)
-            }
+        forEachEligiblePromptRequest(sessions, allowed, denied, hasRead) { _, turn, _, _, request ->
+            val arrivalSeq = turn.livePromptArrivals[request.section] ?: return@forEachEligiblePromptRequest
+            if (arrivalSeq > observedSinceSeq) add(request.key)
         }
     }
 
