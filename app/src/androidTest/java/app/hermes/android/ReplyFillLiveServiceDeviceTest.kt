@@ -137,10 +137,11 @@ class ReplyFillLiveServiceDeviceTest {
         var failure: Throwable? = null
 
         fun record(t: Throwable) {
-            if (failure == null) {
+            val current = failure
+            if (current == null) {
                 failure = t
             } else {
-                failure?.addSuppressed(t)
+                current.addSuppressed(t)
             }
         }
 
