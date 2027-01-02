@@ -741,7 +741,7 @@ private fun JSONObject.optNonNegLong(vararg keys: String): Long? {
     for (key in keys) {
         val value =
             nativeInteger(key)?.takeIf { it >= 0L }
-                ?: (opt(key) as? Double)?.takeIf { it.isFinite() && it >= 0.0 }?.toLong()
+                ?: (opt(key) as? Double)?.takeIf { it.isFinite() && it >= 0.0 && it < Long.MAX_VALUE.toDouble() }?.toLong()
         if (value != null) return value
     }
     return null
@@ -1278,12 +1278,12 @@ internal fun parseSessionLiveMetrics(json: JSONObject): SessionLiveMetrics {
         cacheReadTokens = cacheRead,
         reasoningTokens = reasoning,
         cacheHitRate = computeCacheHitRate(input, cacheRead, explicitHit),
-        estimatedCostUsd = json.optNonNegDouble("estimated_cost", "estimated_cost_usd"),
-        actualCostUsd = json.optNonNegDouble("actual_cost", "actual_cost_usd", "settled_cost"),
+        estimatedCostUsd = json.optNonNegDouble("estimated_cost", "estimated_cost_usd", "cost_usd"),
+        actualCostUsd = json.optNonNegDouble("actual_cost", "actual_cost_usd", "settled_cost", "settled_cost_usd"),
         contextUsedTokens = json.optNonNegLong("context_used_tokens", "context_tokens", "used_tokens"),
         contextWindowTokens = json.optNonNegLong("context_window_tokens", "context_window", "max_tokens"),
         contextEstimated = json.opt("context_estimated") == true,
-        tokensPerSecond = json.optNonNegDouble("tokens_per_second", "generation_speed", "tok_per_sec"),
+        tokensPerSecond = json.optNonNegDouble("tokens_per_second", "tokens_per_s", "generation_speed", "tok_per_sec"),
     )
 }
 

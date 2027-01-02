@@ -792,6 +792,7 @@ internal fun projectContextBreakdownAndStats(
                 else -> null
             }
         }
+    val liveMetrics = stats?.let(::parseSessionLiveMetrics)
     return SessionContextSummary(
         usedTokens = used,
         maxTokens = max,
@@ -804,6 +805,7 @@ internal fun projectContextBreakdownAndStats(
         promptCacheWarmUntilEpochSec = warmUntil,
         usageKnown = measured != null,
         estimated = breakdown?.opt("context_estimated") == true,
+        liveMetrics = liveMetrics,
     )
 }
 

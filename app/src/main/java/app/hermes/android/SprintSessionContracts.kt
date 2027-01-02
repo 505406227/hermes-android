@@ -105,6 +105,7 @@ internal data class SessionContextSummary(
     val promptCacheWarmUntilEpochSec: Long? = null,
     val usageKnown: Boolean = true,
     val estimated: Boolean = false,
+    val liveMetrics: SessionLiveMetrics? = null,
 )
 
 @Immutable
