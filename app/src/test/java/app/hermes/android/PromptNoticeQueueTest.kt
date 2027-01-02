@@ -394,7 +394,7 @@ class PromptNoticeQueueTest {
             assertEquals(1, reboundPublished.size)
             val secondToken = reboundPublished.single()
             second.queue.refresh(emptySet(), background = true)
-            assertEquals(listOf(secondToken), reboundCancelled)
+            assertEquals(listOf(originalToken, secondToken), reboundCancelled)
             assertNull(second.queue.take(secondToken, setOf(next)))
         } finally {
             PromptNoticeSessionRegistry.clear()
@@ -472,6 +472,123 @@ class PromptNoticeQueueTest {
             // Clearing a stale scope does not clear the newly active scope.
             assertFalse(PromptNoticeSessionRegistry.clear(scopeA))
             assertTrue(PromptNoticeSessionRegistry.clear(scopeB))
+        } finally {
+            PromptNoticeSessionRegistry.clear()
+        }
+    }
+
+    @Test fun coldRecreateNotReadyReattachSameIdReplayDismissNullCheckAndOwnerGuard() {
+        val cancelled = mutableListOf<String>()
+        val scope = PromptNoticeSessionScope("acct-r", chatAuthGeneration = 0, gatewayAuthGeneration = 5L)
+        PromptNoticeSessionRegistry.clear()
+        try {
+            val firstPublished = mutableListOf<String>()
+            val first =
+                PromptNoticeSessionRegistry.acquireOrRebind(
+                    scope,
+                    publish = { token, _ -> firstPublished.add(token) },
+                    cancel = { cancelled.add(it) },
+                )
+            first.queue.refresh(emptySet(), background = true)
+            first.queue.refresh(setOf(approval), background = true)
+            val originalToken = firstPublished.single()
+
+            // Cold recreate emits empty pending() before directory/session restore finishes: keep token.
+            val second =
+                PromptNoticeSessionRegistry.acquireOrRebind(
+                    scope,
+                    publish = { _, _ -> error("must not loudly republish on recreate") },
+                    cancel = { cancelled.add(it) },
+                )
+            assertTrue(second.rebound)
+            second.queue.restoreMissingVisible(
+                now = emptySet(),
+                background = true,
+                canNotify = true,
+                snapshotReady = false,
+                isStillPosted = { error("must not probe before ready") },
+                republishSilent = { _, _ -> error("must not republish before ready") },
+            )
+            second.queue.refresh(emptySet(), background = true, canNotify = true, snapshotReady = false)
+            assertTrue(cancelled.isEmpty())
+            assertTrue(second.queue.hasPosted(originalToken))
+
+            // Stale binding cannot unbind or clear the newer active binding for the same scope.
+            assertFalse(PromptNoticeSessionRegistry.unbind(scope, first.bindingId) { error("stale unbind") })
+            assertFalse(PromptNoticeSessionRegistry.clear(scope, first.bindingId))
+            assertTrue(second.queue.hasPosted(originalToken))
+
+            // Session still reattaching keeps token alive even after snapshotReady turns true.
+            val reattaching = setOf(approval.target.sessionKey)
+            second.queue.restoreMissingVisible(
+                now = emptySet(),
+                background = true,
+                snapshotReady = true,
+                reattachingSessionKeys = reattaching,
+                isStillPosted = { true },
+                republishSilent = { _, _ -> error("must not republish while reattaching") },
+            )
+            assertTrue(cancelled.isEmpty())
+            assertTrue(second.queue.hasPosted(originalToken))
+            assertTrue(second.queue.hasPostedForAny(reattaching))
+
+            // isStillPosted returning null skips republish without cancelling or clobbering posted.
+            second.queue.restoreMissingVisible(
+                now = setOf(approval),
+                background = true,
+                snapshotReady = true,
+                isStillPosted = { null },
+                republishSilent = { _, _ -> error("must not republish on unknown notification state") },
+            )
+            assertTrue(cancelled.isEmpty())
+            assertTrue(second.queue.hasPosted(originalToken))
+
+            // Same-ID replay with refreshed startedAt swaps silently without audible alert.
+            val replayed = approval.copy(target = approval.target.copy(startedAt = 999L))
+            val silentTokens = mutableListOf<String>()
+            second.queue.restoreMissingVisible(
+                now = setOf(replayed),
+                background = true,
+                snapshotReady = true,
+                isStillPosted = { true },
+                republishSilent = { token, notice ->
+                    assertEquals(replayed, notice)
+                    silentTokens.add(token)
+                    true
+                },
+            )
+            assertEquals(listOf(originalToken), cancelled)
+            assertEquals(1, silentTokens.size)
+            val replayedToken = silentTokens.single()
+            assertTrue(second.queue.hasPosted(replayedToken))
+
+            // User-dismissed token is never re-posted on subsequent recreate.
+            second.queue.markDismissed(replayedToken)
+            assertFalse(second.queue.hasPosted(replayedToken))
+            second.queue.restoreMissingVisible(
+                now = setOf(replayed),
+                background = true,
+                snapshotReady = true,
+                isStillPosted = { false },
+                republishSilent = { _, _ -> error("dismissed alert must not repost") },
+            )
+
+            // Mute/revoke during not-ready recreate still cancels immediately.
+            val mutePublished = mutableListOf<String>()
+            val muteCancelled = mutableListOf<String>()
+            val muteQueue = PromptNoticeQueue({ t, _ -> mutePublished.add(t) }, { muteCancelled.add(it) })
+            muteQueue.refresh(emptySet(), background = true)
+            muteQueue.refresh(setOf(clarify), background = true)
+            muteQueue.restoreMissingVisible(
+                now = emptySet(),
+                background = true,
+                canNotify = false,
+                snapshotReady = false,
+                isStillPosted = { true },
+                republishSilent = { _, _ -> true },
+            )
+            assertEquals(mutePublished, muteCancelled)
+            assertFalse(muteQueue.hasPosted(mutePublished.single()))
         } finally {
             PromptNoticeSessionRegistry.clear()
         }

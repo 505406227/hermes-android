@@ -1231,6 +1231,15 @@ internal fun rememberRootResultAndInboxHost(
         },
         denied = taskAccess::sessionHidden,
         snapshot = resultAccess::localSnapshot,
+        snapshotReady = {
+            (profiles.directoryVerified && state.restored && state.queueRestoreReady) ||
+                profiles.directoryDenied
+        },
+        reattachingSessionKeys = {
+            (state.sessions.values + state.composer)
+                .filter { it.live == null && (it.nativePending != null || it.observedNative != null) }
+                .mapTo(mutableSetOf()) { it.key }
+        },
     ) { target, captured ->
         val thread = taskAccess.session(target.sessionKey)
         if (thread != null && captured.matches(thread)) {

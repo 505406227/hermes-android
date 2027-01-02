@@ -1207,6 +1207,8 @@ internal class DashboardSessions(
         previous.lockViews()
         ComposerDraftStore(context, previous.storage).pauseUnauthorizedQueues(emptySet())
         account = null
+        PromptNoticeSessionRegistry.clear()
+        PromptNotifications(context).clearOrphans()
         MobileReminderNotifications.hide(context)
         PhoneAssist.stop()
         ListeningQueue.deactivate(previous.storage.key)

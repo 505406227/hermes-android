@@ -961,6 +961,7 @@ internal class SessionBubbleHost(
                 return
             }
         }
+        if (current === this) visibleSessionKey = session.key
         localeWatcher?.cancel()
         bubbleLocale = activity.localeManager.effectiveLocale.value
         localeWatcher =
@@ -1441,7 +1442,10 @@ internal class SessionBubbleHost(
 
     fun close() {
         promptVisit.leave()
-        if (current === this) current = null
+        if (current === this) {
+            visibleSessionKey = null
+            current = null
+        }
         editor = null
         shownInlineAction = null
         shownInlineTurn = null
@@ -1474,6 +1478,9 @@ internal class SessionBubbleHost(
 
     companion object {
         var current by mutableStateOf<SessionBubbleHost?>(null)
+            private set
+
+        var visibleSessionKey by mutableStateOf<String?>(null)
             private set
 
         fun editing(id: String?) = current?.takeIf { id != null && it.editor == id && it.isAvailable() }

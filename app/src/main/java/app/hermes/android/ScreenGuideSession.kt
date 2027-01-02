@@ -2147,30 +2147,60 @@ internal class ScreenGuideSession(
         val latest: PhoneFrame,
     )
 
+    private sealed interface GesturePointResolution {
+        class Resolved(
+            val gesture: ResolvedGesture,
+        ) : GesturePointResolution
+
+        class Rejected(
+            val reason: ScreenReadRejection,
+        ) : GesturePointResolution
+
+        data object Stale : GesturePointResolution
+
+        data object Restricted : GesturePointResolution
+    }
+
     private suspend fun resolveGesturePoint(
         view: PhoneComputerView,
         item: PhoneElement?,
         args: JSONObject,
-    ): ResolvedGesture? {
+    ): GesturePointResolution {
         val frame = view.frame
         if (item != null) {
-            if (!isSafeGestureElement(item)) return null
-            val latest = reader.read() ?: return null
-            if (!latest.sameWindow(frame)) return null
-            val idx = locateTargetElementIndex(item, latest.elements) ?: return null
+            if (!isSafeGestureElement(item)) return GesturePointResolution.Restricted
+            val latest =
+                when (val outcome = reader.readWithOutcome()) {
+                    is ScreenReadOutcome.Frame -> outcome.frame
+                    is ScreenReadOutcome.Rejected -> return GesturePointResolution.Rejected(outcome.reason)
+                }
+            if (!latest.sameWindow(frame)) return GesturePointResolution.Stale
+            val idx = locateTargetElementIndex(item, latest.elements) ?: return GesturePointResolution.Stale
             val matched = latest.elements[idx]
-            if (!isSafeGestureElement(matched)) return null
-            val box = matched.box() ?: return null
+            if (!isSafeGestureElement(matched)) return GesturePointResolution.Restricted
+            val box = matched.box() ?: return GesturePointResolution.Stale
             val px = box.left + box.width / 2
             val py = box.top + box.height / 2
-            return ResolvedGesture(px to py, box, latest.redactedBoxes, matched.label, matched.checkable, latest)
+            val gesture = ResolvedGesture(px to py, box, latest.redactedBoxes, matched.label, matched.checkable, latest)
+            return GesturePointResolution.Resolved(gesture)
         }
-        val pixels = view.pixels ?: return null
-        val x = args.nativeInteger("x")?.takeIf { it in 0L until pixels.width.toLong() }?.toInt() ?: return null
-        val y = args.nativeInteger("y")?.takeIf { it in 0L until pixels.height.toLong() }?.toInt() ?: return null
-        val (px, py) = pixels.fromImage(x, y) ?: return null
-        val resolved = resolvePointInView(view, px, py) ?: return null
-        return ResolvedGesture(px to py, resolved.box, frame.redactedBoxes, resolved.label, resolved.checkable, frame)
+        val pixels = view.pixels ?: return GesturePointResolution.Stale
+        val x = args.nativeInteger("x")?.takeIf { it in 0L until pixels.width.toLong() }?.toInt()
+            ?: return GesturePointResolution.Stale
+        val y = args.nativeInteger("y")?.takeIf { it in 0L until pixels.height.toLong() }?.toInt()
+            ?: return GesturePointResolution.Stale
+        val (px, py) = pixels.fromImage(x, y) ?: return GesturePointResolution.Stale
+        val resolved = resolvePointInView(view, px, py) ?: return GesturePointResolution.Stale
+        val gesture =
+            ResolvedGesture(
+                px to py,
+                resolved.box,
+                frame.redactedBoxes,
+                resolved.label,
+                resolved.checkable,
+                frame,
+            )
+        return GesturePointResolution.Resolved(gesture)
     }
 
     private suspend fun longClick(
@@ -2204,7 +2234,13 @@ internal class ScreenGuideSession(
             return submit(liveFrame, liveMatched, PhoneStep.LongClick, null)
         }
         if (item != null && !isSafeGestureElement(item)) return restricted()
-        val resolved = resolveGesturePoint(view, item, args) ?: return pausedOr(::stale)
+        val resolved =
+            when (val resolution = resolveGesturePoint(view, item, args)) {
+                is GesturePointResolution.Resolved -> resolution.gesture
+                is GesturePointResolution.Rejected -> return secondaryReadFailure(resolution.reason)
+                GesturePointResolution.Restricted -> return pausedOr(::restricted)
+                GesturePointResolution.Stale -> return pausedOr(::stale)
+            }
         val (px, py) = resolved.point
         val area = resolved.area
         val areaRect = area.rect()
@@ -2269,7 +2305,13 @@ internal class ScreenGuideSession(
     ): JSONObject {
         val frame = view.frame
         if (item != null && !isSafeGestureElement(item)) return restricted()
-        val resolved = resolveGesturePoint(view, item, args) ?: return pausedOr(::stale)
+        val resolved =
+            when (val resolution = resolveGesturePoint(view, item, args)) {
+                is GesturePointResolution.Resolved -> resolution.gesture
+                is GesturePointResolution.Rejected -> return secondaryReadFailure(resolution.reason)
+                GesturePointResolution.Restricted -> return pausedOr(::restricted)
+                GesturePointResolution.Stale -> return pausedOr(::stale)
+            }
         val (px, py) = resolved.point
         val area = resolved.area
         val areaRect = area.rect()

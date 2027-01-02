@@ -4,14 +4,17 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.net.Uri
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -20,6 +23,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.app.NotificationCompat
 import androidx.core.util.Consumer
 import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.CancellationException
@@ -27,13 +31,16 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 internal const val PROMPT_NOTICE_CHANNEL = "hermes_private_prompts"
 private const val PROMPT_NOTICE_ID = 710282
 private const val PROMPT_NOTICE_ACTION = "app.hermes.android.OPEN_PRIVATE_PROMPT"
+private const val PROMPT_NOTICE_DISMISSED_ACTION = "app.hermes.android.DISMISS_PRIVATE_PROMPT"
 private const val MOBILE_HANDOFF_NOTICE_ID = 710286
 private const val MOBILE_HANDOFF_NOTICE_ACTION = "app.hermes.android.OPEN_MOBILE_HANDOFF"
 private const val ENABLED = "enabled"
@@ -72,6 +79,22 @@ internal class PromptNotifications(
         return token.takeIf { data == uri(it) }
     }
 
+    private fun deleteIntent(token: String): Intent =
+        Intent(PROMPT_NOTICE_DISMISSED_ACTION)
+            .setPackage(app.packageName)
+            .setData(uri(token))
+
+    private fun deleteHandle(
+        token: String,
+        flag: Int,
+    ): PendingIntent? =
+        PendingIntent.getBroadcast(
+            app,
+            0,
+            deleteIntent(token),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT or flag,
+        )
+
     private fun handle(
         token: String,
         flag: Int,
@@ -88,7 +111,7 @@ internal class PromptNotifications(
         timeoutMs: Long = 0L,
         silent: Boolean = false,
     ): Notification =
-        Notification
+        NotificationCompat
             .Builder(app, channel)
             .setSmallIcon(R.drawable.ic_comment)
             .setContentTitle(app.getString(R.string.app_name))
@@ -103,8 +126,11 @@ internal class PromptNotifications(
                     setSilent(true)
                     setOnlyAlertOnce(true)
                 }
+                if (!handoff) {
+                    setDeleteIntent(checkNotNull(deleteHandle(token, PendingIntent.FLAG_CANCEL_CURRENT)))
+                }
             }.setContentIntent(checkNotNull(handle(token, PendingIntent.FLAG_CANCEL_CURRENT)))
-            .setVisibility(Notification.VISIBILITY_SECRET)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             .setAutoCancel(true)
             .build()
 
@@ -130,9 +156,9 @@ internal class PromptNotifications(
         }.isSuccess
     }
 
-    fun isPosted(token: String): Boolean {
+    fun isPosted(token: String): Boolean? {
         if (handoff) return false
-        val posted = runCatching { manager.activeNotifications }.getOrNull() ?: return false
+        val posted = runCatching { manager.activeNotifications }.getOrNull() ?: return null
         return posted.any {
             it.id == PROMPT_NOTICE_ID &&
                 it.tag == token &&
@@ -142,6 +168,7 @@ internal class PromptNotifications(
 
     fun release(token: String) {
         runCatching { handle(token, PendingIntent.FLAG_NO_CREATE)?.cancel() }
+        if (!handoff) runCatching { deleteHandle(token, PendingIntent.FLAG_NO_CREATE)?.cancel() }
     }
 
     fun cancel(token: String) {
@@ -169,6 +196,21 @@ internal class PromptNotifications(
     }
 }
 
+internal fun parseDismissedPromptToken(intent: Intent): String? {
+    if (intent.action != PROMPT_NOTICE_DISMISSED_ACTION) return null
+    val data = intent.data ?: return null
+    val token = data.pathSegments?.singleOrNull() ?: return null
+    if (runCatching { UUID.fromString(token).toString() }.getOrNull() != token) return null
+    val expected =
+        Uri
+            .Builder()
+            .scheme("hermes-prompt")
+            .authority("open")
+            .appendPath(token)
+            .build()
+    return token.takeIf { data == expected }
+}
+
 internal data class PromptNoticeSessionScope(
     val storageKey: String,
     val chatAuthGeneration: Int,
@@ -179,10 +221,44 @@ internal object PromptNoticeSessionRegistry {
     data class Binding(
         val queue: PromptNoticeQueue,
         val rebound: Boolean,
+        val bindingId: Long,
     )
 
     private var activeScope: PromptNoticeSessionScope? = null
     private var activeQueue: PromptNoticeQueue? = null
+    private var nextBindingId = 0L
+    private var activeBindingId = 0L
+    private var dismissReceiverRegistered = false
+
+    fun ensureDismissReceiver(context: Context) {
+        val app = context.applicationContext
+        synchronized(this) {
+            if (dismissReceiverRegistered) return
+            val filter =
+                IntentFilter(PROMPT_NOTICE_DISMISSED_ACTION).apply {
+                    addDataScheme("hermes-prompt")
+                }
+            val receiver =
+                object : BroadcastReceiver() {
+                    override fun onReceive(
+                        ctx: Context?,
+                        intent: Intent?,
+                    ) {
+                        intent?.let(::parseDismissedPromptToken)?.let(::markDismissed)
+                    }
+                }
+            val ok =
+                runCatching {
+                    app.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                }.isSuccess
+            if (ok) dismissReceiverRegistered = true
+        }
+    }
+
+    fun markDismissed(token: String) {
+        val queue = synchronized(this) { activeQueue }
+        queue?.markDismissed(token)
+    }
 
     fun acquireOrRebind(
         scope: PromptNoticeSessionScope,
@@ -192,30 +268,49 @@ internal object PromptNoticeSessionRegistry {
         val replaced: PromptNoticeQueue?
         val binding =
             synchronized(this) {
+                val id = ++nextBindingId
                 val existing = activeQueue
                 if (existing != null && activeScope == scope) {
                     existing.rebind(publish, cancel)
+                    activeBindingId = id
                     replaced = null
-                    Binding(existing, rebound = true)
+                    Binding(existing, rebound = true, bindingId = id)
                 } else {
                     replaced = existing
                     val created = PromptNoticeQueue(publish, cancel)
                     activeScope = scope
                     activeQueue = created
-                    Binding(created, rebound = false)
+                    activeBindingId = id
+                    Binding(created, rebound = false, bindingId = id)
                 }
             }
         replaced?.clear()
         return binding
     }
 
-    fun clear(scope: PromptNoticeSessionScope? = null): Boolean {
+    fun unbind(
+        scope: PromptNoticeSessionScope,
+        bindingId: Long,
+        detachedCancel: (String) -> Unit,
+    ): Boolean =
+        synchronized(this) {
+            if (activeScope != scope || activeBindingId != bindingId) return false
+            activeQueue?.rebind(publish = { _, _ -> false }, cancel = detachedCancel)
+            true
+        }
+
+    fun clear(
+        scope: PromptNoticeSessionScope? = null,
+        bindingId: Long? = null,
+    ): Boolean {
         val removed =
             synchronized(this) {
                 if (scope != null && activeScope != scope) return false
+                if (bindingId != null && activeBindingId != bindingId) return false
                 val existing = activeQueue
                 activeQueue = null
                 activeScope = null
+                activeBindingId = 0L
                 existing
             }
         removed?.clear()
@@ -315,14 +410,24 @@ internal fun BindPromptNotifications(
     allowed: (String?) -> Boolean,
     denied: (String?, String?) -> Boolean,
     snapshot: (SessionState) -> UnreadSnapshot,
+    snapshotReady: () -> Boolean = { true },
+    reattachingSessionKeys: () -> Set<String> = { emptySet() },
     onOpen: (InboxTarget.Prompt, ConversationReads.Entry) -> Unit,
 ) {
-    if (account == null) return
+    if (account == null) {
+        LaunchedEffect(activity) {
+            PromptNoticeSessionRegistry.clear()
+            PromptNotifications(activity).clearOrphans()
+        }
+        return
+    }
     val prefs = remember(account) { activity.promptNoticePrefs(account) }
     val enabled = rememberPromptNoticesEnabled(prefs)
     val scope = rememberCoroutineScope()
     val currentAllowed by rememberUpdatedState(allowed)
     val currentDenied by rememberUpdatedState(denied)
+    val currentSnapshotReady by rememberUpdatedState(snapshotReady)
+    val currentReattaching by rememberUpdatedState(reattachingSessionKeys)
     val capture by rememberUpdatedState(snapshot)
     val open by rememberUpdatedState(onOpen)
     val generation = state.authGeneration
@@ -334,6 +439,7 @@ internal fun BindPromptNotifications(
             system.clearOrphans()
             return@DisposableEffect onDispose {}
         }
+        PromptNoticeSessionRegistry.ensureDismissReceiver(activity)
         val gateway = account.api.nativeGateway
         val auth = gateway.authenticationGeneration
         val scopeKey = PromptNoticeSessionScope(account.storage.key, generation, auth)
@@ -395,26 +501,27 @@ internal fun BindPromptNotifications(
                         .map { !it.isAtLeast(Lifecycle.State.STARTED) }
                         .distinctUntilChanged(),
                     snapshotFlow {
-                        SessionBubbleHost.current
-                            ?.takeIf { it.isAvailable() }
-                            ?.session
-                            ?.key
+                        SessionBubbleHost.visibleSessionKey
+                            ?.takeIf { SessionBubbleHost.current?.isAvailable() == true }
                             ?.let(::setOf)
                             ?: emptySet()
                     }.distinctUntilChanged(),
-                ) { active, background, visibleSessions ->
-                    Triple(active, background, visibleSessions)
-                }.collect { (active, background, visibleSessions) ->
+                    snapshotFlow { currentSnapshotReady() }.distinctUntilChanged(),
+                    snapshotFlow { currentReattaching() }.distinctUntilChanged(),
+                ) { active, background, visibleSessions, ready, reattaching ->
+                    PromptObserveFrame(active, background, visibleSessions, ready, reattaching)
+                }.collect { (active, background, visibleSessions, ready, reattaching) ->
                     val isValid = valid()
                     val canNotify = isValid && notificationAvailable(activity, PROMPT_NOTICE_CHANNEL)
                     val itemBg = background && isValid
                     if (needsRestore) {
-                        needsRestore = false
                         queue.restoreMissingVisible(
                             now = active,
                             background = itemBg,
                             visibleSessionKeys = visibleSessions,
                             canNotify = canNotify,
+                            snapshotReady = ready,
+                            reattachingSessionKeys = reattaching,
                             isStillPosted = system::isPosted,
                             republishSilent = { token, request ->
                                 if (!canNotify || !account.permitsNotice(activity, request.profile)) {
@@ -426,32 +533,58 @@ internal fun BindPromptNotifications(
                                 }
                             },
                         )
+                        if (ready && !queue.hasPostedForAny(reattaching)) needsRestore = false
                     }
-                    queue.refresh(active, itemBg, visibleSessions, canNotify)
+                    queue.refresh(
+                        now = active,
+                        background = itemBg,
+                        visibleSessionKeys = visibleSessions,
+                        canNotify = canNotify,
+                        snapshotReady = ready,
+                        reattachingSessionKeys = reattaching,
+                    )
                 }
             }
         val listener =
             Consumer<Intent> { intent ->
                 val token = system.consume(intent) ?: return@Consumer
-                val notice = queue.take(token, pending())
-                if (notice == null ||
-                    !valid() ||
-                    !account.permitsNotice(activity, notice.profile) ||
-                    !notificationAvailable(activity, PROMPT_NOTICE_CHANNEL)
-                ) {
+                if (!queue.hasPosted(token)) {
                     if (valid()) state.hint = "这项请求已处理或提醒已失效"
                     return@Consumer
                 }
-                // Directory permission can take time. Do not consume newer arrivals during that wait.
-                val key = notice.target.sessionKey
-                val session = state.sessions[key] ?: state.composer.takeIf { it.key == key } ?: return@Consumer
-                val entry = ConversationReads.Entry(session, capture(session))
-                val grant = notice.route?.takeIf { it.current } ?: return@Consumer
+                val targetKey = queue.targetSessionKey(token)
                 val selected = openings.begin()
                 opening?.cancel()
                 opening =
                     scope.launch {
+                        val readyNow =
+                            currentSnapshotReady() && (targetKey == null || targetKey !in currentReattaching())
+                        if (!readyNow) {
+                            withTimeoutOrNull(5_000L) {
+                                snapshotFlow {
+                                    !valid() ||
+                                        (
+                                            currentSnapshotReady() &&
+                                                (targetKey == null || targetKey !in currentReattaching())
+                                        )
+                                }.first { it }
+                            }
+                        }
                         if (!selected() || !valid()) return@launch
+                        val notice = queue.take(token, pending())
+                        if (notice == null ||
+                            !valid() ||
+                            !account.permitsNotice(activity, notice.profile) ||
+                            !notificationAvailable(activity, PROMPT_NOTICE_CHANNEL)
+                        ) {
+                            if (valid()) state.hint = "这项请求已处理或提醒已失效"
+                            return@launch
+                        }
+                        // Directory permission can take time. Do not consume newer arrivals during that wait.
+                        val key = notice.target.sessionKey
+                        val session = state.sessions[key] ?: state.composer.takeIf { it.key == key } ?: return@launch
+                        val entry = ConversationReads.Entry(session, capture(session))
+                        val grant = notice.route?.takeIf { it.current } ?: return@launch
                         val permitted =
                             try {
                                 notice.profile in gateway.profileDirectory().profiles
@@ -476,7 +609,10 @@ internal fun BindPromptNotifications(
                     }
             }
 
-        fun stop(clearSession: Boolean) {
+        fun stop(
+            clearSession: Boolean,
+            requireBindingOwner: Boolean,
+        ) {
             if (!stopped) {
                 stopped = true
                 releaseViewer()
@@ -485,21 +621,30 @@ internal fun BindPromptNotifications(
                 activity.removeOnNewIntentListener(listener)
             }
             if (clearSession) {
-                if (PromptNoticeSessionRegistry.clear(scopeKey)) {
+                val ownerId = if (requireBindingOwner) binding.bindingId else null
+                if (PromptNoticeSessionRegistry.clear(scopeKey, bindingId = ownerId)) {
                     appSystem.clearOrphans()
                 }
             } else {
-                queue.rebind(publish = { _, _ -> false }, cancel = appSystem::cancel)
+                PromptNoticeSessionRegistry.unbind(scopeKey, binding.bindingId, appSystem::cancel)
             }
         }
-        val detach = account.attachView { stop(clearSession = true) }
+        val detach = account.attachView { stop(clearSession = true, requireBindingOwner = false) }
         activity.intent?.let(listener::accept)
         activity.addOnNewIntentListener(listener)
         onDispose {
             detach()
             val keepForRecreate =
                 valid() && (activity.isChangingConfigurations || (!activity.isFinishing && !activity.isDestroyed))
-            stop(clearSession = !keepForRecreate)
+            stop(clearSession = !keepForRecreate, requireBindingOwner = true)
         }
     }
 }
+
+private data class PromptObserveFrame(
+    val active: Set<PrivatePromptNotice>,
+    val background: Boolean,
+    val visibleSessions: Set<String>,
+    val ready: Boolean,
+    val reattaching: Set<String>,
+)
