@@ -21,9 +21,20 @@ internal fun String?.isApprovalVisuallyBlank(): Boolean = this == null || trimAp
 
 private fun isRedactedKeyChar(ch: Char): Boolean = ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == '_' || ch == '-'
 
-/** Strictly linear O(n) stripper for `[REDACTED]` and `key = "[REDACTED]"` spans without backtracking. */
-internal fun stripRedactedTokensLinear(input: String): String {
-    val token = "[REDACTED]"
+private const val REDACTED_TOKEN_LITERAL = "[REDACTED]"
+
+/** Redacted display text paired with structural concrete-target status independent of display placeholders. */
+internal data class RedactedText(
+    val value: String,
+    val hasConcreteContent: Boolean,
+)
+
+/** Linear O(n) stripper for `[REDACTED]` (or [token]) and `key = "<token>"` spans without backtracking. */
+internal fun stripRedactedTokensLinear(
+    input: String,
+    token: String = REDACTED_TOKEN_LITERAL,
+): String {
+    if (token.isEmpty()) return input
     var searchFrom = 0
     var first = input.indexOf(token, searchFrom)
     if (first < 0) return input
@@ -63,6 +74,51 @@ internal fun stripRedactedTokensLinear(input: String): String {
 }
 
 private val concretePunctuationChars = setOf('@', '/', ':', '?', '#', '=', '&', '\'', '"', '-', '_', '.', ',')
+
+private val concreteTargetSchemePrefixRegex = Regex("""^[A-Za-z][A-Za-z0-9+.-]*://""")
+
+private fun knownApprovalRedactionSentinels(): List<String> =
+    listOf(
+        REDACTED_PATH_SENTINEL,
+        REDACTED_CREDENTIAL_SENTINEL,
+        REDACTED_LINK_SENTINEL,
+        APPROVAL_OVERSIZED_PLACEHOLDER,
+    )
+
+/** Checks whether [value] contains concrete target text after removing structural or known redaction markers. */
+internal fun hasConcreteApprovalText(
+    value: String,
+    extraCredentialTokens: List<String> = emptyList(),
+    extraPathTokens: List<String> = emptyList(),
+): Boolean {
+    val normalized = normalizeApprovalControlsForRedaction(value).trimApprovalSpaces()
+    if (normalized.isEmpty()) return false
+    var stripped = normalized.replaceFirst(concreteTargetSchemePrefixRegex, "")
+    stripped = stripRedactedTokensLinear(stripped, REDACTED_TOKEN_LITERAL)
+    for (sentinel in knownApprovalRedactionSentinels()) {
+        stripped = stripped.replace(sentinel, "")
+    }
+    if (extraCredentialTokens.isNotEmpty() || extraPathTokens.isNotEmpty()) {
+        val extraTokens =
+            buildList {
+                for (token in extraCredentialTokens) {
+                    if (token.isNotEmpty()) add(token to true)
+                }
+                for (sentinel in extraPathTokens) {
+                    if (sentinel.isNotEmpty()) add(sentinel to false)
+                }
+            }.sortedByDescending { it.first.length }
+        for ((token, isCredential) in extraTokens) {
+            stripped =
+                if (isCredential) {
+                    stripRedactedTokensLinear(stripped, token)
+                } else {
+                    stripped.replace(token, "")
+                }
+        }
+    }
+    return stripped.any { !isAnyApprovalSpaceChar(it) && it !in concretePunctuationChars }
+}
 
 private fun String?.isConcreteApprovalValue(): Boolean {
     val normalized = this?.let(::normalizeApprovalControlsForRedaction)?.trimApprovalSpaces().orEmpty()
@@ -1125,7 +1181,11 @@ private fun isUrlSchemeChar(ch: Char): Boolean = ch in 'a'..'z' || ch in 'A'..'Z
 
 private fun isUrlSchemeStart(ch: Char): Boolean = ch in 'a'..'z' || ch in 'A'..'Z'
 
-private fun redactUrlUserInfoLinear(text: String): String {
+private fun redactUrlUserInfoLinear(
+    text: String,
+    credentialPlaceholder: String = REDACTED_TOKEN_LITERAL,
+    pathPlaceholder: String = REDACTED_PATH_SENTINEL,
+): String {
     if (!text.contains("://")) return text
     val len = text.length
     val out = StringBuilder(len)
@@ -1205,7 +1265,7 @@ private fun redactUrlUserInfoLinear(text: String): String {
             }
         }
         out.append(text, copiedUntil, authStart)
-        out.append("[REDACTED]@")
+        out.append("$credentialPlaceholder@")
         out.append(text, lastAt + 1, hostEnd)
         var cursor = hostEnd
         if (hostEnd < authEnd && authEnd < len && text[authEnd] in setOf('/', '?', '#')) {
@@ -1227,7 +1287,7 @@ private fun redactUrlUserInfoLinear(text: String): String {
                     trimmedPathEnd--
                 }
             }
-            out.append("/$REDACTED_PATH_SENTINEL")
+            out.append("/$pathPlaceholder")
             if (trimmedPathEnd < pathEnd) {
                 out.append(text, trimmedPathEnd, pathEnd)
             }
@@ -1278,6 +1338,7 @@ private fun redactUrlUserInfoLinear(text: String): String {
 private fun redactSingleAddressSegment(
     seg: String,
     out: StringBuilder,
+    credentialPlaceholder: String = REDACTED_TOKEN_LITERAL,
 ) {
     val lastAt = seg.lastIndexOf('@')
     if (lastAt <= 0) {
@@ -1316,7 +1377,7 @@ private fun redactSingleAddressSegment(
         }
     }
     out.append(seg, 0, usernameStart)
-    out.append("[REDACTED]")
+    out.append(credentialPlaceholder)
     out.append(seg, lastAt, hostEnd)
     out.append(seg, hostEnd, seg.length)
 }
@@ -1324,6 +1385,7 @@ private fun redactSingleAddressSegment(
 private fun redactAddressChunkLinear(
     chunk: String,
     out: StringBuilder,
+    credentialPlaceholder: String = REDACTED_TOKEN_LITERAL,
 ) {
     val lastAtInChunk = chunk.lastIndexOf('@')
     if (lastAtInChunk < 0 || !chunk.contains(':')) {
@@ -1351,7 +1413,7 @@ private fun redactAddressChunkLinear(
                 lastHostEnd - (leftAt + 1) == 9 &&
                     chunk.regionMatches(leftAt + 1, "localhost", 0, 9, ignoreCase = true)
             if (hasDotAfterAt || isLocalhost) {
-                redactSingleAddressSegment(chunk.substring(segStart, idx), out)
+                redactSingleAddressSegment(chunk.substring(segStart, idx), out, credentialPlaceholder)
                 out.append(ch)
                 segStart = idx + 1
                 leftAt = -1
@@ -1360,10 +1422,13 @@ private fun redactAddressChunkLinear(
             }
         }
     }
-    redactSingleAddressSegment(chunk.substring(segStart), out)
+    redactSingleAddressSegment(chunk.substring(segStart), out, credentialPlaceholder)
 }
 
-private fun redactAddressUserInfoLinear(text: String): String {
+private fun redactAddressUserInfoLinear(
+    text: String,
+    credentialPlaceholder: String = REDACTED_TOKEN_LITERAL,
+): String {
     if (!text.contains(':') || !text.contains('@')) return text
     val out = StringBuilder(text.length)
     val len = text.length
@@ -1391,43 +1456,70 @@ private fun redactAddressUserInfoLinear(text: String): String {
         for (j in tokStart until i) {
             if (text[j] in addressHardDelims) {
                 if (partStart < j) {
-                    redactAddressChunkLinear(text.substring(partStart, j), out)
+                    redactAddressChunkLinear(text.substring(partStart, j), out, credentialPlaceholder)
                 }
                 out.append(text[j])
                 partStart = j + 1
             }
         }
         if (partStart < i) {
-            redactAddressChunkLinear(text.substring(partStart, i), out)
+            redactAddressChunkLinear(text.substring(partStart, i), out, credentialPlaceholder)
         }
     }
     return out.toString()
 }
 
-private fun isSafeSecretPlaceholder(value: String): Boolean = value.isEmpty() || value == "[REDACTED]" || value.startsWith("$")
+private fun isSafeSecretPlaceholder(
+    value: String,
+    credentialPlaceholder: String = REDACTED_TOKEN_LITERAL,
+): Boolean =
+    value.isEmpty() ||
+        value == REDACTED_TOKEN_LITERAL ||
+        value == credentialPlaceholder ||
+        value.startsWith("$")
 
-private fun redactApprovalCredentialsCore(normalized: String): String {
-    var text = pemPrivateKeyRegex.replace(normalized) { "[REDACTED]" }
-    text = redactUrlUserInfoLinear(text)
+private fun redactApprovalCredentialsCore(
+    normalized: String,
+    credentialPlaceholder: String = REDACTED_TOKEN_LITERAL,
+    pathPlaceholder: String = REDACTED_PATH_SENTINEL,
+): String {
+    var text = pemPrivateKeyRegex.replace(normalized) { credentialPlaceholder }
+    text = redactUrlUserInfoLinear(text, credentialPlaceholder, pathPlaceholder)
     text =
         authHeaderRegex.replace(text) { m ->
             val secret = m.groupValues[2]
-            if (isSafeSecretPlaceholder(secret)) m.value else "${m.groupValues[1]}[REDACTED]"
+            if (isSafeSecretPlaceholder(secret, credentialPlaceholder)) {
+                m.value
+            } else {
+                "${m.groupValues[1]}$credentialPlaceholder"
+            }
         }
     text =
         apiKeyHeaderRegex.replace(text) { m ->
             val secret = m.groupValues[2]
-            if (isSafeSecretPlaceholder(secret)) m.value else "${m.groupValues[1]}[REDACTED]"
+            if (isSafeSecretPlaceholder(secret, credentialPlaceholder)) {
+                m.value
+            } else {
+                "${m.groupValues[1]}$credentialPlaceholder"
+            }
         }
     text =
         bearerTokenRegex.replace(text) { m ->
             val secret = m.groupValues[2]
-            if (isSafeSecretPlaceholder(secret)) m.value else "${m.groupValues[1]} [REDACTED]"
+            if (isSafeSecretPlaceholder(secret, credentialPlaceholder)) {
+                m.value
+            } else {
+                "${m.groupValues[1]} $credentialPlaceholder"
+            }
         }
     text =
         sensitiveQueryParamRegex.replace(text) { m ->
             val secret = m.groupValues[2]
-            if (isSafeSecretPlaceholder(secret)) m.value else "${m.groupValues[1]}[REDACTED]"
+            if (isSafeSecretPlaceholder(secret, credentialPlaceholder)) {
+                m.value
+            } else {
+                "${m.groupValues[1]}$credentialPlaceholder"
+            }
         }
     text =
         sensitiveEqualsAssignRegex.replace(text) { m ->
@@ -1435,14 +1527,14 @@ private fun redactApprovalCredentialsCore(normalized: String): String {
             val singleQuoted = m.groups[5]?.value
             val bare = m.groups[6]?.value
             val value = doubleQuoted ?: singleQuoted ?: bare.orEmpty()
-            if (isSafeSecretPlaceholder(value)) {
+            if (isSafeSecretPlaceholder(value, credentialPlaceholder)) {
                 m.value
             } else {
                 val redacted =
                     when {
-                        doubleQuoted != null -> "\"[REDACTED]\""
-                        singleQuoted != null -> "'[REDACTED]'"
-                        else -> "[REDACTED]"
+                        doubleQuoted != null -> "\"$credentialPlaceholder\""
+                        singleQuoted != null -> "'$credentialPlaceholder'"
+                        else -> credentialPlaceholder
                     }
                 "${m.groupValues[1]}${m.groupValues[2]}${m.groupValues[3]}$redacted"
             }
@@ -1453,14 +1545,14 @@ private fun redactApprovalCredentialsCore(normalized: String): String {
             val singleQuoted = m.groups[5]?.value
             val bare = m.groups[6]?.value
             val value = doubleQuoted ?: singleQuoted ?: bare.orEmpty()
-            if (isSafeSecretPlaceholder(value) || (bare != null && bare.startsWith("-"))) {
+            if (isSafeSecretPlaceholder(value, credentialPlaceholder) || (bare != null && bare.startsWith("-"))) {
                 m.value
             } else {
                 val redacted =
                     when {
-                        doubleQuoted != null -> "\"[REDACTED]\""
-                        singleQuoted != null -> "'[REDACTED]'"
-                        else -> "[REDACTED]"
+                        doubleQuoted != null -> "\"$credentialPlaceholder\""
+                        singleQuoted != null -> "'$credentialPlaceholder'"
+                        else -> credentialPlaceholder
                     }
                 "${m.groupValues[1]}${m.groupValues[2]}${m.groupValues[3]}$redacted"
             }
@@ -1468,16 +1560,26 @@ private fun redactApprovalCredentialsCore(normalized: String): String {
     text =
         sensitiveJsonSecretRegex.replace(text) { m ->
             val value = m.groupValues[2]
-            if (isSafeSecretPlaceholder(value)) m.value else "${m.groupValues[1]}\"[REDACTED]\""
+            if (isSafeSecretPlaceholder(value, credentialPlaceholder)) {
+                m.value
+            } else {
+                "${m.groupValues[1]}\"$credentialPlaceholder\""
+            }
         }
-    text = knownSecretTokenRegex.replace(text) { "[REDACTED]" }
+    text = knownSecretTokenRegex.replace(text) { credentialPlaceholder }
     return text
 }
 
-internal fun redactApprovalCredentials(raw: String): String {
+internal fun redactApprovalCredentials(
+    raw: String,
+    credentialPlaceholder: String = REDACTED_TOKEN_LITERAL,
+    pathPlaceholder: String = REDACTED_PATH_SENTINEL,
+): String {
     if (raw.isEmpty()) return raw
     val sentinelText = collapseApprovalControlsToSentinel(raw)
-    if (sentinelText.indexOf('\u0000') < 0) return redactApprovalCredentialsCore(sentinelText)
+    if (sentinelText.indexOf('\u0000') < 0) {
+        return redactApprovalCredentialsCore(sentinelText, credentialPlaceholder, pathPlaceholder)
+    }
     var expanded = headerLeadSentinelRegex.replace(sentinelText) { m -> " ${m.groupValues[1]}" }
     expanded = knownSecretLeadSentinelRegex.replace(expanded) { m -> " ${m.groupValues[1]}" }
     expanded =
@@ -1509,29 +1611,170 @@ internal fun redactApprovalCredentials(raw: String): String {
             "$lead${m.groupValues[2]}$sep"
         }
     val boundaryFixed = expanded.replace("\u0000", "")
-    val redactedBoundary = redactApprovalCredentialsCore(boundaryFixed)
+    val redactedBoundary = redactApprovalCredentialsCore(boundaryFixed, credentialPlaceholder, pathPlaceholder)
     val spaced = sentinelText.replace('\u0000', ' ')
-    val redactedSpaced = redactApprovalCredentialsCore(spaced)
-    return if (countRedactedMarkers(redactedSpaced) > countRedactedMarkers(redactedBoundary)) {
+    val redactedSpaced = redactApprovalCredentialsCore(spaced, credentialPlaceholder, pathPlaceholder)
+    return if (countRedactedMarkers(redactedSpaced, credentialPlaceholder) >
+        countRedactedMarkers(redactedBoundary, credentialPlaceholder)
+    ) {
         redactedSpaced
     } else {
         redactedBoundary
     }
 }
 
-private fun countRedactedMarkers(text: String): Int {
+private fun countRedactedMarkers(
+    text: String,
+    marker: String = REDACTED_TOKEN_LITERAL,
+): Int {
+    if (marker.isEmpty()) return 0
     var count = 0
     var idx = 0
     while (idx >= 0) {
-        val next = text.indexOf("[REDACTED]", idx)
+        val next = text.indexOf(marker, idx)
         if (next < 0) break
         count++
-        idx = next + 10
+        idx = next + marker.length
     }
     return count
 }
 
-internal fun redactApprovalCredentialsAndAddresses(raw: String): String = redactAddressUserInfoLinear(redactApprovalCredentials(raw))
+private const val PUA_START = 0xE000
+private const val PUA_END = 0xF8FF
+
+private fun isLowerHexChar(ch: Char): Boolean = ch in '0'..'9' || ch in 'a'..'f'
+
+private fun pickRedactionMarkers(input: String): Pair<String, String> {
+    val used = BooleanArray(PUA_END - PUA_START + 1)
+    for (ch in input) {
+        val code = ch.code
+        if (code in PUA_START..PUA_END) {
+            used[code - PUA_START] = true
+        }
+    }
+    val single = ArrayList<String>(2)
+    for (idx in used.indices) {
+        if (!used[idx]) {
+            single.add((PUA_START + idx).toChar().toString())
+            if (single.size == 2) return single[0] to single[1]
+        }
+    }
+    // Single-char PUA pool is nearly exhausted; pick two distinct bracketed markers that are
+    // strictly disjoint (neither contains the other) and absent from [input] in O(N).
+    val blocked = HashSet<String>()
+    var idx = 0
+    val len = input.length
+    while (idx + 3 < len) {
+        val lead = input[idx]
+        if ((lead == '\uE000' || lead == '\uE001') && input[idx + 1] == '\uE002') {
+            var end = idx + 2
+            while (end < len && isLowerHexChar(input[end])) {
+                end++
+            }
+            if (end > idx + 2 && end < len && input[end] == '\uE003') {
+                blocked.add(input.substring(idx + 2, end))
+                idx = end + 1
+            } else {
+                idx = end
+            }
+        } else {
+            idx++
+        }
+    }
+    var suffix = 0
+    while (suffix.toString(16) in blocked) {
+        suffix++
+    }
+    val hex = suffix.toString(16)
+    return "\uE000\uE002$hex\uE003" to "\uE001\uE002$hex\uE003"
+}
+
+private fun replaceMarkersLongerFirst(
+    text: String,
+    credMarker: String,
+    credReplacement: String,
+    pathMarker: String,
+    pathReplacement: String,
+): String =
+    if (pathMarker.length > credMarker.length) {
+        text
+            .replace(pathMarker, pathReplacement)
+            .replace(credMarker, credReplacement)
+    } else {
+        text
+            .replace(credMarker, credReplacement)
+            .replace(pathMarker, pathReplacement)
+    }
+
+internal fun redactApprovalCredentialsAndAddresses(
+    raw: String,
+    credentialPlaceholder: String = REDACTED_TOKEN_LITERAL,
+    pathPlaceholder: String = REDACTED_PATH_SENTINEL,
+): String =
+    redactAddressUserInfoLinear(
+        redactApprovalCredentials(raw, credentialPlaceholder, pathPlaceholder),
+        credentialPlaceholder,
+    )
+
+internal fun redactApprovalCredentialsAndAddressesStructured(
+    raw: String,
+    credentialPlaceholder: String = REDACTED_TOKEN_LITERAL,
+    pathPlaceholder: String = REDACTED_PATH_SENTINEL,
+): RedactedText {
+    val (credMarker, pathMarker) = pickRedactionMarkers(raw)
+    val structural = redactApprovalCredentialsAndAddresses(raw, credMarker, pathMarker)
+    val display =
+        replaceMarkersLongerFirst(
+            structural,
+            credMarker,
+            credentialPlaceholder,
+            pathMarker,
+            pathPlaceholder,
+        )
+    return RedactedText(
+        value = display,
+        hasConcreteContent =
+            hasConcreteApprovalText(
+                structural,
+                extraCredentialTokens = listOf(credMarker),
+                extraPathTokens = listOf(pathMarker),
+            ),
+    )
+}
+
+internal fun sanitizeApprovalHostStructured(
+    raw: String,
+    credentialPlaceholder: String = REDACTED_TOKEN_LITERAL,
+    hostCredentialPlaceholder: String = REDACTED_CREDENTIAL_SENTINEL,
+    pathPlaceholder: String = REDACTED_PATH_SENTINEL,
+): RedactedText {
+    val (credMarker, pathMarker) = pickRedactionMarkers(raw)
+    val preRedacted = redactApprovalCredentialsAndAddresses(raw, credMarker, pathMarker).trimApprovalSpaces()
+    val structural = sanitizeFreeTextHostPathsWith(preRedacted, credMarker, pathMarker)
+    val displayPreRedacted =
+        replaceMarkersLongerFirst(
+            preRedacted,
+            credMarker,
+            credentialPlaceholder,
+            pathMarker,
+            pathPlaceholder,
+        )
+    val display =
+        if (structural == preRedacted) {
+            displayPreRedacted
+        } else {
+            sanitizeFreeTextHostPathsWith(displayPreRedacted, hostCredentialPlaceholder, pathPlaceholder)
+        }
+    return RedactedText(
+        value = display,
+        hasConcreteContent =
+            hasConcreteApprovalText(
+                structural,
+                extraCredentialTokens = listOf(credMarker),
+                extraPathTokens = listOf(pathMarker),
+            ),
+    )
+}
 
 internal fun sanitizeApprovalHost(raw: String): String =
     sanitizeFreeTextHostPaths(

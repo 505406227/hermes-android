@@ -67,21 +67,53 @@ internal class DeliveryEvidence(
     }
 }
 
+internal enum class RevocationCommitFailure {
+    WriteRejected,
+    UpdateFailed,
+    CommitFailed,
+}
+
+internal sealed interface RevocationCommitResult {
+    data object Committed : RevocationCommitResult
+
+    data class Failed(
+        val reason: RevocationCommitFailure,
+        val cause: Exception? = null,
+    ) : RevocationCommitResult
+}
+
 /** A failed commit may already have altered the in-memory map. Retry the original edit once
- * with a fresh revision so even a same-value retry cannot be treated as an empty transaction. */
-internal fun SharedPreferences.commitRevocation(update: SharedPreferences.Editor.() -> Unit): Boolean {
+ * with a fresh revision so even a same-value retry cannot be treated as an empty transaction.
+ * Exceptions thrown while building the edit ([update]) are not retried as disk-write failures. */
+internal fun SharedPreferences.commitRevocationDetailed(
+    update: SharedPreferences.Editor.() -> Unit,
+): RevocationCommitResult {
+    var lastResult = RevocationCommitResult.Failed(RevocationCommitFailure.WriteRejected)
     repeat(2) { attempt ->
+        val edit =
+            try {
+                edit().apply(update)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                return RevocationCommitResult.Failed(RevocationCommitFailure.UpdateFailed, error)
+            }
+        var attemptFailure: RevocationCommitResult.Failed? = null
         val committed =
             try {
-                val edit = edit().apply(update)
                 if (attempt != 0) edit.putString("delivery-revision", UUID.randomUUID().toString())
                 edit.commit()
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                attemptFailure = RevocationCommitResult.Failed(RevocationCommitFailure.CommitFailed, error)
                 false
             }
-        if (committed) return true
+        if (committed) return RevocationCommitResult.Committed
+        lastResult = attemptFailure ?: RevocationCommitResult.Failed(RevocationCommitFailure.WriteRejected)
     }
-    return false
+    return lastResult
 }
+
+internal fun SharedPreferences.commitRevocation(update: SharedPreferences.Editor.() -> Unit): Boolean =
+    commitRevocationDetailed(update) is RevocationCommitResult.Committed

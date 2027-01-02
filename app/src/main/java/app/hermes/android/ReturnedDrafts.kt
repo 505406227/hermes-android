@@ -1,13 +1,30 @@
 package app.hermes.android
 
 import android.content.SharedPreferences
+import android.util.Log
+import kotlinx.coroutines.CancellationException
+import java.util.UUID
+
+internal enum class ReturnedDraftCommitOutcome {
+    Committed,
+    StoreMismatch,
+    DiskWriteFailed,
+    InvariantViolation,
+}
+
+internal data class ReturnedDraftCommitFault(
+    val outcome: ReturnedDraftCommitOutcome,
+    val detail: String,
+)
 
 /**
  * A refusal is not a send. Hand the original to its editor before retiring the optimistic
  * bubble. Until a single disk commit covers the editor, queue, files and outgoing index, keep
  * that same editor alive. A later attempt always stages its latest edits, never an old snapshot.
  */
-internal class ReturnedDrafts {
+internal class ReturnedDrafts(
+    private val onCommitFault: ((ReturnedDraftCommitFault) -> Unit)? = null,
+) {
     private class Transfer(
         val slot: String,
         val profile: String?,
@@ -18,10 +35,15 @@ internal class ReturnedDrafts {
         val originals = linkedMapOf<String, PendingDraft>()
         val checkpoints = mutableSetOf<ReturnedCheckpoint>()
         var warned = false
+        var warnedOutcome: ReturnedDraftCommitOutcome? = null
     }
 
     private val pending = linkedMapOf<SessionState, Transfer>()
     val waiting get() = pending.isNotEmpty()
+    var lastCommitOutcome: ReturnedDraftCommitOutcome? = null
+        private set
+    var lastCommitFault: ReturnedDraftCommitFault? = null
+        private set
 
     fun retainedEditor(
         profile: String?,
@@ -101,15 +123,129 @@ internal class ReturnedDrafts {
         editor.showReturnedDraft(draft)
     }
 
-    fun warn() {
+    private fun recordFault(
+        outcome: ReturnedDraftCommitOutcome,
+        detail: String,
+    ) {
+        val fault = ReturnedDraftCommitFault(outcome, detail)
+        lastCommitOutcome = outcome
+        lastCommitFault = fault
+        // Never include draft text, profile names, session IDs, or raw exception messages.
+        Log.w("ReturnedDrafts", "commit failed: outcome=${fault.outcome} detail=${fault.detail}")
+        try {
+            onCommitFault?.invoke(fault)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (observerError: Exception) {
+            Log.w("ReturnedDrafts", "fault observer failed: type=${observerError.javaClass.simpleName}")
+        }
+    }
+
+    fun warn(outcome: ReturnedDraftCommitOutcome = ReturnedDraftCommitOutcome.DiskWriteFailed) {
+        val message =
+            when (outcome) {
+                ReturnedDraftCommitOutcome.InvariantViolation,
+                ReturnedDraftCommitOutcome.StoreMismatch,
+                -> "原稿暂留在内存中，尚未保存（草稿状态异常）。请先保留内容，稍后重试或重新打开会话。"
+                ReturnedDraftCommitOutcome.DiskWriteFailed,
+                ReturnedDraftCommitOutcome.Committed,
+                -> "原稿暂留在内存中，尚未保存。请先保留内容，检查手机存储后再试。"
+            }
         for ((editor, transfer) in pending) {
-            if (transfer.warned && editor.queueFeedback?.operation == "returned") continue
+            if (transfer.warned &&
+                transfer.warnedOutcome == outcome &&
+                editor.queueFeedback?.operation == "returned"
+            ) {
+                continue
+            }
             transfer.warned = true
-            editor.feedback.report(
-                SessionIssue.DraftStore,
-                "原稿暂留在内存中，尚未保存。请先保留内容，检查手机存储后再试。",
-                "returned",
-            )
+            transfer.warnedOutcome = outcome
+            editor.feedback.report(SessionIssue.DraftStore, message, "returned")
+        }
+    }
+
+    fun commitWithOutcome(
+        prefs: SharedPreferences,
+        store: ComposerDraftStore?,
+        writeIndex: (SharedPreferences.Editor) -> Unit,
+    ): ReturnedDraftCommitOutcome {
+        if (pending.isEmpty()) {
+            lastCommitFault = null
+            lastCommitOutcome = ReturnedDraftCommitOutcome.Committed
+            return ReturnedDraftCommitOutcome.Committed
+        }
+        val storage = ChatPreferences.of(prefs)
+        if (store == null || store.preferences !== storage) {
+            recordFault(ReturnedDraftCommitOutcome.StoreMismatch, "store_mismatch")
+            warn(ReturnedDraftCommitOutcome.StoreMismatch)
+            return ReturnedDraftCommitOutcome.StoreMismatch
+        }
+        var invariantCode: String? = null
+        val result =
+            storage.writing {
+                storage.commitRevocationDetailed {
+                    // An earlier failed commit can already have published identical values in RAM.
+                    // Make even a later first attempt a real disk write, without touching unrelated keys.
+                    putString("delivery-revision", UUID.randomUUID().toString())
+                    val previous = readDraftTableWithout(storage, "")
+                    for ((editor, transfer) in pending) {
+                        if (editor.botProfile != transfer.profile || editor.composerSlot != transfer.slot) {
+                            invariantCode = "editor_binding_mismatch"
+                            throw IllegalStateException("editor_binding_mismatch")
+                        }
+                        if (!editor.writeComposerCheckpoint(this, editor.queue)) {
+                            invariantCode = "composer_checkpoint_missing"
+                            throw IllegalStateException("composer_checkpoint_missing")
+                        }
+                        if (!transfer.firstMessage) continue
+                        for (id in transfer.notices.keys) {
+                            if (previous.canMovePendingEditor(id, transfer.originals[id])) {
+                                store.writeTo(this, "pending:$id", ComposerQueue(), "", emptyList())
+                            }
+                        }
+                    }
+                    removeMatchingDrafts(storage, pending.values.flatMap { it.originals.values })
+                    writeIndex(this)
+                }
+            }
+        return when (result) {
+            RevocationCommitResult.Committed -> {
+                lastCommitFault = null
+                lastCommitOutcome = ReturnedDraftCommitOutcome.Committed
+                for ((editor, transfer) in pending) {
+                    editor.finishDraftReturn()
+                    if (!transfer.warned) {
+                        for ((id, message) in transfer.notices) {
+                            editor.feedback.report(SessionIssue.Sending, message, id)
+                        }
+                    }
+                }
+                pending.clear()
+                ReturnedDraftCommitOutcome.Committed
+            }
+            is RevocationCommitResult.Failed -> {
+                val isInvariant =
+                    invariantCode != null ||
+                        (result.reason == RevocationCommitFailure.UpdateFailed && result.cause.isInvariantUpdateCause())
+                val outcome =
+                    if (isInvariant) {
+                        ReturnedDraftCommitOutcome.InvariantViolation
+                    } else {
+                        ReturnedDraftCommitOutcome.DiskWriteFailed
+                    }
+                val detail =
+                    invariantCode
+                        ?: when (result.reason) {
+                            RevocationCommitFailure.UpdateFailed ->
+                                "update_exception:${result.cause?.javaClass?.simpleName ?: "unknown"}"
+                            RevocationCommitFailure.CommitFailed ->
+                                "commit_exception:${result.cause?.javaClass?.simpleName ?: "unknown"}"
+                            RevocationCommitFailure.WriteRejected -> "disk_write_rejected"
+                        }
+                recordFault(outcome, detail)
+                warn(outcome)
+                outcome
+            }
         }
     }
 
@@ -117,53 +253,25 @@ internal class ReturnedDrafts {
         prefs: SharedPreferences,
         store: ComposerDraftStore?,
         writeIndex: (SharedPreferences.Editor) -> Unit,
-    ): Boolean {
-        if (pending.isEmpty()) return true
-        val storage = ChatPreferences.of(prefs)
-        val saved =
-            store != null &&
-                store.preferences === storage &&
-                storage.writing {
-                    storage.commitRevocation {
-                        // An earlier failed commit can already have published identical values in RAM.
-                        // Make even a later first attempt a real disk write, without touching unrelated keys.
-                        putString(
-                            "delivery-revision",
-                            java.util.UUID
-                                .randomUUID()
-                                .toString(),
-                        )
-                        val previous = readDraftTableWithout(storage, "")
-                        for ((editor, transfer) in pending) {
-                            check(editor.botProfile == transfer.profile && editor.composerSlot == transfer.slot)
-                            check(editor.writeComposerCheckpoint(this, editor.queue))
-                            if (!transfer.firstMessage) continue
-                            for (id in transfer.notices.keys) {
-                                if (previous.canMovePendingEditor(id, transfer.originals[id])) {
-                                    store.writeTo(this, "pending:$id", ComposerQueue(), "", emptyList())
-                                }
-                            }
-                        }
-                        removeMatchingDrafts(storage, pending.values.flatMap { it.originals.values })
-                        writeIndex(this)
-                    }
-                }
-        if (!saved) {
-            warn()
-            return false
-        }
-        for ((editor, transfer) in pending) {
-            editor.finishDraftReturn()
-            if (!transfer.warned) {
-                for ((id, message) in transfer.notices) editor.feedback.report(SessionIssue.Sending, message, id)
-            }
-        }
-        pending.clear()
-        return true
-    }
+    ): Boolean = commitWithOutcome(prefs, store, writeIndex) == ReturnedDraftCommitOutcome.Committed
 
-    fun detach() = pending.clear()
+    fun detach() {
+        pending.clear()
+        lastCommitFault = null
+        lastCommitOutcome = null
+    }
 }
+
+private fun Exception?.isInvariantUpdateCause(): Boolean =
+    when (this) {
+        is IllegalStateException,
+        is IllegalArgumentException,
+        is NullPointerException,
+        is IndexOutOfBoundsException,
+        is NoSuchElementException,
+        -> true
+        else -> false
+    }
 
 /** Keep the returned input apart from the optional row that proves which pending slot can be removed. */
 internal data class FirstMessageReturn(

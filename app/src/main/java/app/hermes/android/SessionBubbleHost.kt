@@ -116,33 +116,38 @@ internal fun normalizeBubbleCheckText(raw: String): String =
 
 internal fun isBubbleVisuallyBlank(raw: String): Boolean = normalizeBubbleCheckText(raw).isBlank()
 
-private val targetSchemePrefixRegex = Regex("""^[A-Za-z][A-Za-z0-9+.-]*://""")
-
-private val redactedPunctuationChars = setOf('@', '/', ':', '?', '#', '=', '&', '\'', '"', '-', '_', '.', ',')
-
 internal fun isConcreteApprovalTarget(value: String): Boolean {
     val normalized = trimBubbleSpaces(normalizeBubbleCheckText(value))
     if (normalized.isEmpty()) return false
-    val withoutScheme = normalized.replaceFirst(targetSchemePrefixRegex, "")
-    val stripped =
-        stripRedactedTokensLinear(withoutScheme)
-            .replace(REDACTED_PATH_SENTINEL, "")
-            .replace(REDACTED_CREDENTIAL_SENTINEL, "")
-            .replace(APPROVAL_OVERSIZED_PLACEHOLDER, "")
-    return stripped.any { !isAnyApprovalSpaceChar(it) && it !in redactedPunctuationChars }
+    return hasConcreteApprovalText(normalized)
 }
 
 private fun sanitizeSingleLineMeta(raw: String): String = trimBubbleSpaces(normalizeBubbleCheckText(raw.replace(singleLineBreakRegex, " ")))
 
 private fun sanitizeAndRedactMeta(raw: String): String = sanitizeSingleLineMeta(redactApprovalCredentialsAndAddresses(raw))
 
-private fun sanitizeAndRedactMultiline(raw: String): String =
-    trimBubbleSpaces(sanitizeBubbleApprovalText(redactApprovalCredentialsAndAddresses(raw)))
+private fun sanitizeAndRedactMetaStructured(raw: String): RedactedText {
+    val redacted = redactApprovalCredentialsAndAddressesStructured(raw)
+    return RedactedText(
+        value = sanitizeSingleLineMeta(redacted.value),
+        hasConcreteContent = redacted.hasConcreteContent,
+    )
+}
 
-private fun sanitizeAndRedactHost(raw: String): String =
-    sanitizeSingleLineMeta(sanitizeApprovalHost(raw))
-        .takeIf { !isBubbleVisuallyBlank(it) }
-        .orEmpty()
+private fun sanitizeAndRedactMultilineStructured(raw: String): RedactedText {
+    val redacted = redactApprovalCredentialsAndAddressesStructured(raw)
+    return RedactedText(
+        value = trimBubbleSpaces(sanitizeBubbleApprovalText(redacted.value)),
+        hasConcreteContent = redacted.hasConcreteContent,
+    )
+}
+
+private fun sanitizeAndRedactHostStructured(raw: String): RedactedText {
+    val redacted = sanitizeApprovalHostStructured(raw)
+    val value = sanitizeSingleLineMeta(redacted.value)
+    if (isBubbleVisuallyBlank(value)) return RedactedText("", hasConcreteContent = false)
+    return RedactedText(value = value, hasConcreteContent = redacted.hasConcreteContent)
+}
 
 private fun approvalHasOversizedField(prompt: Part.Approval): Boolean =
     listOf(prompt.path, prompt.host, prompt.access, prompt.risk, prompt.toolName, prompt.runsOn, prompt.why)
@@ -186,12 +191,12 @@ internal fun approvalRequiresFullReview(prompt: Part.Approval): Boolean =
 
 internal fun approvalHasIdentifyingTarget(prompt: Part.Approval): Boolean {
     if (approvalRequiresFullReview(prompt)) return false
-    val cleanCommand = sanitizeAndRedactMultiline(prompt.command)
-    val cleanPath = prompt.path?.let(::sanitizeAndRedactMeta).orEmpty()
-    val cleanHost = prompt.host?.let(::sanitizeAndRedactHost).orEmpty()
-    return isConcreteApprovalTarget(cleanCommand) ||
-        isConcreteApprovalTarget(cleanPath) ||
-        isConcreteApprovalTarget(cleanHost)
+    val cleanCommand = sanitizeAndRedactMultilineStructured(prompt.command)
+    val cleanPath = prompt.path?.let(::sanitizeAndRedactMetaStructured)
+    val cleanHost = prompt.host?.let(::sanitizeAndRedactHostStructured)
+    return cleanCommand.hasConcreteContent ||
+        cleanPath?.hasConcreteContent == true ||
+        cleanHost?.hasConcreteContent == true
 }
 
 internal fun buildBubbleDirectApproval(
@@ -205,10 +210,13 @@ internal fun buildBubbleDirectApproval(
     val isEdit = prompt.edit != null || prompt.editUnavailable
     val requiresFullReview = approvalRequiresFullReview(prompt)
     val cleanToolName = prompt.toolName?.let(::sanitizeAndRedactMeta).orEmpty()
-    val cleanCommand = sanitizeAndRedactMultiline(prompt.command)
-    val cleanPath = prompt.path?.let(::sanitizeAndRedactMeta).orEmpty()
+    val redactedCommand = sanitizeAndRedactMultilineStructured(prompt.command)
+    val cleanCommand = redactedCommand.value
+    val redactedPath = prompt.path?.let(::sanitizeAndRedactMetaStructured)
+    val cleanPath = redactedPath?.value.orEmpty()
     val cleanAccess = prompt.access?.let(::sanitizeAndRedactMeta).orEmpty()
-    val cleanHost = prompt.host?.let(::sanitizeAndRedactHost).orEmpty()
+    val redactedHost = prompt.host?.let(::sanitizeAndRedactHostStructured)
+    val cleanHost = redactedHost?.value.orEmpty()
     val cleanRisk = prompt.risk?.let(::sanitizeAndRedactMeta).orEmpty()
     val cleanDevice =
         prompt.device
@@ -310,7 +318,7 @@ internal fun buildBubbleDirectApproval(
                     add(act)
                     val safeRecips =
                         ef.recipients.mapNotNull {
-                            sanitizeAndRedactHost(it).takeIf { s -> !isBubbleVisuallyBlank(s) }
+                            sanitizeAndRedactHostStructured(it).value.takeIf { s -> !isBubbleVisuallyBlank(s) }
                         }
                     if (safeRecips.isNotEmpty()) {
                         val head = safeRecips.take(2).joinToString(copy.listSep) { it.take(60) }
@@ -329,7 +337,8 @@ internal fun buildBubbleDirectApproval(
                     }
                     val accountText =
                         ef.account
-                            ?.let(::sanitizeAndRedactHost)
+                            ?.let(::sanitizeAndRedactHostStructured)
+                            ?.value
                             ?.takeIf { it.isNotEmpty() }
                             ?.take(60)
                             ?: copy.unknown
@@ -422,9 +431,9 @@ internal fun buildBubbleDirectApproval(
     val hasTargetContext =
         !isEdit &&
             (
-                isConcreteApprovalTarget(cleanCommand) ||
-                    isConcreteApprovalTarget(cleanPath) ||
-                    isConcreteApprovalTarget(cleanHost)
+                redactedCommand.hasConcreteContent ||
+                    redactedPath?.hasConcreteContent == true ||
+                    redactedHost?.hasConcreteContent == true
             )
     val sanitizedSummary = lines.joinToString("\n").trim()
     val finalSummary = sanitizedSummary.ifEmpty { copy.bubbleFallbackConfirm }
