@@ -743,6 +743,63 @@ class PromptNoticeQueueTest {
         val clearTap = requireNotNull(rejectQueue.captureTap(clearTapToken))
         rejectQueue.clear()
         assertNull(rejectQueue.takeMatching(clearTapToken, clearTap, setOf(approval.copy(requestKey = "after-revoke"))))
+
+        // Background silent-replace alias: match once, cancel newToken, reject reuse/dismiss/fail.
+        val aliasPublished = mutableListOf<String>()
+        val aliasCancelled = mutableListOf<String>()
+        val aliasQueue = PromptNoticeQueue({ t, _ -> aliasPublished.add(t) }, { aliasCancelled.add(it) })
+        aliasQueue.refresh(emptySet(), background = true)
+        aliasQueue.refresh(setOf(approval), background = true)
+        val oldAliasToken = aliasPublished.single()
+        val oldAliasTap = requireNotNull(aliasQueue.captureTap(oldAliasToken))
+        var newAliasToken = ""
+        aliasQueue.restoreMissingVisible(
+            now = setOf(replayed),
+            background = true,
+            snapshotReady = true,
+            isStillPosted = { true },
+            republishSilent = { token, _ ->
+                newAliasToken = token
+                true
+            },
+        )
+        assertEquals(listOf(oldAliasToken), aliasCancelled)
+        assertEquals(replayed, aliasQueue.takeMatching(oldAliasToken, oldAliasTap, setOf(replayed)))
+        assertEquals(listOf(oldAliasToken, newAliasToken), aliasCancelled)
+        assertNull(aliasQueue.takeMatching(oldAliasToken, oldAliasTap, setOf(replayed)))
+
+        // Failed silent-replace republish drops alias; dismiss on old/new token rejects alias tap.
+        aliasQueue.refresh(setOf(clarify), background = true)
+        val failOld = aliasPublished.last()
+        val failTap = requireNotNull(aliasQueue.captureTap(failOld))
+        val clarifyReplay = clarify.copy(target = clarify.target.copy(startedAt = 888L))
+        aliasQueue.restoreMissingVisible(
+            now = setOf(clarifyReplay),
+            background = true,
+            snapshotReady = true,
+            isStillPosted = { true },
+            republishSilent = { _, _ -> false },
+        )
+        assertNull(aliasQueue.takeMatching(failOld, failTap, setOf(clarifyReplay)))
+
+        val dismissOld = clarify.copy(requestKey = "alias-dismiss")
+        val dismissOldReplay = dismissOld.copy(target = dismissOld.target.copy(startedAt = 999L))
+        aliasQueue.refresh(setOf(dismissOld), background = true)
+        val dmOldToken = aliasPublished.last()
+        val dmOldTap = requireNotNull(aliasQueue.captureTap(dmOldToken))
+        var dmNewToken = ""
+        aliasQueue.restoreMissingVisible(
+            now = setOf(dismissOldReplay),
+            background = true,
+            snapshotReady = true,
+            isStillPosted = { true },
+            republishSilent = { token, _ ->
+                dmNewToken = token
+                true
+            },
+        )
+        aliasQueue.markDismissed(dmNewToken)
+        assertNull(aliasQueue.takeMatching(dmOldToken, dmOldTap, setOf(dismissOldReplay)))
     }
 
     @Test fun parseDismissedPromptTokenAndSameRecreateIdentityRejectMismatches() {

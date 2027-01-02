@@ -208,8 +208,9 @@ internal fun parseDismissedPromptToken(
     return token.takeIf { runCatching { UUID.fromString(it).toString() }.getOrNull() == it }
 }
 
-internal fun parseDismissedPromptToken(intent: Intent): String? =
-    parseDismissedPromptToken(intent.action, intent.data?.toString())
+internal fun parseDismissedPromptToken(
+    intent: Intent,
+): String? = parseDismissedPromptToken(intent.action, intent.data?.toString())
 
 internal data class PromptNoticeSessionScope(
     val storageKey: String,
