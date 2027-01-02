@@ -1412,7 +1412,8 @@ internal class DashboardSessions(
             )?.origin
         val activeAccount = account?.takeIf { origin != null && it.api.termuxEndpoint?.origin == origin }
         val userId =
-            activeAccount?.storage?.identity?.userId
+            activeAccount?.api?.identity?.userId
+                ?: activeAccount?.storage?.identity
                 ?: origin?.let {
                     runCatching {
                         KeystoreNativeCredentialStore(
