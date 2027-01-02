@@ -24,6 +24,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.UUID
 
 class SystemIntegrationExtrasTest {
     private val pkg = "app.hermes.android"
@@ -486,7 +487,7 @@ class SystemIntegrationExtrasTest {
     fun keepAwakeControllerBoundsPhoneWakeLockEnforcesBatteryAndRevocationGuardsAndSeparatesRemoteHost() =
         runBlocking {
             val backend = FakePhoneKeepAwakeBackend()
-            var nowMs = 1_766_380_000_000L
+            val nowMs = 1_766_380_000_000L
             val serverAGate = CompletableDeferred<RemoteHostKeepAwakeState>()
             val remoteTransport =
                 object : RemoteHostKeepAwakeTransport {
@@ -713,6 +714,204 @@ class SystemIntegrationExtrasTest {
                 )
             assertTrue(rejectedSet.isFailure)
             assertEquals("https://server-b.test", controller.state.value.remoteHost.serverOrigin)
+        }
+
+    @Test
+    fun keepAwakePolicyStoreRoundTripsFailsClosedClampsBoundsAndIsolatesAccounts() {
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val storeA = KeepAwakePolicyStore(prefs, "acct-a")
+        val storeB = KeepAwakePolicyStore(prefs, "acct-b")
+
+        // Missing entry defaults cleanly to OFF
+        assertEquals(PhoneKeepAwakePolicy(), storeA.load())
+
+        // Round-trip save & load across store instances backed by same prefs
+        val policyA =
+            PhoneKeepAwakePolicy(
+                mode = PhoneKeepAwakeMode.CPU_PARTIAL_WHILE_RUNNING,
+                maxLeaseDurationMs = 60L * 60_000L,
+                minBatteryPercent = 20,
+                releaseOnPowerSave = false,
+            )
+        storeA.save(policyA)
+        assertEquals(policyA, KeepAwakePolicyStore(prefs, "acct-a").load())
+
+        // Account key isolation: acct-b does not see acct-a's saved policy
+        assertEquals(PhoneKeepAwakePolicy(), storeB.load())
+        assertTrue(
+            accountPreferenceName(
+                KeepAwakePolicyStore.PREFS_FEATURE,
+                UUID.nameUUIDFromBytes("acct-a".encodeToByteArray()),
+            ) !=
+                accountPreferenceName(
+                    KeepAwakePolicyStore.PREFS_FEATURE,
+                    UUID.nameUUIDFromBytes("acct-b".encodeToByteArray()),
+                ),
+        )
+
+        // Bounds clamping on decode and save
+        val clampedLow =
+            KeepAwakePolicyStore.decode(
+                """{"mode":"SCREEN_WHILE_VISIBLE","maxLeaseDurationMs":1000,""" +
+                    """"minBatteryPercent":0,"releaseOnPowerSave":true}""",
+            )
+        assertEquals(PhoneKeepAwakeMode.SCREEN_WHILE_VISIBLE, clampedLow.mode)
+        assertEquals(PhoneKeepAwakePolicy.MIN_LEASE_MS, clampedLow.maxLeaseDurationMs)
+        assertEquals(PhoneKeepAwakePolicy.MIN_BATTERY_PERCENT, clampedLow.minBatteryPercent)
+
+        val clampedHigh =
+            KeepAwakePolicyStore.decode(
+                """{"mode":"CPU_PARTIAL_WHILE_RUNNING","maxLeaseDurationMs":999999999999,""" +
+                    """"minBatteryPercent":150,"releaseOnPowerSave":false}""",
+            )
+        assertEquals(PhoneKeepAwakeMode.CPU_PARTIAL_WHILE_RUNNING, clampedHigh.mode)
+        assertEquals(PhoneKeepAwakePolicy.HARD_MAX_LEASE_MS, clampedHigh.maxLeaseDurationMs)
+        assertEquals(PhoneKeepAwakePolicy.MAX_BATTERY_PERCENT, clampedHigh.minBatteryPercent)
+        assertFalse(clampedHigh.releaseOnPowerSave)
+
+        val overflowBattery =
+            KeepAwakePolicyStore.decode(
+                """{"mode":"CPU_PARTIAL_WHILE_RUNNING","minBatteryPercent":9999999999999}""",
+            )
+        assertEquals(PhoneKeepAwakePolicy.MAX_BATTERY_PERCENT, overflowBattery.minBatteryPercent)
+
+        // Corrupt JSON, non-object JSON, unknown enum, non-string mode fail closed to OFF
+        listOf(
+            "",
+            "   ",
+            "{not-json",
+            "[]",
+            """{"mode":"UNKNOWN_MODE","maxLeaseDurationMs":900000}""",
+            """{"mode":123,"maxLeaseDurationMs":900000}""",
+            """{"maxLeaseDurationMs":900000}""",
+        ).forEach { bad ->
+            assertEquals(PhoneKeepAwakeMode.OFF, KeepAwakePolicyStore.decode(bad).mode)
+        }
+
+        // Wrong-type optional fields fall back safely without crashing or disabling power-save guard
+        val wrongOptionals =
+            KeepAwakePolicyStore.decode(
+                """{"mode":"SCREEN_WHILE_VISIBLE","maxLeaseDurationMs":"abc",""" +
+                    """"minBatteryPercent":12.5,"releaseOnPowerSave":"no"}""",
+            )
+        assertEquals(PhoneKeepAwakeMode.SCREEN_WHILE_VISIBLE, wrongOptionals.mode)
+        assertEquals(PhoneKeepAwakePolicy.DEFAULT_MAX_LEASE_MS, wrongOptionals.maxLeaseDurationMs)
+        assertEquals(PhoneKeepAwakePolicy.DEFAULT_MIN_BATTERY_PERCENT, wrongOptionals.minBatteryPercent)
+        assertTrue(wrongOptionals.releaseOnPowerSave)
+
+        // Non-String preference value (ClassCastException) fails closed to OFF
+        val badTypePrefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        badTypePrefs.edit().putBoolean(KeepAwakePolicyStore.PREF_KEY, true).apply()
+        assertEquals(PhoneKeepAwakePolicy(), KeepAwakePolicyStore(badTypePrefs).load())
+    }
+
+    @Test
+    fun keepAwakeInitialPolicyForegroundGatingReleaseReasonsAndRemoteHonesty() =
+        runBlocking {
+            val backend = FakePhoneKeepAwakeBackend()
+            val nowMs = 1_766_380_000_000L
+            val initial =
+                PhoneKeepAwakePolicy(
+                    mode = PhoneKeepAwakeMode.SCREEN_WHILE_VISIBLE,
+                    maxLeaseDurationMs = 15L * 60_000L,
+                    minBatteryPercent = 20,
+                    releaseOnPowerSave = true,
+                )
+            val controller =
+                KeepAwakeController(
+                    phoneBackend = backend,
+                    remoteTransport = null,
+                    nowProvider = { nowMs },
+                    initialPolicy = initial,
+                )
+            assertEquals(initial, controller.state.value.phone.policy)
+
+            // Foreground gating keeps screen on only while both foreground AND active flag are true
+            val started = controller.onRunStarted("screen-1", nowMs = nowMs)
+            assertTrue(started.keepScreenOnFlag)
+            assertFalse(started.cpuWakeLockHeld)
+            assertTrue(shouldKeepScreenOn(isForeground = true, keepScreenOnFlag = started.keepScreenOnFlag))
+            assertFalse(shouldKeepScreenOn(isForeground = false, keepScreenOnFlag = started.keepScreenOnFlag))
+            assertFalse(shouldKeepScreenOn(isForeground = true, keepScreenOnFlag = false))
+            assertEquals(R.string.parity_keep_awake_status_screen, resolvePhoneKeepAwakeStatusRes(started))
+
+            // Power save mode pauses screen keep-awake immediately
+            backend.battery = BatteryStatusSnapshot(percent = 80, isCharging = false, isPowerSaveMode = true)
+            controller.onBatteryOrClockChanged(backend.battery, nowMs = nowMs + 1_000L)
+            val paused = controller.state.value.phone
+            assertFalse(paused.keepScreenOnFlag)
+            assertTrue(paused.batteryGuardBlocked)
+            assertEquals(KeepAwakeReleaseReason.POWER_SAVE_MODE, paused.lastReleaseReason)
+            assertEquals(R.string.parity_keep_awake_status_blocked, resolvePhoneKeepAwakeStatusRes(paused))
+
+            // Stopping the last run clears batteryGuardBlocked so idle state is never labeled paused
+            controller.onRunStopped("screen-1")
+            assertFalse(controller.state.value.phone.batteryGuardBlocked)
+            assertEquals(
+                R.string.parity_keep_awake_status_armed,
+                resolvePhoneKeepAwakeStatusRes(controller.state.value.phone),
+            )
+
+            // Disabling releaseOnPowerSave permits screen keep-awake during power save until lease expiry
+            controller.onRunStarted("screen-1", nowMs = nowMs + 1_500L)
+            controller.updatePhonePolicy(initial.copy(releaseOnPowerSave = false), nowMs = nowMs + 2_000L)
+            assertTrue(controller.state.value.phone.keepScreenOnFlag)
+            controller.onBatteryOrClockChanged(
+                backend.battery,
+                nowMs = nowMs + 2_000L + initial.maxLeaseDurationMs,
+            )
+            assertFalse(controller.state.value.phone.keepScreenOnFlag)
+            assertEquals(KeepAwakeReleaseReason.LEASE_EXPIRED, controller.state.value.phone.lastReleaseReason)
+
+            // Sign-out clears batteryGuardBlocked, releases CPU wake-lock, and blocks reacquire
+            controller.updatePhonePolicy(
+                initial.copy(mode = PhoneKeepAwakeMode.CPU_PARTIAL_WHILE_RUNNING, releaseOnPowerSave = true),
+                nowMs = nowMs + 2_500L,
+            )
+            assertTrue(controller.state.value.phone.batteryGuardBlocked)
+            controller.onRevokedOrSignOut()
+            assertFalse(controller.state.value.phone.batteryGuardBlocked)
+            assertEquals(KeepAwakeReleaseReason.REVOKED_OR_SIGNED_OUT, controller.state.value.phone.lastReleaseReason)
+
+            backend.battery = BatteryStatusSnapshot(percent = 80, isCharging = false, isPowerSaveMode = false)
+            controller.updatePhonePolicy(
+                initial.copy(mode = PhoneKeepAwakeMode.CPU_PARTIAL_WHILE_RUNNING),
+                nowMs = nowMs + 3_000L,
+            )
+            assertFalse(controller.state.value.phone.cpuWakeLockHeld)
+            assertTrue(controller.onRunStarted("screen-2", nowMs = nowMs + 3_100L).cpuWakeLockHeld)
+            controller.onRevokedOrSignOut()
+            assertFalse(controller.state.value.phone.cpuWakeLockHeld)
+            assertEquals(KeepAwakeReleaseReason.REVOKED_OR_SIGNED_OUT, controller.state.value.phone.lastReleaseReason)
+            assertEquals(1, backend.releaseCount)
+            assertFalse(controller.onRunStarted("screen-after-signout", nowMs = nowMs + 4_000L).cpuWakeLockHeld)
+
+            // Lease recheck delay handles expired, near-expiry, and backward wall-clock jumps
+            assertEquals(50L, nextLeaseRecheckDelayMs(leaseExpiresAtMs = 1_000L, nowMs = 1_000L))
+            assertEquals(50L, nextLeaseRecheckDelayMs(leaseExpiresAtMs = 900L, nowMs = 1_000L))
+            assertEquals(5_050L, nextLeaseRecheckDelayMs(leaseExpiresAtMs = 6_000L, nowMs = 1_000L))
+            assertEquals(60_000L, nextLeaseRecheckDelayMs(leaseExpiresAtMs = 86_401_000L, nowMs = 1_000L))
+
+            // Honest remote-host status with remoteTransport == null
+            controller.bindServer("https://remote.example", "remote.example")
+            val remote = controller.refreshRemoteHostStatus("https://remote.example")
+            assertFalse(remote.supported)
+            assertEquals(RemoteHostKeepAwakeMode.UNSUPPORTED, remote.mode)
+            assertEquals(
+                RemoteHostKeepAwakeNoticeKind.LOCAL_PHONE,
+                resolveRemoteHostKeepAwakeKind(isLocalPhoneServer = true, remoteHost = remote),
+            )
+            assertEquals(
+                RemoteHostKeepAwakeNoticeKind.UNSUPPORTED_REMOTE,
+                resolveRemoteHostKeepAwakeKind(isLocalPhoneServer = false, remoteHost = remote),
+            )
+            assertEquals(
+                RemoteHostKeepAwakeNoticeKind.SUPPORTED_REMOTE,
+                resolveRemoteHostKeepAwakeKind(
+                    isLocalPhoneServer = false,
+                    remoteHost = remote.copy(supported = true),
+                ),
+            )
         }
 
     // -------------------------------------------------------------------------

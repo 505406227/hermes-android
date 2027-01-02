@@ -100,6 +100,9 @@ internal fun RootSettingsWorkspacePage(
         )
     ProfileSettingsScreen(
         store = profiles,
+        keepAwakeController = parity.keepAwakeController,
+        keepAwakePolicyStore = parity.keepAwakePolicyStore,
+        isLocalPhoneServer = api.phone != null,
         phoneControlProfile = settingsProfile,
         phoneControlSlot = { index, count ->
             SettingsPhoneControlSlot(

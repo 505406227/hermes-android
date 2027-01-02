@@ -116,6 +116,9 @@ internal fun rememberNotificationRequest(
 internal fun ResultReminderSettings(
     profile: String? = null,
     profiles: List<String> = emptyList(),
+    keepAwakeController: KeepAwakeController? = null,
+    keepAwakePolicyStore: KeepAwakePolicyStore? = null,
+    isLocalPhoneServer: Boolean = false,
 ) {
     val context = LocalContext.current
     val account = DashboardSessions.get(context).account ?: return
@@ -145,6 +148,11 @@ internal fun ResultReminderSettings(
         }
         PromptReminderSettings(account)
         LiveProgressNotificationSettings()
+        KeepAwakeSettings(
+            controller = keepAwakeController,
+            policyStore = keepAwakePolicyStore,
+            isLocalPhoneServer = isLocalPhoneServer,
+        )
         RelaySettings(account, profile, profiles)
     }
 }

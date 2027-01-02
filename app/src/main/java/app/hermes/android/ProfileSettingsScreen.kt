@@ -416,6 +416,9 @@ internal fun ProfileSettingsScreen(
     onOpenAgentStats: AgentPanelAction? = null,
     phoneControlProfile: String? = null,
     phoneControlSlot: (@Composable (index: Int, count: Int) -> Unit)? = null,
+    keepAwakeController: KeepAwakeController? = null,
+    keepAwakePolicyStore: KeepAwakePolicyStore? = null,
+    isLocalPhoneServer: Boolean = false,
 ) {
     val haptics = LocalHapticFeedback.current
     val localMemoryClient = LocalMemoryEditorClient.current
@@ -857,10 +860,14 @@ internal fun ProfileSettingsScreen(
                     )
                 }
                 ResultReminderSettings(
-                    activeProfile,
-                    store.directory?.profiles.orEmpty().filter {
-                        canDisplayBotProfile(it, store.directory, store.directoryVerified, store.directoryDenied)
-                    },
+                    profile = activeProfile,
+                    profiles =
+                        store.directory?.profiles.orEmpty().filter {
+                            canDisplayBotProfile(it, store.directory, store.directoryVerified, store.directoryDenied)
+                        },
+                    keepAwakeController = keepAwakeController,
+                    keepAwakePolicyStore = keepAwakePolicyStore,
+                    isLocalPhoneServer = isLocalPhoneServer,
                 )
                 val actions =
                     listOfNotNull(
