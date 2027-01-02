@@ -60,7 +60,10 @@ class TermuxRunCommandDeviceTest {
                 deviceId = "device-test-id",
                 targetOrigin = origin,
                 nowEpochMs = now,
-                serviceStarter = { starts.incrementAndGet() },
+                serviceStarter = {
+                    starts.incrementAndGet()
+                    true
+                },
             )
         assertEquals(TermuxRunCommandDispatchResult.TermuxNotInstalled, result)
         assertEquals(0, starts.get())

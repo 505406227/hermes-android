@@ -135,7 +135,7 @@ internal fun dispatchTermuxGatewayAction(
     targetOrigin: HttpUrl,
     nowEpochMs: Long,
     capabilityProvider: () -> TermuxRunCommandCapability = { inspectTermuxRunCommandCapability(context) },
-    serviceStarter: (Intent) -> Unit = { context.startService(it) },
+    serviceStarter: (Intent) -> Boolean = { context.startService(it) != null },
 ): TermuxRunCommandDispatchResult {
     val decision =
         TermuxGatewayLaunchPolicy.authorize(
@@ -161,8 +161,11 @@ internal fun dispatchTermuxGatewayAction(
     }
     val intent = buildTermuxRunCommandIntent(permitted)
     return try {
-        serviceStarter(intent)
-        TermuxRunCommandDispatchResult.Dispatched(permitted.action)
+        if (serviceStarter(intent)) {
+            TermuxRunCommandDispatchResult.Dispatched(permitted.action)
+        } else {
+            TermuxRunCommandDispatchResult.ExternalAppsOrBackgroundBlocked("termux_service_unavailable")
+        }
     } catch (err: SecurityException) {
         TermuxRunCommandDispatchResult.ExternalAppsOrBackgroundBlocked(err.message)
     } catch (err: IllegalStateException) {

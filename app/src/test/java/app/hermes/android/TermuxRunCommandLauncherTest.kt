@@ -270,7 +270,10 @@ class TermuxRunCommandLauncherTest {
         )
 
         val starts = AtomicInteger(0)
-        val starter: (Intent) -> Unit = { starts.incrementAndGet() }
+        val starter: (Intent) -> Boolean = {
+            starts.incrementAndGet()
+            true
+        }
 
         assertEquals(
             TermuxRunCommandDispatchResult.Denied(TermuxLaunchDenial.GRANT_MISSING),
@@ -440,6 +443,30 @@ class TermuxRunCommandLauncherTest {
         )
         assertEquals(1, backgroundAttempts.get())
 
+        val nullStartAttempts = AtomicInteger(0)
+        val nullStartResult =
+            dispatchTermuxGatewayAction(
+                context = device,
+                action = TermuxGatewayAction.CHECK_STATUS,
+                grant = validGrant(),
+                userId = "user-1",
+                botScope = "default",
+                deviceId = "dev-1",
+                targetOrigin = origin,
+                nowEpochMs = now,
+                capabilityProvider = { validCap },
+                serviceStarter = {
+                    nullStartAttempts.incrementAndGet()
+                    false
+                },
+            )
+        assertEquals(
+            TermuxRunCommandDispatchResult.ExternalAppsOrBackgroundBlocked("termux_service_unavailable"),
+            nullStartResult,
+        )
+        assertEquals(1, nullStartAttempts.get())
+        assertEquals(0, starts.get())
+
         for (action in TermuxGatewayAction.entries) {
             val result =
                 dispatchTermuxGatewayAction(
@@ -480,7 +507,10 @@ class TermuxRunCommandLauncherTest {
                 action = TermuxGatewayAction.CHECK_STATUS,
                 rawUrl = "http://127.0.0.1:8642/",
                 capabilityProvider = { ready },
-                serviceStarter = { starts.incrementAndGet() },
+                serviceStarter = {
+                    starts.incrementAndGet()
+                    true
+                },
             ),
         )
         assertEquals(
@@ -489,7 +519,10 @@ class TermuxRunCommandLauncherTest {
                 action = TermuxGatewayAction.START_GATEWAY,
                 rawUrl = "http://example.com:8642/",
                 capabilityProvider = { ready },
-                serviceStarter = { starts.incrementAndGet() },
+                serviceStarter = {
+                    starts.incrementAndGet()
+                    true
+                },
             ),
         )
         assertEquals(0, starts.get())
@@ -502,7 +535,10 @@ class TermuxRunCommandLauncherTest {
                 action = TermuxGatewayAction.CHECK_STATUS,
                 rawUrl = "http://127.0.0.1:8642",
                 capabilityProvider = { ready },
-                serviceStarter = { starts.incrementAndGet() },
+                serviceStarter = {
+                    starts.incrementAndGet()
+                    true
+                },
             )
         assertEquals(TermuxRunCommandDispatchResult.Dispatched(TermuxGatewayAction.CHECK_STATUS), dispatched)
         assertEquals(1, starts.get())
@@ -528,7 +564,10 @@ class TermuxRunCommandLauncherTest {
             action = TermuxGatewayAction.CHECK_STATUS,
             rawUrl = "http://127.0.0.1:8642/",
             capabilityProvider = { ready },
-            serviceStarter = { starts.incrementAndGet() },
+            serviceStarter = {
+                starts.incrementAndGet()
+                true
+            },
         )
         assertEquals(2, starts.get())
 
@@ -540,7 +579,10 @@ class TermuxRunCommandLauncherTest {
             action = TermuxGatewayAction.CHECK_STATUS,
             rawUrl = "http://127.0.0.1:8642/",
             capabilityProvider = { ready },
-            serviceStarter = { starts.incrementAndGet() },
+            serviceStarter = {
+                starts.incrementAndGet()
+                true
+            },
         )
         assertEquals(3, starts.get())
 

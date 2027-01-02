@@ -1441,7 +1441,7 @@ internal class DashboardSessions(
         scopeOverride: TermuxRunCommandScope? = null,
         nowEpochMs: Long = System.currentTimeMillis(),
         capabilityProvider: () -> TermuxRunCommandCapability = { inspectTermuxRunCommandCapability(context) },
-        serviceStarter: (Intent) -> Unit = { context.startService(it) },
+        serviceStarter: (Intent) -> Boolean = { context.startService(it) != null },
     ): TermuxRunCommandDispatchResult {
         val validation =
             when (
