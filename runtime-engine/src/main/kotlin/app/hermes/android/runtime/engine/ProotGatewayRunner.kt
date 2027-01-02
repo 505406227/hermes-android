@@ -220,6 +220,7 @@ class ProotGatewayRunner(
             "Invalid homeDirName"
         }
     }
+
     /** Distinct exception raised when `ProcessBuilder.start()` fails before reading `READY`. */
     class LaunchException(
         cause: IOException,

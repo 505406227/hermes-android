@@ -776,7 +776,7 @@ internal fun PhoneGatewaySheet(
                     }
                 },
                 onPhase = { phase = it },
-                canOpen = { attempt == 0 },
+                canOpen = { attempt == 0 && !showStandaloneSheet },
                 onMismatch = { dashboard.clearPhoneStartupHandoff() },
                 finishEditing = ::finishPreviewEditing,
             )

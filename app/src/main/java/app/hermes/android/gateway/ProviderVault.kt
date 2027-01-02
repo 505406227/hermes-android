@@ -55,7 +55,13 @@ internal class ProviderVault(
 
     /** First slot is the saved default. Commit an edit and its selection together. */
     @Synchronized
-    fun read(): List<Provider> {
+    fun read(): List<Provider> = readInternal(persistLegacy = true)
+
+    /** Reads saved providers without mutating preferences (safe across process boundaries). */
+    @Synchronized
+    fun readReadOnly(): List<Provider> = readInternal(persistLegacy = false)
+
+    private fun readInternal(persistLegacy: Boolean): List<Provider> {
         val payload = prefs.getString("providers", null)
         if (payload != null) {
             val saved = JSONArray(decrypt(payload, associatedData))
@@ -72,7 +78,9 @@ internal class ProviderVault(
                 require(config.optString("default") == model && config.optString("provider") == "custom")
                 RelayRoute.legacy(config)
             }.getOrNull()
-        return listOf(Provider(base, model, credential, route = route)).also(::store)
+        return listOf(Provider(base, model, credential, route = route)).also {
+            if (persistLegacy) store(it)
+        }
     }
 
     @Synchronized

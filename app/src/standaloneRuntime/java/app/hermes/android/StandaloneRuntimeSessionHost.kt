@@ -43,6 +43,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import javax.xml.XMLConstants
 import javax.xml.parsers.SAXParserFactory
 
 /** Package presence and same-key signature trust status for `:runtime`. */
@@ -456,6 +457,7 @@ internal class StandaloneRuntimeSessionHost(
         context: Context,
         access: PhoneAccess,
     ) {
+        var shouldSendStop = false
         val matched =
             synchronized(lifecycleLock) {
                 val current = activeSession.get()
@@ -463,6 +465,7 @@ internal class StandaloneRuntimeSessionHost(
                     inFlightStopCount.incrementAndGet()
                     current
                 } else {
+                    shouldSendStop = current == null && inFlightStopCount.get() == 0
                     null
                 }
             }
@@ -470,7 +473,7 @@ internal class StandaloneRuntimeSessionHost(
             stopSessionAsync(context, matched)
             return
         }
-        // Superseded or never committed: stop and release ONLY this access without touching activeSession.
+        // Superseded or never committed: never send TX_STOP if another session is active or stopping.
         val standaloneBinding = access.binding as? StandalonePhoneBinding
         standaloneBinding?.markClosingForStop()
         val prefs = prefsStoreFactory(context)
@@ -479,8 +482,10 @@ internal class StandaloneRuntimeSessionHost(
             try {
                 stopExecutor.submit {
                     try {
-                        standaloneBinding?.stopBridgeBlocking()?.let { resp ->
-                            prefs.recordMinGeneration(resp.minGeneration)
+                        if (shouldSendStop) {
+                            standaloneBinding?.stopBridgeBlocking()?.let { resp ->
+                                prefs.recordMinGeneration(resp.minGeneration)
+                            }
                         }
                     } finally {
                         runCatching { access.release() }
@@ -695,6 +700,8 @@ internal fun parseSharedPrefsXml(file: File): Map<String, Any?> {
     val factory = SAXParserFactory.newInstance()
     factory.isNamespaceAware = false
     factory.isValidating = false
+    factory.isXIncludeAware = false
+    runCatching { factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true) }
     runCatching { factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
     runCatching { factory.setFeature("http://xml.org/sax/features/external-general-entities", false) }
     runCatching { factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
@@ -822,10 +829,8 @@ internal fun readProvidersFresh(context: Context): List<Provider> {
     if (!PhoneProtocol.instance.matches(home)) return emptyList()
     val legacyConfig = File(context.noBackupFilesDir, "hermes-home/.hermes/config.yaml")
     return when {
-        entries.containsKey("providers") ->
-            ProviderVault(prefs = ReadOnlyMapSharedPreferences(entries), legacyConfig = legacyConfig).read()
-        entries.containsKey("provider") ->
-            ProviderVault(context).read()
+        entries.containsKey("providers") || entries.containsKey("provider") ->
+            ProviderVault(prefs = ReadOnlyMapSharedPreferences(entries), legacyConfig = legacyConfig).readReadOnly()
         else -> emptyList()
     }
 }

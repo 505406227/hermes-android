@@ -276,8 +276,11 @@ class StandaloneRuntimeProductionEntryDeviceTest {
                 Intent().apply {
                     component = ComponentName(runtimePackage, StandaloneRuntimeProtocol.SERVICE_CLASS)
                 }
-            val probeBound = context.bindService(bindIntent, probeConnection, Context.BIND_AUTO_CREATE)
+            var probeBound = context.bindService(bindIntent, probeConnection, Context.BIND_AUTO_CREATE)
             var access: PhoneAccess? = null
+            var hostBRef: StandaloneRuntimeSessionHost? = null
+            var scopeARef: AccountStorageScope? = null
+            val draftKey = "r2s4_draft_persistence_marker"
             try {
                 assertTrue("Probe bindService must succeed", probeBound)
                 assertTrue("Probe must connect", probeConnected.await(5_000L, TimeUnit.MILLISECONDS))
@@ -328,8 +331,7 @@ class StandaloneRuntimeProductionEntryDeviceTest {
                 val directory = withTimeout(90_000L) { api.nativeGateway.profileDirectory() }
                 assertTrue(directory.profiles.contains("default"))
                 val identityA = requireNotNull(api.identity)
-                val scopeA = AccountStorageScope.forAccount(phoneOrigin, identityA)
-                val draftKey = "r2s4_draft_persistence_marker"
+                val scopeA = AccountStorageScope.forAccount(phoneOrigin, identityA).also { scopeARef = it }
                 val draftValue = "draft-${UUID.randomUUID()}"
                 scopeA.chatPreferences(context).edit(commit = true) { putString(draftKey, draftValue) }
                 val homeA1 = start.home
@@ -436,6 +438,15 @@ class StandaloneRuntimeProductionEntryDeviceTest {
                 } finally {
                     rebound.close()
                 }
+                // Release probe binding so StandaloneRuntimeService tears down cleanly before restarting A / starting B.
+                if (probeBound) {
+                    try {
+                        context.unbindService(probeConnection)
+                    } catch (_: IllegalArgumentException) {
+                        // Already unbound.
+                    }
+                    probeBound = false
+                }
 
                 // Restart for same authorized identity A: home id and draft scope must match homeA1.
                 val restartedA =
@@ -474,7 +485,7 @@ class StandaloneRuntimeProductionEntryDeviceTest {
                             ModelRelayHandle(relay, p)
                         },
                         prefsStoreFactory = { prefsB },
-                    )
+                    ).also { hostBRef = it }
                 val openedB =
                     withTimeout(320_000L) {
                         hostB.startAndOpenAccess(context) {}
@@ -488,11 +499,13 @@ class StandaloneRuntimeProductionEntryDeviceTest {
                 hostB.stopActive(context)
                 hostB.awaitPendingStops()
                 access = null
-                scopeA.chatPreferences(context).edit(commit = true) { remove(draftKey) }
             } finally {
+                hostBRef?.stopActive(context)
+                hostBRef?.awaitPendingStops()
                 host.stopActive(context)
                 host.awaitPendingStops()
                 access?.release()
+                scopeARef?.chatPreferences(context)?.edit(commit = true) { remove(draftKey) }
                 rawClientRef.get()?.close()
                 rawRelayRef.get()?.close()
                 modelTransport.connectionPool.evictAll()

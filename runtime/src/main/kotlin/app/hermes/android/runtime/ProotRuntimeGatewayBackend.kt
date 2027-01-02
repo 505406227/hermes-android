@@ -49,6 +49,10 @@ internal class ProotRuntimeGatewayBackend(
         }
     private val watchdog = Executors.newSingleThreadScheduledExecutor()
 
+    init {
+        require(HOME_HEX_PATTERN.matches(home)) { "Invalid standalone gateway home id" }
+    }
+
     private val runner =
         ProotGatewayRunner(
             paths =
@@ -61,10 +65,6 @@ internal class ProotRuntimeGatewayBackend(
             openAsset = { name -> appContext.assets.open(name) },
             homeDirName = "hermes-home-$home",
         )
-
-    init {
-        require(HOME_HEX_PATTERN.matches(home)) { "Invalid standalone gateway home id" }
-    }
 
     @Volatile private var session: ProotGatewaySession? = null
 

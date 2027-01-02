@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.os.RemoteException
 import app.hermes.android.gateway.PhoneProtocol
 import app.hermes.android.runtime.contract.RuntimeGatewayStartResponse
 import app.hermes.android.runtime.contract.RuntimeIpcGrant
@@ -80,6 +81,10 @@ internal class StandalonePhoneBinding(
         } catch (_: SecurityException) {
             null
         } catch (_: IllegalStateException) {
+            null
+        } catch (_: RemoteException) {
+            null
+        } catch (_: RuntimeException) {
             null
         }
     }

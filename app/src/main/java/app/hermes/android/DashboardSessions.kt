@@ -513,6 +513,7 @@ internal class DashboardSessions(
         fun matchesAuthorization(): Boolean =
             (expectedAccountGeneration == null || accountTransitionRevision.get() == expectedAccountGeneration) &&
                 stillAuthorized()
+
         if (requiredReminderLogin != null &&
             (
                 isStandalone ||
@@ -603,9 +604,18 @@ internal class DashboardSessions(
                 pendingPhoneStartupHandoff = null
                 phoneStartupBots = null
             }
+            val previousStandaloneAccess =
+                if (isStandalone) {
+                    account?.api?.phone?.takeIf { it.binding.isStandaloneRuntime && it.binding !== access.binding }
+                } else {
+                    null
+                }
             if (isStandalone) {
                 if (!stillOpening()) throw GatewayIssue("changed")
-                release(continuing = phoneReminderLogin, preservePhoneLogin = true)
+                release(continuing = phoneReminderLogin, preservePhoneLogin = true, stopStandaloneOnExit = false)
+                if (previousStandaloneAccess != null) {
+                    StandaloneRuntimeLaunchers.current()?.stopSessionForAccess(context, previousStandaloneAccess)
+                }
             } else {
                 release(continuing = login)
             }
@@ -642,8 +652,8 @@ internal class DashboardSessions(
                     }
                 }
             }
+            phoneSheet = false
             if (!isStandalone) {
-                phoneSheet = false
                 resumeHome = null
             }
         } finally {
@@ -1866,11 +1876,12 @@ internal class DashboardSessions(
     private fun suspendAccount(
         continuing: PhoneReminderLogin? = null,
         preservePhoneLogin: Boolean = false,
+        stopStandaloneOnExit: Boolean = true,
     ) {
         val exitingStandalone = isExitingStandalone()
         val preserve = shouldPreservePhoneLoginOnExit(preservePhoneLogin, exitingStandalone)
         val effectiveContinuing = if (preserve) phoneReminderLogin else continuing
-        if (exitingStandalone) {
+        if (exitingStandalone && stopStandaloneOnExit) {
             StandaloneRuntimeLaunchers.current()?.stopActive(context)
         }
         reminderExits = reminderExits.endExitContext()
@@ -1907,6 +1918,7 @@ internal class DashboardSessions(
     private fun release(
         continuing: PhoneReminderLogin? = null,
         preservePhoneLogin: Boolean = false,
+        stopStandaloneOnExit: Boolean = true,
     ) {
         val exitingStandalone = isExitingStandalone()
         val preserve = shouldPreservePhoneLoginOnExit(preservePhoneLogin, exitingStandalone)
@@ -1914,10 +1926,10 @@ internal class DashboardSessions(
         api?.let { current ->
             accountProbeBackoff.preserveFrom(current.origin.toString(), current, null)
         }
-        if (exitingStandalone) {
+        if (exitingStandalone && stopStandaloneOnExit) {
             StandaloneRuntimeLaunchers.current()?.stopActive(context)
         }
-        suspendAccount(effectiveContinuing, preserve)
+        suspendAccount(effectiveContinuing, preserve, stopStandaloneOnExit = stopStandaloneOnExit)
         accountTransitionRevision.incrementAndGet()
         legacyOffer = null
         api?.deactivate()

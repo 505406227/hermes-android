@@ -751,10 +751,26 @@ class StandaloneRuntimeService : Service() {
         callerDigests: Set<String>,
         scope: SessionScope,
     ): String {
-        val existingSalt = prefs.getString(KEY_HOME_SALT, null)
+        if (homeSaltCorrupted || homeSaltDirty) {
+            throw SecurityException(
+                if (homeSaltCorrupted) {
+                    "Standalone runtime denied: home_identity_store_corrupted"
+                } else {
+                    "Standalone runtime denied: home_identity_persist_failed"
+                },
+            )
+        }
+        val existingSalt =
+            try {
+                prefs.getString(KEY_HOME_SALT, null)
+            } catch (failure: RuntimeException) {
+                homeSaltCorrupted = true
+                throw SecurityException("Standalone runtime denied: home_identity_store_corrupted", failure)
+            }
         val salt =
             if (existingSalt != null) {
                 if (!HOME_SALT_PATTERN.matches(existingSalt)) {
+                    homeSaltCorrupted = true
                     throw SecurityException("Standalone runtime denied: home_identity_store_corrupted")
                 }
                 existingSalt
@@ -764,11 +780,14 @@ class StandaloneRuntimeService : Service() {
                     try {
                         prefs.edit().putString(KEY_HOME_SALT, generated).commit()
                     } catch (failure: RuntimeException) {
+                        homeSaltDirty = true
                         throw SecurityException("Standalone runtime denied: home_identity_persist_failed", failure)
                     }
                 if (!committed) {
+                    homeSaltDirty = true
                     throw SecurityException("Standalone runtime denied: home_identity_persist_failed")
                 }
+                homeSaltDirty = false
                 generated
             }
         val sortedDigests = callerDigests.sorted().joinToString(",")
@@ -861,6 +880,8 @@ class StandaloneRuntimeService : Service() {
         var storeLoaded = false
         var storeCorrupted = false
         var storeDirty = false
+        var homeSaltCorrupted = false
+        var homeSaltDirty = false
 
         fun ensureRevocationStoreLoadedLocked(context: Context): SharedPreferences {
             if (storeCorrupted) {
