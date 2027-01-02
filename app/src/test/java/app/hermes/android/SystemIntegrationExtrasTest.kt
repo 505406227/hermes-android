@@ -1065,42 +1065,42 @@ class SystemIntegrationExtrasTest {
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun withQuickTileReviewFixture(block: (DashboardAccount, ChatState, SprintWorkspaceController, TaskAccess) -> Unit) =
         runBlocking {
-        Dispatchers.setMain(Dispatchers.Unconfined)
-        try {
-            withDashboardTestApi { _, api ->
-                val state =
-                    ChatState(
-                        ComposerDraftStore(ChatReadingPositionStoreTest.InMemoryReadingPrefs()),
-                    ).apply { logged = true }
-                try {
-                    val profiles =
-                        BotProfileStore(
-                            BotProfileClient { _, _, _ -> error("No profile requests") },
-                            loadDirectory = { NativeProfileDirectory("alpha", listOf("alpha", "beta")) },
-                            dispatcher = Dispatchers.Unconfined,
-                        )
-                    profiles.refreshDirectory()
-                    val storage = api.storageScopeFor(requireNotNull(api.identity))
-                    val account = DashboardAccount(api, storage, "test-owner")
-                    val sprint =
-                        SprintWorkspaceController(
-                            OfflineComposerFixture(),
-                            api,
-                            storage.key,
-                            state.appScope,
-                            { state.authGeneration },
-                            { state.logged },
-                        )
-                    val access = TaskAccess(api, state, profiles, sprint)
-                    block(account, state, sprint, access)
-                } finally {
-                    state.appScope.cancel()
+            Dispatchers.setMain(Dispatchers.Unconfined)
+            try {
+                withDashboardTestApi { _, api ->
+                    val state =
+                        ChatState(
+                            ComposerDraftStore(ChatReadingPositionStoreTest.InMemoryReadingPrefs()),
+                        ).apply { logged = true }
+                    try {
+                        val profiles =
+                            BotProfileStore(
+                                BotProfileClient { _, _, _ -> error("No profile requests") },
+                                loadDirectory = { NativeProfileDirectory("alpha", listOf("alpha", "beta")) },
+                                dispatcher = Dispatchers.Unconfined,
+                            )
+                        profiles.refreshDirectory()
+                        val storage = api.storageScopeFor(requireNotNull(api.identity))
+                        val account = DashboardAccount(api, storage, "test-owner")
+                        val sprint =
+                            SprintWorkspaceController(
+                                OfflineComposerFixture(),
+                                api,
+                                storage.key,
+                                state.appScope,
+                                { state.authGeneration },
+                                { state.logged },
+                            )
+                        val access = TaskAccess(api, state, profiles, sprint)
+                        block(account, state, sprint, access)
+                    } finally {
+                        state.appScope.cancel()
+                    }
                 }
+            } finally {
+                Dispatchers.resetMain()
             }
-        } finally {
-            Dispatchers.resetMain()
         }
-    }
 }
 
 private class FakePhoneKeepAwakeBackend : PhoneKeepAwakeBackend {
