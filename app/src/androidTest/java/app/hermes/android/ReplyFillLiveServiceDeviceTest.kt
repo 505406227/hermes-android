@@ -123,33 +123,53 @@ class ReplyFillLiveServiceDeviceTest {
             assertTrue("Expected $component to be visible in phoneAssistLaunchers", inLaunchers)
             target = PhoneAssistTarget(component, LaunchReadinessSyntheticTargetActivity.LABEL)
         } catch (t: Throwable) {
-            tearDown()
+            try {
+                tearDown()
+            } catch (cleanupErr: Throwable) {
+                t.addSuppressed(cleanupErr)
+            }
             throw t
         }
     }
 
     @After
     fun tearDown() {
-        try {
-            val active = if (::service.isInitialized) service else PhoneAssistService.active
-            if (active != null) {
-                runCatching { inst.runOnMainSync { active.finishSession() } }
+        var failure: Throwable? = null
+
+        fun record(t: Throwable) {
+            if (failure == null) {
+                failure = t
+            } else {
+                failure?.addSuppressed(t)
             }
-            val state = accountState
-            if (state != null) {
-                runCatching { inst.runOnMainSync { state.value = previousAccount } }
-                accountState = null
-            }
-            if (::syntheticPrefs.isInitialized && ::syntheticAccount.isInitialized) {
-                runCatching { syntheticPrefs.edit().clear().commit() }
-                runCatching { targetCtx.deleteSharedPreferences(syntheticAccount.storage.chatFile) }
-            }
-            ipcThread?.quitSafely()
-            ipcThread = null
-            ipcHandler = null
-        } finally {
-            restoreAccessibilitySettings()
         }
+
+        fun runStep(block: () -> Unit) {
+            try {
+                block()
+            } catch (t: Throwable) {
+                record(t)
+            }
+        }
+
+        val active = if (::service.isInitialized) service else PhoneAssistService.active
+        if (active != null) {
+            runStep { inst.runOnMainSync { active.finishSession() } }
+        }
+        val state = accountState
+        if (state != null) {
+            runStep { inst.runOnMainSync { state.value = previousAccount } }
+            accountState = null
+        }
+        if (::syntheticPrefs.isInitialized && ::syntheticAccount.isInitialized) {
+            runStep { syntheticPrefs.edit().clear().commit() }
+            runStep { targetCtx.deleteSharedPreferences(syntheticAccount.storage.chatFile) }
+        }
+        runStep { ipcThread?.quitSafely() }
+        ipcThread = null
+        ipcHandler = null
+        runStep { restoreAccessibilitySettings() }
+        failure?.let { throw it }
     }
 
     @Test
@@ -401,6 +421,7 @@ class ReplyFillLiveServiceDeviceTest {
             runCatching {
                 targetCtx.sendBroadcast(
                     Intent(LaunchReadinessSyntheticTargetActivity.ACTION_REPLY_FILL_CONTROL)
+                        .setPackage(syntheticPkg)
                         .putExtra(LaunchReadinessSyntheticTargetActivity.EXTRA_FINISH, true),
                 )
             }
@@ -456,19 +477,25 @@ class ReplyFillLiveServiceDeviceTest {
                 ) {
                     if (resultCode == Activity.RESULT_OK) {
                         val extras = getResultExtras(false)
-                        if (extras != null) {
+                        val hasAllKeys =
+                            extras != null &&
+                                extras.containsKey(LaunchReadinessSyntheticTargetActivity.KEY_NORMAL) &&
+                                extras.containsKey(LaunchReadinessSyntheticTargetActivity.KEY_PASSWORD) &&
+                                extras.containsKey(LaunchReadinessSyntheticTargetActivity.KEY_OVERFLOW)
+                        if (hasAllKeys) {
+                            val bundle = requireNotNull(extras)
                             resultRef.set(
                                 ProbeFields(
                                     normal =
-                                        extras
+                                        bundle
                                             .getString(LaunchReadinessSyntheticTargetActivity.KEY_NORMAL)
                                             .orEmpty(),
                                     password =
-                                        extras
+                                        bundle
                                             .getString(LaunchReadinessSyntheticTargetActivity.KEY_PASSWORD)
                                             .orEmpty(),
                                     overflow =
-                                        extras
+                                        bundle
                                             .getString(LaunchReadinessSyntheticTargetActivity.KEY_OVERFLOW)
                                             .orEmpty(),
                                 ),
@@ -480,6 +507,7 @@ class ReplyFillLiveServiceDeviceTest {
             }
         val intent =
             Intent(LaunchReadinessSyntheticTargetActivity.ACTION_REPLY_FILL_CONTROL)
+                .setPackage(syntheticPkg)
                 .putExtra(LaunchReadinessSyntheticTargetActivity.EXTRA_RESET, reset)
                 .putExtra(LaunchReadinessSyntheticTargetActivity.EXTRA_NORMAL_TEXT, normal)
                 .putExtra(LaunchReadinessSyntheticTargetActivity.EXTRA_PASSWORD_TEXT, password)
@@ -687,8 +715,14 @@ class ReplyFillLiveServiceDeviceTest {
         }
 
         accessibilitySettingsModified = true
-        runShell("settings delete secure enabled_accessibility_services")
-        runShell("settings put secure accessibility_enabled 0")
+        val otherServices =
+            existingEntries.filterNot { ComponentName.unflattenFromString(it) == expectedComponent }
+        if (otherServices.isEmpty()) {
+            runShell("settings delete secure enabled_accessibility_services")
+            runShell("settings put secure accessibility_enabled 0")
+        } else {
+            runShell("settings put secure enabled_accessibility_services ${otherServices.joinToString(":")}")
+        }
         Thread.sleep(400L)
         runShell("settings put secure enabled_accessibility_services $targetServices")
         runShell("settings put secure accessibility_enabled 1")
@@ -719,17 +753,44 @@ class ReplyFillLiveServiceDeviceTest {
         accessibilitySnapshotSaved = false
         accessibilitySettingsModified = false
         if (!shouldRestore) return
-        runCatching {
-            if (originalEnabledServices.isEmpty() || originalEnabledServices == "null") {
-                runShell("settings delete secure enabled_accessibility_services")
-            } else {
-                runShell("settings put secure enabled_accessibility_services $originalEnabledServices")
+        val originalServicesEmpty = originalEnabledServices.isEmpty() || originalEnabledServices == "null"
+        val originalEnabledEmpty = originalAccessibilityEnabled.isEmpty() || originalAccessibilityEnabled == "null"
+        if (originalServicesEmpty) {
+            runShell("settings delete secure enabled_accessibility_services")
+        } else {
+            runShell("settings put secure enabled_accessibility_services $originalEnabledServices")
+        }
+        if (originalEnabledEmpty) {
+            runShell("settings delete secure accessibility_enabled")
+        } else {
+            runShell("settings put secure accessibility_enabled $originalAccessibilityEnabled")
+        }
+        var observedServices = ""
+        var observedEnabled = ""
+        val restored =
+            waitUntil(2_000L) {
+                observedServices = runShell("settings get secure enabled_accessibility_services").trim()
+                observedEnabled = runShell("settings get secure accessibility_enabled").trim()
+                val servicesOk =
+                    if (originalServicesEmpty) {
+                        observedServices.isEmpty() || observedServices == "null"
+                    } else {
+                        observedServices == originalEnabledServices
+                    }
+                val enabledOk =
+                    if (originalEnabledEmpty) {
+                        observedEnabled.isEmpty() || observedEnabled == "null"
+                    } else {
+                        observedEnabled == originalAccessibilityEnabled
+                    }
+                servicesOk && enabledOk
             }
-        }
-        runCatching {
-            val restoredEnabled = originalAccessibilityEnabled.takeIf { it == "0" || it == "1" } ?: "0"
-            runShell("settings put secure accessibility_enabled $restoredEnabled")
-        }
+        assertTrue(
+            "Accessibility settings restore mismatch: services=$observedServices " +
+                "(expected=$originalEnabledServices), enabled=$observedEnabled " +
+                "(expected=$originalAccessibilityEnabled)",
+            restored,
+        )
     }
 
     private fun waitUntil(
