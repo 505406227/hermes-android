@@ -253,11 +253,10 @@ internal object RuntimeIntegrity {
         runCatching { Files.deleteIfExists(path) }
     }
 
-    internal fun sha256Hex(file: File): String = sha256Hex(
-        file.toPath(),
-        MessageDigest.getInstance("SHA-256"),
-        ByteArray(IO_BUFFER_BYTES),
-    )
+    internal fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        return sha256Hex(file.toPath(), digest, ByteArray(IO_BUFFER_BYTES))
+    }
 
     private fun sha256Hex(
         file: Path,
