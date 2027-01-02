@@ -1680,4 +1680,127 @@ class Batch1024FolderUnificationTest {
             ),
         )
     }
+
+    @Test
+    fun syncMultiFolderRootsForAllFilesGrantRollsBackOnPartialFailure() {
+        val site = subject.normalizedOrigin
+        val folderC = "content://com.android.externalstorage.documents/tree/primary%3AFolderC"
+        val folderD = "content://com.android.externalstorage.documents/tree/primary%3AFolderD"
+        val failOnThirdBackend =
+            object : StorageGrantBackend {
+                val delegate = FakeStorageGrantBackend()
+                var failUri: String? = null
+
+                override fun loadRawJson(): String? = delegate.loadRawJson()
+
+                override fun saveRawJson(serialized: String): Boolean = delegate.saveRawJson(serialized)
+
+                override fun persistedUriPermissions(): List<PersistedUriPermissionState> = delegate.persistedUriPermissions()
+
+                override fun takePersistablePermission(
+                    treeUri: String,
+                    writable: Boolean,
+                ) {
+                    if (treeUri == failUri) throw SecurityException("simulated failure on $treeUri")
+                    delegate.takePersistablePermission(treeUri, writable)
+                }
+
+                override fun releasePersistablePermission(
+                    treeUri: String,
+                    releaseRead: Boolean,
+                    releaseWrite: Boolean,
+                ) = delegate.releasePersistablePermission(treeUri, releaseRead, releaseWrite)
+
+                override fun isAllFilesAccessGranted(): Boolean = delegate.isAllFilesAccessGranted()
+            }
+        val multi = MultiFolderStorageManager(failOnThirdBackend)
+        multi.grantFolder(subject.accountIdentity, subject.botProfile, folderA, "FolderA", writable = true, siteKey = site)
+        multi.grantFolder(subject.accountIdentity, subject.botProfile, folderB, "FolderB", writable = false, siteKey = site)
+
+        val allFilesRw =
+            requireNotNull(
+                buildSanitizedEditorGrant(
+                    grantId = "all-files-rollback-rw",
+                    subject = subject,
+                    capability = MobileCapability.FILES,
+                    duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                    selectedOperations = setOf(MobileOperationType.READ, MobileOperationType.UPDATE),
+                    dataScope = MobileDataScope(fileAccessTier = FileAccessTier.ALL_FILES),
+                    confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                    nowWallMs = baseWallMs,
+                ),
+            )
+        failOnThirdBackend.failUri = folderD
+        try {
+            syncMultiFolderRootsForAllFilesGrant(
+                multi = multi,
+                owner = subject.accountIdentity,
+                profile = subject.botProfile,
+                grant = allFilesRw,
+                site = site,
+                hasOsWritePermission = { true },
+                regrantedWritableRoots = linkedSetOf(folderB, folderC, folderD),
+            )
+            fail("Expected partial failure to throw IllegalStateException")
+        } catch (_: IllegalStateException) {
+        }
+
+        // Orphan FolderC removed, FolderB restored to read-only, FolderA preserved as writable.
+        val afterRollback = multi.listFolders(subject.accountIdentity, subject.botProfile).associateBy { it.treeUri }
+        assertEquals(setOf(folderA, folderB), afterRollback.keys)
+        assertTrue(afterRollback.getValue(folderA).writable)
+        assertFalse(afterRollback.getValue(folderB).writable)
+
+        // Read-only downgrade failure restores previously downgraded writable entries.
+        val allFilesRo = allFilesRw.copy(allowedOperations = setOf(MobileOperationType.READ))
+        failOnThirdBackend.failUri = null
+        val flakySaveBackend =
+            object : StorageGrantBackend {
+                val delegate = failOnThirdBackend.delegate
+                var saves = 0
+                var failAtSave = -1
+
+                override fun loadRawJson(): String? = delegate.loadRawJson()
+
+                override fun saveRawJson(serialized: String): Boolean {
+                    saves++
+                    if (saves == failAtSave) return false
+                    return delegate.saveRawJson(serialized)
+                }
+
+                override fun persistedUriPermissions(): List<PersistedUriPermissionState> = delegate.persistedUriPermissions()
+
+                override fun takePersistablePermission(
+                    treeUri: String,
+                    writable: Boolean,
+                ) = delegate.takePersistablePermission(treeUri, writable)
+
+                override fun releasePersistablePermission(
+                    treeUri: String,
+                    releaseRead: Boolean,
+                    releaseWrite: Boolean,
+                ) = delegate.releasePersistablePermission(treeUri, releaseRead, releaseWrite)
+
+                override fun isAllFilesAccessGranted(): Boolean = delegate.isAllFilesAccessGranted()
+            }
+        val flakyMulti = MultiFolderStorageManager(flakySaveBackend)
+        flakyMulti.grantFolder(subject.accountIdentity, subject.botProfile, folderC, "FolderC", writable = true, siteKey = site)
+        flakySaveBackend.saves = 0
+        flakySaveBackend.failAtSave = 2
+        try {
+            syncMultiFolderRootsForAllFilesGrant(
+                multi = flakyMulti,
+                owner = subject.accountIdentity,
+                profile = subject.botProfile,
+                grant = allFilesRo,
+                site = site,
+                hasOsWritePermission = { true },
+            )
+            fail("Expected downgrade failure to throw IllegalStateException")
+        } catch (_: IllegalStateException) {
+        }
+        val afterDowngradeRollback = flakyMulti.listFolders(subject.accountIdentity, subject.botProfile).associateBy { it.treeUri }
+        assertTrue(afterDowngradeRollback.getValue(folderA).writable)
+        assertTrue(afterDowngradeRollback.getValue(folderC).writable)
+    }
 }

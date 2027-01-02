@@ -371,7 +371,10 @@ class MobileStorageAccessTest {
         )
         assertEquals(
             StorageDistributionChannel.GOOGLE_PLAY_STORE,
-            classifyStorageDistributionChannel(lookupSucceeded = true, installerPackages = listOf("com.example.mdm", null, "com.android.vending")),
+            classifyStorageDistributionChannel(
+                lookupSucceeded = true,
+                installerPackages = listOf("com.example.mdm", null, "com.android.vending"),
+            ),
         )
 
         // Successful lookup with null (adb/sideload) or non-Play installer allows sideload guidance.

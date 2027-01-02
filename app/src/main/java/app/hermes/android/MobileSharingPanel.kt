@@ -602,7 +602,9 @@ internal fun MobileSharingControls(
             .removeSuffix("/")
     var grantedFolders by remember(account, profile) { mutableStateOf(emptyList<PersistedFolderGrant>()) }
     var folderStatus by remember(account, profile) { mutableStateOf<String?>(null) }
-    var allFilesGranted by remember(context) { mutableStateOf(storageBackend.isAllFilesAccessGranted()) }
+    var allFilesGranted by remember(context) {
+        mutableStateOf(runCatching { storageBackend.isAllFilesAccessGranted() }.getOrDefault(false))
+    }
     val location = locationSource ?: remember(context) { LocalMobileLocationSource(context) }
     val consent = remember(account, profile) { MobileLocationConsent() }
     val chat = LocalMobileActions.current

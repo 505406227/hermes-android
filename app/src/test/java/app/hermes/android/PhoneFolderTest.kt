@@ -1380,4 +1380,65 @@ class PhoneFolderTest {
                 binding.close()
             }
         }
+
+    @Test
+    fun leaseIsStillValidAndRecheckFilesPolicyCatchMidSessionAllFilesOsRevocation() =
+        runTest {
+            val nowWall = ph09BaseWallMs
+            val store = MobileGrantStore(InMemoryMobileGrantStorage()) { nowWall }
+            val coordinator = MobileExecutionCoordinator(store) { nowWall }
+            val folderA = allocatePh09Folder("RootA", edit = false, revision = "rev-mid-os-revoke")
+            val cancelledIds = mutableListOf<String>()
+            var hasOsPermission = true
+            val binding =
+                PhonePermissions.bindSubjectPolicy(
+                    store = store,
+                    coordinator = coordinator,
+                    subjectForFolder = { target -> if (target === folderA) ph09Subject else null },
+                    sessionId = { "sess-ph09" },
+                    nowWallMs = { nowWall },
+                    onCancelActive = { cancelledIds.add(it) },
+                    allFilesOsPermissionGranted = { hasOsPermission },
+                )
+            try {
+                store.upsert(
+                    ph09Grant(
+                        grantId = "g-all-persistent",
+                        tier = FileAccessTier.ALL_FILES,
+                        ops = setOf(MobileOperationType.READ),
+                        mode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                        duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                    ),
+                )
+                val readReq = requireNotNull(PhoneFileRequest.parse("read_file", "Read a.txt", "a.txt", false))
+                val lease =
+                    PhonePermissions.beginAccess(
+                        folder = folderA,
+                        access = readReq,
+                        deadline = Long.MAX_VALUE,
+                        requestId = "all-persist-live",
+                        sessionId = "sess-ph09",
+                    )
+                assertTrue(lease.allowed)
+                assertTrue(lease.isStillValid())
+
+                // Flip OS permission off WITHOUT calling store.pruneInactive(...).
+                hasOsPermission = false
+                assertFalse(lease.isStillValid())
+
+                // ON_RESUME recheck cancels active lease immediately without needing a store mutation.
+                PhonePermissions.recheckFilesPolicy()
+                assertFalse(PhonePermissions.hasActiveLease("all-persist-live"))
+                assertEquals(listOf("all-persist-live"), cancelledIds)
+                assertEquals(
+                    MobileExecutionStatus.CANCELLED_BY_REVOCATION,
+                    coordinator.ledgerFlow
+                        .value
+                        .single { it.requestId == "all-persist-live" }
+                        .status,
+                )
+            } finally {
+                binding.close()
+            }
+        }
 }

@@ -821,6 +821,40 @@ internal fun syncMultiFolderRootsForGrant(
     }
 }
 
+internal class AllFilesMultiSyncRollback(
+    val newlyAddedIds: List<String>,
+    val upgradedEntries: List<PersistedFolderGrant>,
+    val downgradedEntries: List<PersistedFolderGrant>,
+) {
+    fun rollback(
+        multi: MultiFolderStorageManager,
+        owner: String,
+        profile: String,
+        site: String,
+    ) {
+        for (entry in upgradedEntries) {
+            runCatching { multi.downgradeFolderToReadOnly(entry.id) }
+        }
+        for (entry in downgradedEntries) {
+            runCatching {
+                multi.grantFolder(
+                    owner = owner,
+                    profile = profile,
+                    treeUri = entry.treeUri,
+                    label = entry.label,
+                    writable = true,
+                    siteKey = site,
+                    maxFileBytes = entry.maxFileBytes,
+                    allowBatchWrites = entry.allowBatchWrites,
+                )
+            }
+        }
+        for (id in newlyAddedIds) {
+            runCatching { multi.revokeFolder(id) }
+        }
+    }
+}
+
 internal fun syncMultiFolderRootsForAllFilesGrant(
     multi: MultiFolderStorageManager,
     owner: String,
@@ -829,41 +863,78 @@ internal fun syncMultiFolderRootsForAllFilesGrant(
     site: String,
     hasOsWritePermission: (String) -> Boolean,
     regrantedWritableRoots: Set<String> = emptySet(),
-) {
+): AllFilesMultiSyncRollback {
     if (site.isBlank()) {
         throw IllegalStateException("缺少服务器地址，无法同步共享文件夹状态。")
     }
     val effectiveOps = grant.effectiveSupportedOperations()
     val wantsWrite = MobileOperationType.CREATE in effectiveOps || MobileOperationType.UPDATE in effectiveOps
-    if (regrantedWritableRoots.isNotEmpty()) {
-        val existingEntries =
-            multi
-                .listFolders(owner, profile)
-                .filter { rawSiteMatchesOrigin(it.siteKey, site) }
-        for (rootUri in regrantedWritableRoots) {
-            val existing = existingEntries.firstOrNull { it.treeUri == rootUri }
-            val writable = wantsWrite && hasOsWritePermission(rootUri)
-            if (existing == null || (!existing.writable && writable)) {
-                multi.grantFolder(
-                    owner = owner,
-                    profile = profile,
-                    treeUri = rootUri,
-                    label = existing?.label ?: persistedSafFolderLabel(rootUri),
-                    writable = writable,
-                    siteKey = site,
-                    allowBatchWrites = existing?.allowBatchWrites ?: false,
-                )
+    val newlyAddedIds = mutableListOf<String>()
+    val upgradedEntries = mutableListOf<PersistedFolderGrant>()
+    val downgradedEntries = mutableListOf<PersistedFolderGrant>()
+    try {
+        if (regrantedWritableRoots.isNotEmpty()) {
+            val existingEntries =
+                multi
+                    .listFolders(owner, profile)
+                    .filter { rawSiteMatchesOrigin(it.siteKey, site) }
+            for (rootUri in regrantedWritableRoots) {
+                val existing = existingEntries.firstOrNull { it.treeUri == rootUri }
+                val writable = wantsWrite && hasOsWritePermission(rootUri)
+                if (existing == null) {
+                    val created =
+                        multi.grantFolder(
+                            owner = owner,
+                            profile = profile,
+                            treeUri = rootUri,
+                            label = persistedSafFolderLabel(rootUri),
+                            writable = writable,
+                            siteKey = site,
+                            allowBatchWrites = false,
+                        )
+                    newlyAddedIds.add(created.id)
+                } else if (!existing.writable && writable) {
+                    multi.grantFolder(
+                        owner = owner,
+                        profile = profile,
+                        treeUri = rootUri,
+                        label = existing.label,
+                        writable = true,
+                        siteKey = site,
+                        maxFileBytes = existing.maxFileBytes,
+                        allowBatchWrites = existing.allowBatchWrites,
+                    )
+                    upgradedEntries.add(existing)
+                }
             }
         }
+        if (!wantsWrite) {
+            val writableEntries =
+                multi
+                    .listFolders(owner, profile)
+                    .filter { rawSiteMatchesOrigin(it.siteKey, site) && it.writable }
+            for (entry in writableEntries) {
+                val downgraded =
+                    try {
+                        multi.downgradeFolderToReadOnly(entry.id)
+                    } catch (error: Exception) {
+                        throw IllegalStateException("无法将共享文件夹降为只读，已中止操作。", error)
+                    }
+                if (downgraded == null || downgraded.writable) {
+                    throw IllegalStateException("无法将共享文件夹降为只读，已中止操作。")
+                }
+                downgradedEntries.add(entry)
+            }
+        }
+    } catch (error: Throwable) {
+        AllFilesMultiSyncRollback(newlyAddedIds, upgradedEntries, downgradedEntries)
+            .rollback(multi, owner, profile, site)
+        if (error is Exception) {
+            throw IllegalStateException("无法同步共享文件夹授权。", error)
+        }
+        throw error
     }
-    if (!wantsWrite) {
-        downgradeAllMultiFoldersForOrigin(
-            multi = multi,
-            owner = owner,
-            profile = profile,
-            serverOrigin = site,
-        )
-    }
+    return AllFilesMultiSyncRollback(newlyAddedIds, upgradedEntries, downgradedEntries)
 }
 
 internal fun canUseStoredFolderForOrigin(
@@ -1553,42 +1624,53 @@ internal fun syncPhoneFolderWithFilesGrant(
                         context.contentResolver.persistedUriPermissions
                             .filter { it.isReadPermission && it.isWritePermission }
                             .mapTo(mutableSetOf()) { it.uri.toString() }
-                    syncMultiFolderRootsForAllFilesGrant(
-                        multi = multi,
-                        owner = subject.accountIdentity,
-                        profile = subject.botProfile,
-                        grant = permit,
-                        site = subject.normalizedOrigin,
-                        hasOsWritePermission = { it in writableUris },
-                        regrantedWritableRoots = regrantedWritableRoots,
-                    )
-                    if (!legacyOwnedByOtherOrigin) {
-                        val ops = permit.effectiveSupportedOperations()
-                        val wantsWrite = MobileOperationType.CREATE in ops || MobileOperationType.UPDATE in ops
-                        if (!wantsWrite && ownLegacy != null && ownLegacy.edit) {
-                            PhonePermissions.dismiss(ownLegacy)
-                            folders.revokeWrites(ownLegacy)
-                        } else if (regrantedWritableRoots.isNotEmpty()) {
-                            val targetLegacyUri =
-                                when {
-                                    ownLegacy == null -> regrantedWritableRoots.first()
-                                    !ownLegacy.edit &&
-                                        wantsWrite &&
-                                        ownLegacy.uri.toString() in regrantedWritableRoots &&
-                                        ownLegacy.uri.toString() in writableUris -> ownLegacy.uri.toString()
-                                    else -> null
+                    val rollback =
+                        syncMultiFolderRootsForAllFilesGrant(
+                            multi = multi,
+                            owner = subject.accountIdentity,
+                            profile = subject.botProfile,
+                            grant = permit,
+                            site = subject.normalizedOrigin,
+                            hasOsWritePermission = { it in writableUris },
+                            regrantedWritableRoots = regrantedWritableRoots,
+                        )
+                    try {
+                        if (!legacyOwnedByOtherOrigin) {
+                            val ops = permit.effectiveSupportedOperations()
+                            val wantsWrite = MobileOperationType.CREATE in ops || MobileOperationType.UPDATE in ops
+                            if (!wantsWrite && ownLegacy != null && ownLegacy.edit) {
+                                PhonePermissions.dismiss(ownLegacy)
+                                folders.revokeWrites(ownLegacy)
+                            } else if (regrantedWritableRoots.isNotEmpty()) {
+                                val targetLegacyUri =
+                                    when {
+                                        ownLegacy == null -> regrantedWritableRoots.first()
+                                        !ownLegacy.edit &&
+                                            wantsWrite &&
+                                            ownLegacy.uri.toString() in regrantedWritableRoots &&
+                                            ownLegacy.uri.toString() in writableUris -> ownLegacy.uri.toString()
+                                        else -> null
+                                    }
+                                if (targetLegacyUri != null) {
+                                    folders.choose(
+                                        owner = subject.accountIdentity,
+                                        profile = subject.botProfile,
+                                        tree = Uri.parse(targetLegacyUri),
+                                        edit = wantsWrite && targetLegacyUri in writableUris,
+                                        site = subject.normalizedOrigin,
+                                        valid = { true },
+                                    )
                                 }
-                            if (targetLegacyUri != null) {
-                                folders.choose(
-                                    owner = subject.accountIdentity,
-                                    profile = subject.botProfile,
-                                    tree = Uri.parse(targetLegacyUri),
-                                    edit = wantsWrite && targetLegacyUri in writableUris,
-                                    site = subject.normalizedOrigin,
-                                    valid = { true },
-                                )
                             }
                         }
+                    } catch (error: Throwable) {
+                        rollback.rollback(
+                            multi = multi,
+                            owner = subject.accountIdentity,
+                            profile = subject.botProfile,
+                            site = subject.normalizedOrigin,
+                        )
+                        throw error
                     }
                 }
             }

@@ -39,20 +39,23 @@ internal fun classifyStorageDistributionChannel(
 }
 
 internal fun detectStorageDistributionChannel(context: Context): StorageDistributionChannel {
-    val info =
+    val installerPackages =
         try {
-            context.packageManager.getInstallSourceInfo(context.packageName)
+            val info =
+                context.packageManager.getInstallSourceInfo(context.packageName)
+                    ?: return StorageDistributionChannel.UNKNOWN_OR_RESTRICTED
+            listOf(
+                info.installingPackageName,
+                info.initiatingPackageName,
+                info.originatingPackageName,
+                info.updateOwnerPackageName,
+            )
         } catch (_: Exception) {
             return StorageDistributionChannel.UNKNOWN_OR_RESTRICTED
         }
     return classifyStorageDistributionChannel(
         lookupSucceeded = true,
-        installerPackages =
-            listOf(
-                info.installingPackageName,
-                info.initiatingPackageName,
-                info.originatingPackageName,
-            ),
+        installerPackages = installerPackages,
     )
 }
 

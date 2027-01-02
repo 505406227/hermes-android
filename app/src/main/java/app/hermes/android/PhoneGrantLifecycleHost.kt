@@ -10,6 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -116,6 +117,17 @@ internal fun PhoneGrantLifecycleHost(
                 },
             )
         onDispose { binding.close() }
+    }
+
+    DisposableEffect(hostLifecycle) {
+        val observer =
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    PhonePermissions.recheckFilesPolicy()
+                }
+            }
+        hostLifecycle.addObserver(observer)
+        onDispose { hostLifecycle.removeObserver(observer) }
     }
 
     val assistService = PhoneAssistService.active

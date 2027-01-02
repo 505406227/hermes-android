@@ -492,6 +492,7 @@ internal fun evaluateCapabilityPermissionItems(
     nonWritableFolderLabels: List<String> = emptyList(),
     locale: HermesLocale = HermesLocale.ZH_CN,
     context: Context,
+    allFilesAccessAllowed: Boolean = true,
 ): List<GrantPermissionItem> {
     val res = context.forHermesLocale(locale).resources
     return when (capability) {
@@ -510,6 +511,7 @@ internal fun evaluateCapabilityPermissionItems(
                 nonWritableFolderLabels = nonWritableFolderLabels,
                 locale = locale,
                 res = res,
+                allFilesAccessAllowed = allFilesAccessAllowed,
             )
         MobileCapability.DEVICE_EXECUTION -> evaluateScreenControlPermissions(snapshot, res)
         MobileCapability.NOTIFICATIONS -> emptyList()
@@ -1559,6 +1561,7 @@ private fun evaluateFilesPermissions(
     nonWritableFolderLabels: List<String> = emptyList(),
     locale: HermesLocale,
     res: Resources,
+    allFilesAccessAllowed: Boolean = true,
 ): List<GrantPermissionItem> {
     val wantsWrite =
         MobileOperationType.CREATE in selectedOperations ||
@@ -1611,7 +1614,8 @@ private fun evaluateFilesPermissions(
             else -> emptyList()
         }
     return when (dataScope.fileAccessTier) {
-        FileAccessTier.ALL_FILES ->
+        FileAccessTier.ALL_FILES -> {
+            val showOpenAllFilesAction = !snapshot.allFilesAccessGranted && allFilesAccessAllowed
             listOf(
                 GrantPermissionItem(
                     id = "files.all_files",
@@ -1639,18 +1643,18 @@ private fun evaluateFilesPermissions(
                             },
                         ),
                     actionLabel =
-                        if (snapshot.allFilesAccessGranted) {
-                            null
-                        } else {
+                        if (showOpenAllFilesAction) {
                             res.getString(R.string.grants_files_all_action)
+                        } else {
+                            null
                         },
                     action =
-                        if (snapshot.allFilesAccessGranted) {
-                            GrantPermissionActionKind.None
-                        } else {
+                        if (showOpenAllFilesAction) {
                             GrantPermissionActionKind.OpenSystemSettings(
                                 SystemPermissionRequest(SystemPermissionDestination.ALL_FILES_ACCESS),
                             )
+                        } else {
+                            GrantPermissionActionKind.None
                         },
                     fallbackGuidance =
                         if (snapshot.allFilesAccessGranted) {
@@ -1660,6 +1664,7 @@ private fun evaluateFilesPermissions(
                         },
                 ),
             ) + folderReadinessItems
+        }
         FileAccessTier.SPECIFIC_FOLDERS -> folderReadinessItems
         FileAccessTier.DENIED -> emptyList()
     }

@@ -313,6 +313,9 @@ internal fun MobileGrantPolicyOverview(
         remember(availableFolderRoots, pickedFolderRoots) {
             (availableFolderRoots + pickedFolderRoots).distinct()
         }
+    val overviewDistributionChannel = remember(context) { detectStorageDistributionChannel(context) }
+    val overviewChannelGuidance =
+        remember(overviewDistributionChannel) { storageChannelGuidance(overviewDistributionChannel) }
     val allScreenSubjects =
         remember(context, subject) {
             val activeAccount = DashboardSessions.get(context).account
@@ -619,6 +622,7 @@ internal fun MobileGrantPolicyOverview(
                                     availableFolderRootsCount = effectiveFolderRoots.size,
                                     selectedFolderWritable = selectedWritable,
                                     nonWritableFolderLabels = nonWritableFolderLabels,
+                                    allFilesAccessAllowed = overviewChannelGuidance.allFilesAccessAllowed,
                                 ).firstOrNull { it.requiredForSelectedConfig && it.state != RuntimePermissionState.GRANTED }
                             } else {
                                 null
@@ -636,6 +640,10 @@ internal fun MobileGrantPolicyOverview(
                                             requiredMissingItem.action == GrantPermissionActionKind.None ||
                                             requiredMissingItem.action == GrantPermissionActionKind.RefreshHealth
                                     ) ->
+                                    requiredMissingItem.statusLabel to HermesBadgeTone.Warning
+                                requiredMissingItem != null &&
+                                    capability == MobileCapability.FILES &&
+                                    requiredMissingItem.action == GrantPermissionActionKind.None ->
                                     requiredMissingItem.statusLabel to HermesBadgeTone.Warning
                                 requiredMissingItem != null ->
                                     (
@@ -1977,6 +1985,7 @@ internal fun MobileGrantEditorDialog(
             allAvailableFolderRoots.size,
             selectedFolderWritable,
             nonWritableFolderLabels,
+            channelGuidance.allFilesAccessAllowed,
         ) {
             if (isUnavailableInBuild || duration == MobileGrantDuration.DENY) {
                 emptyList()
@@ -1992,6 +2001,7 @@ internal fun MobileGrantEditorDialog(
                     availableFolderRootsCount = allAvailableFolderRoots.size,
                     selectedFolderWritable = selectedFolderWritable,
                     nonWritableFolderLabels = nonWritableFolderLabels,
+                    allFilesAccessAllowed = channelGuidance.allFilesAccessAllowed,
                 )
             }
         }
@@ -2560,6 +2570,7 @@ internal fun MobileGrantEditorDialog(
                                                         } else {
                                                             root in selectedFileRoots
                                                         },
+                                                    enabled = fileTier == FileAccessTier.SPECIFIC_FOLDERS,
                                                     onClick = {
                                                         if (fileTier == FileAccessTier.SPECIFIC_FOLDERS) {
                                                             selectedFileRoots =
