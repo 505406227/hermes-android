@@ -35,4 +35,12 @@
     <string name="termux_companion_show_password">표시</string>
     <string name="termux_companion_hide_password">숨기기</string>
     <string name="termux_companion_saved_credential">이 주소에 저장된 로그인이 있습니다.</string>
+    <string name="termux_companion_nous_https_required">Nous 로그인에는 HTTPS가 필요합니다. 비밀번호 로그인을 사용하거나 https://127.0.0.1:&lt;port&gt;로 전환하세요.</string>
+    <string name="termux_companion_error_connect_failed">Termux 게이트웨이에 연결할 수 없습니다. 주소와 인증 설정을 확인하세요.</string>
+    <string name="termux_companion_error_read_state">이 Termux 게이트웨이의 저장된 로그인 상태를 읽을 수 없습니다.</string>
+    <string name="termux_companion_error_sign_in_or_disconnect">먼저 Termux 게이트웨이에 로그인하거나 현재 연결을 해제하세요.</string>
+    <string name="termux_companion_error_fetch_providers">Termux 게이트웨이에 연결하거나 로그인 방식을 가져올 수 없습니다.</string>
+    <string name="termux_companion_error_sign_in_failed">Termux 게이트웨이 로그인이 완료되지 않았습니다. 다시 시도하세요.</string>
+    <string name="termux_companion_error_cancelled">연결이 변경되어 로그인이 취소되었습니다.</string>
+    <string name="termux_companion_error_clear_failed">저장된 Termux 로그인 정보 및 휴대전화 제어 권한 삭제를 완료하지 못했습니다.</string>
 </resources>

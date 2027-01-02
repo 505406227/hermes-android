@@ -135,7 +135,7 @@ internal class SprintWorkspaceController(
     val teammateWaits = mutableStateMapOf<String, List<TeammateDeliveryWait>>()
     private val modelPreferenceContext = context.applicationContext
     private val modelAccount = api.identity
-    private val modelOwnsStorage = modelAccount != null && AccountStorageScope.forAccount(api.origin, modelAccount).owns(accountKey)
+    private val modelOwnsStorage = modelAccount != null && api.storageScopeFor(modelAccount).owns(accountKey)
     private val modelDefaults = mutableMapOf<String, ModelPreferencesStore>()
     private val lastKnownModels = mutableMapOf<String, LastKnownModelSnapshotStore>()
     private val modelSettings = java.util.WeakHashMap<SessionState, SessionModelPreferences>()
@@ -664,7 +664,7 @@ internal class SprintWorkspaceController(
     }
 
     internal fun ownsUpload(owner: NativeUploadOwner): Boolean =
-        api.identity?.let { AccountStorageScope.forAccount(api.origin, it).identity } == owner.accountKey
+        api.identity?.let { api.storageScopeFor(it).identity } == owner.accountKey
 
     internal suspend fun readStoredEvents(
         profile: String,

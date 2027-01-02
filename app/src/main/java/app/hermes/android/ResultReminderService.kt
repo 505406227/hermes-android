@@ -22,7 +22,7 @@ internal data class ResultReminderOwner(
 
 internal fun Api.reminderOwner(storageKey: String): ResultReminderOwner? {
     val current = identity ?: return null
-    if (!AccountStorageScope.forAccount(origin, current).owns(storageKey)) return null
+    if (!storageScopeFor(current).owns(storageKey)) return null
     return ResultReminderOwner(storageKey, origin.toString(), current.userId)
 }
 

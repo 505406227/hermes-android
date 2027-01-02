@@ -1006,10 +1006,10 @@ internal class AccountBillingClient(
     private val rpc: GatewayRpcCaller,
     private val profile: String? = null,
     private val stepUpCaller: BillingStepUpCaller? = null,
+    termuxEndpoint: TermuxEndpointValidation.Accepted? = null,
 ) {
     init {
-        require(origin.isHttps && origin.encodedPath == "/" && origin.query == null && origin.fragment == null)
-        require(origin.username.isEmpty() && origin.password.isEmpty())
+        requireAllowedClientOrigin(origin, termuxEndpoint)
     }
 
     private val portalEndpoint = requireNotNull(origin.resolve("/api/portal"))

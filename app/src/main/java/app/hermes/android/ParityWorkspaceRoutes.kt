@@ -713,7 +713,12 @@ internal fun ParityRouteHost(
                             val client =
                                 remember(access) {
                                     runCatching {
-                                        ProviderManagementClient(api.origin, api.authenticatedHttpClient, access) { activeProfile }
+                                        ProviderManagementClient(
+                                            origin = api.origin,
+                                            client = api.authenticatedHttpClient,
+                                            access = access,
+                                            termuxEndpoint = api.termuxEndpoint,
+                                        ) { activeProfile }
                                     }.getOrNull()
                                 }
                             if (client != null) {
@@ -732,7 +737,12 @@ internal fun ParityRouteHost(
                             val client =
                                 remember(access) {
                                     runCatching {
-                                        ModelAdvancedClient(api.origin, api.authenticatedHttpClient, access) { activeProfile }
+                                        ModelAdvancedClient(
+                                            origin = api.origin,
+                                            client = api.authenticatedHttpClient,
+                                            access = access,
+                                            termuxEndpoint = api.termuxEndpoint,
+                                        ) { activeProfile }
                                     }.getOrNull()
                                 }
                             if (client != null) {
@@ -1445,11 +1455,12 @@ private fun ParityAccountPlanRoute(
         remember(api, profile) {
             runCatching {
                 AccountBillingClient(
-                    api.origin,
-                    api.authenticatedHttpClient,
-                    buildGatewayRpcCaller(api, profile),
-                    profile,
+                    origin = api.origin,
+                    authenticatedClient = api.authenticatedHttpClient,
+                    rpc = buildGatewayRpcCaller(api, profile),
+                    profile = profile,
                     stepUpCaller = buildBillingStepUpCaller(api, profile),
+                    termuxEndpoint = api.termuxEndpoint,
                 )
             }.getOrNull()
         }

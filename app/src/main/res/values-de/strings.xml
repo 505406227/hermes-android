@@ -35,4 +35,12 @@
     <string name="termux_companion_show_password">Anzeigen</string>
     <string name="termux_companion_hide_password">Ausblenden</string>
     <string name="termux_companion_saved_credential">Gespeicherte Anmeldung für diese Adresse gefunden.</string>
+    <string name="termux_companion_nous_https_required">Die Anmeldung mit Nous erfordert HTTPS. Nutze das Passwort oder wechsle zu https://127.0.0.1:&lt;port&gt;.</string>
+    <string name="termux_companion_error_connect_failed">Verbindung zum Termux-Gateway fehlgeschlagen. Prüfe Adresse und Authentifizierung.</string>
+    <string name="termux_companion_error_read_state">Der gespeicherte Anmeldestatus für dieses Termux-Gateway konnte nicht gelesen werden.</string>
+    <string name="termux_companion_error_sign_in_or_disconnect">Melde dich zuerst beim Termux-Gateway an oder trenne die aktuelle Verbindung.</string>
+    <string name="termux_companion_error_fetch_providers">Termux-Gateway nicht erreichbar oder Anmeldemethoden konnten nicht geladen werden.</string>
+    <string name="termux_companion_error_sign_in_failed">Anmeldung beim Termux-Gateway nicht abgeschlossen. Bitte erneut versuchen.</string>
+    <string name="termux_companion_error_cancelled">Anmeldung abgebrochen, weil sich die Verbindung geändert hat.</string>
+    <string name="termux_companion_error_clear_failed">Gespeicherte Termux-Anmeldung und Telefonsteuerungs-Freigaben konnten nicht vollständig gelöscht werden.</string>
 </resources>

@@ -55,4 +55,12 @@
     <string name="termux_companion_show_password">إظهار</string>
     <string name="termux_companion_hide_password">إخفاء</string>
     <string name="termux_companion_saved_credential">يوجد دخول محفوظ لهذا العنوان.</string>
+    <string name="termux_companion_nous_https_required">يتطلب تسجيل الدخول عبر Nous بروتوكول HTTPS. استخدم كلمة المرور أو بدّل إلى https://127.0.0.1:&lt;port&gt;.</string>
+    <string name="termux_companion_error_connect_failed">تعذّر الاتصال ببوابة Termux. تحقّق من العنوان وإعدادات المصادقة.</string>
+    <string name="termux_companion_error_read_state">تعذّر قراءة حالة الدخول المحفوظة لبوابة Termux هذه.</string>
+    <string name="termux_companion_error_sign_in_or_disconnect">سجّل الدخول إلى بوابة Termux أولًا أو اقطع الاتصال الحالي.</string>
+    <string name="termux_companion_error_fetch_providers">تعذّر الوصول إلى بوابة Termux أو تحميل طرق الدخول.</string>
+    <string name="termux_companion_error_sign_in_failed">لم يكتمل تسجيل الدخول إلى بوابة Termux. حاول مرة أخرى.</string>
+    <string name="termux_companion_error_cancelled">أُلغي تسجيل الدخول لأن الاتصال تغيّر.</string>
+    <string name="termux_companion_error_clear_failed">تعذّر إكمال مسح بيانات دخول Termux المحفوظة وأذونات التحكم بالهاتف.</string>
 </resources>

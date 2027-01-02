@@ -87,13 +87,20 @@ class Api internal constructor(
             ctx: Context,
             endpoint: TermuxEndpointValidation.Accepted,
             transport: OkHttpClient = defaultBaseTransport,
+            canPersistCredentials: () -> Boolean = { true },
         ): Api {
             val sanitized = companionTermuxTransport(transport)
             val appContext = ctx.applicationContext
             return Api(
                 origin = endpoint.origin,
                 transport = sanitized,
-                auth = HermesNativeAuth.forCompanionTermux(appContext, endpoint, sanitized),
+                auth =
+                    HermesNativeAuth.forCompanionTermux(
+                        ctx = appContext,
+                        endpoint = endpoint,
+                        transport = sanitized,
+                        canPersistCredentials = canPersistCredentials,
+                    ),
                 photoContext = appContext,
                 phone = null,
                 termuxEndpoint = endpoint,
@@ -231,7 +238,14 @@ class Api internal constructor(
         )
     }
 
-    internal fun voiceAudio(): VoiceAudioClient = VoiceAudioClient(origin, client, { nativeGateway.currentProfile }, { services })
+    internal fun voiceAudio(): VoiceAudioClient =
+        VoiceAudioClient(
+            origin = origin,
+            client = client,
+            currentProfile = { nativeGateway.currentProfile },
+            services = { services },
+            termuxEndpoint = termuxEndpoint,
+        )
 
     /** Dedicated WebSocket transport that never inherits HermesNativeAuth/PhoneGateway interceptors. */
     internal fun standaloneWebSocketTransport(
@@ -350,6 +364,7 @@ class Api internal constructor(
             accountKey = accountKey,
             capabilityCache = capabilityCache,
             authGeneration = { nativeGateway.authenticationGeneration },
+            termuxEndpoint = termuxEndpoint,
         )
 
     internal fun analyticsAndPreview(
@@ -365,9 +380,15 @@ class Api internal constructor(
             authGeneration = { nativeGateway.authenticationGeneration },
             currentProfile = { nativeGateway.currentProfile },
             flightScope = flightScope,
+            termuxEndpoint = termuxEndpoint,
         )
 
-    internal fun cloudDiscovery(): MultiServerAndCloudClient = MultiServerAndCloudClient(origin, client)
+    internal fun cloudDiscovery(): MultiServerAndCloudClient =
+        MultiServerAndCloudClient(
+            origin = origin,
+            authenticatedClient = client,
+            termuxEndpoint = termuxEndpoint,
+        )
 
     internal val capabilities = MobileCapabilitiesClient(origin, client) { identity }
     internal val authenticatedHttpClient: OkHttpClient get() = client

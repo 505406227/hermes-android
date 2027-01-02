@@ -35,4 +35,12 @@
     <string name="termux_companion_show_password">Mostrar</string>
     <string name="termux_companion_hide_password">Ocultar</string>
     <string name="termux_companion_saved_credential">Se encontró una sesión guardada para este origen.</string>
+    <string name="termux_companion_nous_https_required">Iniciar sesión con Nous requiere HTTPS. Usa contraseña o cambia a https://127.0.0.1:&lt;port&gt;.</string>
+    <string name="termux_companion_error_connect_failed">No se pudo conectar a la puerta de Termux. Revisa la URL y la autenticación.</string>
+    <string name="termux_companion_error_read_state">No se pudo leer el estado de sesión guardado para esta puerta de Termux.</string>
+    <string name="termux_companion_error_sign_in_or_disconnect">Inicia sesión primero en la puerta de Termux o desconecta la sesión actual.</string>
+    <string name="termux_companion_error_fetch_providers">No se pudo conectar con la puerta de Termux ni obtener métodos de acceso.</string>
+    <string name="termux_companion_error_sign_in_failed">No se completó el acceso a la puerta de Termux. Inténtalo de nuevo.</string>
+    <string name="termux_companion_error_cancelled">Se canceló el inicio de sesión porque cambió la conexión.</string>
+    <string name="termux_companion_error_clear_failed">No se pudo terminar de borrar la sesión de Termux y los permisos de control del teléfono.</string>
 </resources>

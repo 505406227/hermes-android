@@ -35,4 +35,12 @@
     <string name="termux_companion_show_password">Mostrar</string>
     <string name="termux_companion_hide_password">Ocultar</string>
     <string name="termux_companion_saved_credential">Login salvo encontrado para esta origem.</string>
+    <string name="termux_companion_nous_https_required">O login com Nous exige HTTPS. Use senha ou mude para https://127.0.0.1:&lt;port&gt;.</string>
+    <string name="termux_companion_error_connect_failed">Não foi possível conectar ao gateway do Termux. Verifique a URL e a autenticação.</string>
+    <string name="termux_companion_error_read_state">Não foi possível ler o estado de login salvo para este gateway do Termux.</string>
+    <string name="termux_companion_error_sign_in_or_disconnect">Entre primeiro no gateway do Termux ou desconecte a sessão atual.</string>
+    <string name="termux_companion_error_fetch_providers">Não foi possível acessar o gateway do Termux nem carregar os métodos de login.</string>
+    <string name="termux_companion_error_sign_in_failed">O login no gateway do Termux não foi concluído. Tente novamente.</string>
+    <string name="termux_companion_error_cancelled">Login cancelado porque a conexão foi alterada.</string>
+    <string name="termux_companion_error_clear_failed">Não foi possível concluir a limpeza do login salvo do Termux e das permissões de controle.</string>
 </resources>

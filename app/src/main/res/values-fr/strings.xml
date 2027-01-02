@@ -35,4 +35,12 @@
     <string name="termux_companion_show_password">Afficher</string>
     <string name="termux_companion_hide_password">Masquer</string>
     <string name="termux_companion_saved_credential">Connexion enregistrée trouvée pour cette origine.</string>
+    <string name="termux_companion_nous_https_required">La connexion avec Nous exige HTTPS. Utilisez un mot de passe ou passez à https://127.0.0.1:&lt;port&gt;.</string>
+    <string name="termux_companion_error_connect_failed">Impossible de joindre la passerelle Termux. Vérifiez l\'URL et l\'authentification.</string>
+    <string name="termux_companion_error_read_state">Impossible de lire l\'état de connexion enregistré pour cette passerelle Termux.</string>
+    <string name="termux_companion_error_sign_in_or_disconnect">Connectez-vous d\'abord à la passerelle Termux ou fermez la session actuelle.</string>
+    <string name="termux_companion_error_fetch_providers">Impossible de joindre la passerelle Termux ou de charger les méthodes de connexion.</string>
+    <string name="termux_companion_error_sign_in_failed">La connexion à la passerelle Termux a échoué. Veuillez réessayer.</string>
+    <string name="termux_companion_error_cancelled">Connexion annulée car l\'état de la connexion a changé.</string>
+    <string name="termux_companion_error_clear_failed">Impossible de terminer l\'effacement des identifiants Termux et des droits de contrôle.</string>
 </resources>

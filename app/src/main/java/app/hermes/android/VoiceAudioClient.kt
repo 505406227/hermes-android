@@ -60,10 +60,10 @@ internal class VoiceAudioClient(
     client: OkHttpClient,
     private val currentProfile: () -> String? = { null },
     private val services: (() -> ServiceAvailability)? = null,
+    termuxEndpoint: TermuxEndpointValidation.Accepted? = null,
 ) {
     init {
-        require(origin.isHttps && origin.encodedPath == "/" && origin.query == null && origin.fragment == null)
-        require(origin.username.isEmpty() && origin.password.isEmpty())
+        requireAllowedClientOrigin(origin, termuxEndpoint)
     }
 
     private val transcribeEndpoint = requireNotNull(origin.resolve("/api/audio/transcribe"))

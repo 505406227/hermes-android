@@ -26,6 +26,33 @@ private fun isCanonicalTermuxLoopbackOrigin(origin: HttpUrl): Boolean =
         origin.fragment == null
 
 /**
+ * Validates a REST client origin while keeping standard callers strictly HTTPS-only.
+ *
+ * Cleartext loopback `http://127.0.0.1:<port>` is accepted only when paired with a matching
+ * validated [TermuxEndpointValidation.Accepted] instance.
+ */
+internal fun requireAllowedClientOrigin(
+    origin: HttpUrl,
+    termuxEndpoint: TermuxEndpointValidation.Accepted? = null,
+) {
+    val allowedSchemeAndOrigin =
+        if (termuxEndpoint == null) {
+            origin.isHttps
+        } else {
+            termuxEndpoint.requiresEndpointAuth &&
+                termuxEndpoint.origin == origin &&
+                isCanonicalTermuxLoopbackOrigin(origin)
+        }
+    require(
+        allowedSchemeAndOrigin &&
+            origin.encodedPath == "/" &&
+            origin.query == null &&
+            origin.fragment == null,
+    )
+    require(origin.username.isEmpty() && origin.password.isEmpty())
+}
+
+/**
  * Result of validating a Companion Termux native Hermes Gateway loopback endpoint.
  *
  * This policy is intentionally isolated from global [parseDashboardServer] and

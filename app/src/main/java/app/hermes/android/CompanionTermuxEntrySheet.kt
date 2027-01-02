@@ -144,6 +144,14 @@ internal fun CompanionTermuxEntrySheet(
         remember(address, dashboard.credentialRevision) {
             dashboard.hasCompanionTermuxCredential(address)
         }
+    val currentValidation =
+        validateTermuxLoopbackEndpoint(
+            rawUrl = address,
+            hasExplicitEndpointAuth = authConfirmed,
+            authConfiguredForOrigin = authConfirmed,
+        )
+    val isCleartextLoopback =
+        (currentValidation as? TermuxEndpointValidation.Accepted)?.origin?.isHttps == false
     val passwordProvider = providers?.let(::resolvePasswordAuthProvider)
     val supportsNous = providers?.any { it.name == "nous" } == true
     val isConnected = dashboard.isCompanionTermuxConnected
@@ -251,6 +259,8 @@ internal fun CompanionTermuxEntrySheet(
                         if (outcome is TermuxEndpointValidation.Accepted && dashboard.account != null) {
                             statusError = null
                             onDismiss()
+                        } else if (outcome is TermuxEndpointValidation.Accepted) {
+                            statusError = dashboard.companionTermuxError ?: dashboard.error
                         } else if (outcome is TermuxEndpointValidation.Rejected) {
                             statusError = localizedTermuxRejection(outcome.reason, resources)
                         }
@@ -300,7 +310,7 @@ internal fun CompanionTermuxEntrySheet(
                     }
                 },
             )
-            if (supportsNous) {
+            if (supportsNous && !isCleartextLoopback) {
                 HermesButton(
                     text = stringResource(R.string.termux_companion_sign_in_nous),
                     enabled = !busy && !checking,
@@ -329,6 +339,11 @@ internal fun CompanionTermuxEntrySheet(
                             }
                         }
                     },
+                )
+            } else if (supportsNous && isCleartextLoopback) {
+                SettingsNoticeCard(
+                    text = stringResource(R.string.termux_companion_nous_https_required),
+                    tone = HermesBadgeTone.Warning,
                 )
             }
             if (passwordProvider != null) {
@@ -454,8 +469,13 @@ internal fun CompanionTermuxEntrySheet(
                             modifier = Modifier.weight(1f).testTag("termux-disconnect-btn"),
                             onClick = {
                                 dashboard.disconnectCompanionTermux(clearCredentials = clearCredOnStop)
-                                statusError = null
-                                onDismiss()
+                                val err = dashboard.companionTermuxError
+                                if (err == null) {
+                                    statusError = null
+                                    onDismiss()
+                                } else {
+                                    statusError = err
+                                }
                             },
                         )
                     }
@@ -466,9 +486,25 @@ internal fun CompanionTermuxEntrySheet(
                         enabled = !busy,
                         modifier = Modifier.weight(1f).testTag("termux-disable-btn"),
                         onClick = {
-                            dashboard.disableCompanionTermux(clearCredentials = clearCredOnStop)
-                            statusError = null
-                            onDismiss()
+                            val enteredOrigin =
+                                (
+                                    validateTermuxLoopbackEndpoint(
+                                        rawUrl = address,
+                                        hasExplicitEndpointAuth = true,
+                                        authConfiguredForOrigin = true,
+                                    ) as? TermuxEndpointValidation.Accepted
+                                )?.origin
+                            dashboard.disableCompanionTermux(
+                                clearCredentials = clearCredOnStop,
+                                targetOrigin = if (!isConnected && savedCredentialPresent) enteredOrigin else null,
+                            )
+                            val err = dashboard.companionTermuxError
+                            if (err == null) {
+                                statusError = null
+                                onDismiss()
+                            } else {
+                                statusError = err
+                            }
                         },
                     )
                 }

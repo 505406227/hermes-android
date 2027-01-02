@@ -236,15 +236,35 @@ internal class DashboardSessions(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val deactivateApi: (Api) -> Unit = Api::deactivate,
     createCompanionTermuxApi: ((Context, TermuxEndpointValidation.Accepted) -> Api)? = null,
+    private val resourcesProvider: () -> Resources = { context.currentHermesResources() },
 ) {
     private val discoveryTransportProvider: (HttpUrl) -> OkHttpClient = { origin ->
         discoveryTransport ?: DebugLoopbackTransport.configure(context, origin, Api.defaultBaseTransport)
     }
-    private val companionTermuxApiFactory: (Context, TermuxEndpointValidation.Accepted) -> Api =
-        createCompanionTermuxApi ?: { ctx, endpoint ->
-            Api.forCompanionTermux(ctx, endpoint, discoveryTransportProvider(endpoint.origin))
+    private val companionTermuxApiFactory:
+        (Context, TermuxEndpointValidation.Accepted, () -> Boolean) -> Api =
+        if (createCompanionTermuxApi != null) {
+            { ctx, endpoint, _ -> createCompanionTermuxApi(ctx, endpoint) }
+        } else {
+            { ctx, endpoint, canPersist ->
+                Api.forCompanionTermux(
+                    ctx = ctx,
+                    endpoint = endpoint,
+                    transport = discoveryTransportProvider(endpoint.origin),
+                    canPersistCredentials = canPersist,
+                )
+            }
         }
-    private val resourcesProvider: () -> Resources = { context.currentHermesResources() }
+    private val termuxAuthGeneration = AtomicLong(0L)
+
+    private fun beginTermuxAuth(): Long = termuxAuthGeneration.incrementAndGet()
+
+    private fun invalidateTermuxAuth() {
+        termuxAuthGeneration.incrementAndGet()
+    }
+
+    private fun isTermuxAuthCurrent(ticket: Long): Boolean = ticket > 0L && termuxAuthGeneration.get() == ticket
+
     internal val handoffNotifications by lazy { MobileHandoffNotifications(context, this) }
     private val accountProbeBackoff = AccountProbeBackoff(elapsedMs)
     private val store = DashboardServerStore(context)
@@ -589,7 +609,10 @@ internal class DashboardSessions(
     }
 
     /** Captures a click-time switch token so late async pre-work cannot overwrite a newer selection. */
-    fun beginSwitch(): Long = switchGate.begin()
+    fun beginSwitch(): Long {
+        invalidateTermuxAuth()
+        return switchGate.begin()
+    }
 
     fun isSwitchCurrent(ticket: Long): Boolean = switchGate.isCurrent(ticket)
 
@@ -637,6 +660,7 @@ internal class DashboardSessions(
         }
         val request = expectedSwitchSeq ?: switchGate.begin()
         if (!switchGate.claimOwnerIfCurrent(request)) return DashboardSwitchOutcome(SWITCH_CANCELLED)
+        invalidateTermuxAuth()
         switching = server
         var candidate: Api? = null
         var probeFailure: ApiException? = null
@@ -991,6 +1015,8 @@ internal class DashboardSessions(
         hasExplicitEndpointAuth: Boolean = termuxStore.read().explicitAuthConfirmed,
         authConfiguredForOrigin: Boolean = hasCompanionTermuxCredential(rawUrl),
     ): TermuxEndpointValidation {
+        val ticket = beginTermuxAuth()
+        val resources = resourcesProvider()
         val validation =
             when (
                 val checked =
@@ -1013,9 +1039,11 @@ internal class DashboardSessions(
         }
         val target =
             try {
-                companionTermuxApiFactory(context, validation)
+                companionTermuxApiFactory(context, validation) { isTermuxAuthCurrent(ticket) }
             } catch (_: Exception) {
-                companionTermuxError = "无法连接 Termux 网关，请检查地址与认证配置。"
+                if (isTermuxAuthCurrent(ticket)) {
+                    companionTermuxError = resources.getString(R.string.termux_companion_error_connect_failed)
+                }
                 return TermuxEndpointValidation.Rejected(TermuxEndpointRejection.INVALID_URL)
             }
         val hasSession =
@@ -1023,12 +1051,20 @@ internal class DashboardSessions(
                 target.hasSession()
             } catch (_: NativeSignInException) {
                 deactivateApi(target)
-                companionTermuxError = "本机无法读取该 Termux 网关的登录状态。"
+                if (isTermuxAuthCurrent(ticket)) {
+                    companionTermuxError = resources.getString(R.string.termux_companion_error_read_state)
+                }
                 return TermuxEndpointValidation.Rejected(TermuxEndpointRejection.MISSING_EXPLICIT_AUTH)
             }
         if (!hasSession && (account != null || legacyOffer != null)) {
             deactivateApi(target)
-            companionTermuxError = "请先在 Termux 网关完成登录，或先退出当前连接。"
+            if (isTermuxAuthCurrent(ticket)) {
+                companionTermuxError = resources.getString(R.string.termux_companion_error_sign_in_or_disconnect)
+            }
+            return TermuxEndpointValidation.Rejected(TermuxEndpointRejection.MISSING_EXPLICIT_AUTH)
+        }
+        if (!isTermuxAuthCurrent(ticket)) {
+            deactivateApi(target)
             return TermuxEndpointValidation.Rejected(TermuxEndpointRejection.MISSING_EXPLICIT_AUTH)
         }
         termuxStore.save(validation, enabled = true, explicitAuthConfirmed = hasExplicitEndpointAuth)
@@ -1038,7 +1074,14 @@ internal class DashboardSessions(
         store.deselect()
         selected = null
         api = target
-        if (hasSession) openAccount(target)
+        if (hasSession) {
+            openAccount(target)
+            if (error != null) {
+                companionTermuxError = error
+            } else if (account == null && legacyOffer == null) {
+                companionTermuxError = resources.getString(R.string.termux_companion_error_read_state)
+            }
+        }
         return validation
     }
 
@@ -1046,6 +1089,7 @@ internal class DashboardSessions(
         rawUrl: String,
         hasExplicitEndpointAuth: Boolean,
     ): Result<List<DashboardAuthProviderOption>> {
+        val resources = resourcesProvider()
         val validation =
             when (
                 val checked =
@@ -1059,21 +1103,53 @@ internal class DashboardSessions(
                 is TermuxEndpointValidation.Rejected ->
                     return Result.failure(ApiException(termuxEndpointRejectionMessage(checked.reason)))
             }
-        val probe = companionTermuxApiFactory(context, validation)
+        val probe =
+            HermesLoginProtocol(
+                origin = validation.origin,
+                transport = companionTermuxTransport(discoveryTransportProvider(validation.origin)),
+            )
         return try {
             val providers = probe.fetchAuthProviders()
             if (providers.isEmpty()) {
-                Result.failure(ApiException("未发现可用登录方式，请确认 Termux 网关已启用认证。"))
+                Result.failure(ApiException(resources.getString(R.string.termux_companion_no_providers)))
             } else {
                 Result.success(providers)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            Result.failure(ApiException("无法连接 Termux 网关或获取登录方式。"))
-        } finally {
-            deactivateApi(probe)
+            Result.failure(ApiException(resources.getString(R.string.termux_companion_error_fetch_providers)))
         }
+    }
+
+    private fun commitCompanionTermuxSignIn(
+        ticket: Long,
+        validation: TermuxEndpointValidation.Accepted,
+        hasExplicitEndpointAuth: Boolean,
+        target: Api,
+    ): String? {
+        if (!isTermuxAuthCurrent(ticket)) {
+            return resourcesProvider().getString(R.string.termux_companion_error_cancelled)
+        }
+        termuxStore.save(validation, enabled = true, explicitAuthConfirmed = hasExplicitEndpointAuth)
+        companionTermux = termuxStore.read()
+        companionTermuxError = null
+        release()
+        store.deselect()
+        selected = null
+        api = target
+        openAccount(target)
+        val openError = error
+        if (openError != null) {
+            companionTermuxError = openError
+            return openError
+        }
+        if (account == null && legacyOffer == null) {
+            val msg = resourcesProvider().getString(R.string.termux_companion_error_sign_in_failed)
+            companionTermuxError = msg
+            return msg
+        }
+        return null
     }
 
     internal suspend fun signInCompanionTermuxWithPassword(
@@ -1083,6 +1159,8 @@ internal class DashboardSessions(
         password: CharArray,
         hasExplicitEndpointAuth: Boolean,
     ): String? {
+        val ticket = beginTermuxAuth()
+        val resources = resourcesProvider()
         val validation =
             when (
                 val checked =
@@ -1096,36 +1174,34 @@ internal class DashboardSessions(
                 is TermuxEndpointValidation.Rejected -> {
                     password.fill('\u0000')
                     val msg = termuxEndpointRejectionMessage(checked.reason)
-                    companionTermuxError = msg
+                    if (isTermuxAuthCurrent(ticket)) companionTermuxError = msg
                     return msg
                 }
             }
-        val target = companionTermuxApiFactory(context, validation)
-        var committed = false
+        val target = companionTermuxApiFactory(context, validation) { isTermuxAuthCurrent(ticket) }
         return try {
             val failure = target.signInWithPassword(provider, username, password)
+            currentCoroutineContext().ensureActive()
+            if (!isTermuxAuthCurrent(ticket)) {
+                return resources.getString(R.string.termux_companion_error_cancelled)
+            }
             if (failure != null) {
                 companionTermuxError = failure
                 failure
             } else {
-                termuxStore.save(validation, enabled = true, explicitAuthConfirmed = hasExplicitEndpointAuth)
-                companionTermux = termuxStore.read()
-                companionTermuxError = null
-                release()
-                store.deselect()
-                selected = null
-                api = target
-                committed = true
-                openAccount(target)
-                null
+                commitCompanionTermuxSignIn(ticket, validation, hasExplicitEndpointAuth, target)
             }
+        } catch (_: StaleTermuxAuthException) {
+            resources.getString(R.string.termux_companion_error_cancelled)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            "Termux 网关登录未完成，请重试。".also { companionTermuxError = it }
+            val msg = resources.getString(R.string.termux_companion_error_sign_in_failed)
+            if (isTermuxAuthCurrent(ticket)) companionTermuxError = msg
+            msg
         } finally {
             password.fill('\u0000')
-            if (!committed && api !== target) deactivateApi(target)
+            if (api !== target) deactivateApi(target)
         }
     }
 
@@ -1134,6 +1210,8 @@ internal class DashboardSessions(
         browser: LoginBrowser,
         hasExplicitEndpointAuth: Boolean,
     ): String? {
+        val ticket = beginTermuxAuth()
+        val resources = resourcesProvider()
         val validation =
             when (
                 val checked =
@@ -1146,91 +1224,180 @@ internal class DashboardSessions(
                 is TermuxEndpointValidation.Accepted -> checked
                 is TermuxEndpointValidation.Rejected -> {
                     val msg = termuxEndpointRejectionMessage(checked.reason)
-                    companionTermuxError = msg
+                    if (isTermuxAuthCurrent(ticket)) companionTermuxError = msg
                     return msg
                 }
             }
-        val target = companionTermuxApiFactory(context, validation)
-        var committed = false
+        if (!validation.origin.isHttps) {
+            val msg = resources.getString(R.string.termux_companion_nous_https_required)
+            if (isTermuxAuthCurrent(ticket)) companionTermuxError = msg
+            return msg
+        }
+        val target = companionTermuxApiFactory(context, validation) { isTermuxAuthCurrent(ticket) }
         return try {
             val failure = target.signInWithNous(browser)
+            currentCoroutineContext().ensureActive()
+            if (!isTermuxAuthCurrent(ticket)) {
+                return resources.getString(R.string.termux_companion_error_cancelled)
+            }
             if (failure != null) {
                 companionTermuxError = failure
                 failure
             } else {
-                termuxStore.save(validation, enabled = true, explicitAuthConfirmed = hasExplicitEndpointAuth)
-                companionTermux = termuxStore.read()
-                companionTermuxError = null
-                release()
-                store.deselect()
-                selected = null
-                api = target
-                committed = true
-                openAccount(target)
-                null
+                commitCompanionTermuxSignIn(ticket, validation, hasExplicitEndpointAuth, target)
             }
+        } catch (_: StaleTermuxAuthException) {
+            resources.getString(R.string.termux_companion_error_cancelled)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            "Termux 网关登录未完成，请重试。".also { companionTermuxError = it }
+            val msg = resources.getString(R.string.termux_companion_error_sign_in_failed)
+            if (isTermuxAuthCurrent(ticket)) companionTermuxError = msg
+            msg
         } finally {
-            if (!committed && api !== target) deactivateApi(target)
+            if (api !== target) deactivateApi(target)
+        }
+    }
+
+    private fun retireCompanionTermuxGrants(
+        origin: HttpUrl,
+        exit: ReminderExitReview,
+    ) {
+        try {
+            context.retireMobileProfiles(
+                MobileProfileExit(origin.toString(), exit.identity) { true },
+                retainedProfiles = emptyList(),
+                onReminderFailure = { exit.unconfirmed = true },
+            )
+        } finally {
+            PhoneFolders(context).retainProfiles(exit.identity, emptyList())
         }
     }
 
     /**
      * Disconnects the client from Companion Termux without touching the user-managed service.
      *
-     * Cancels client calls, deactivates [Api], and optionally clears the stored Termux client
-     * credential. NEVER sends `STOP_GATEWAY`, NEVER sends `RUN_COMMAND`, and NEVER sends any
-     * stop/shutdown request to Termux.
+     * Cancels client calls, deactivates [Api], and when [clearCredentials] is true retires local
+     * mobile-control grants and clears the stored Termux client credential for [targetOrigin]
+     * (or the active/configured Termux endpoint). NEVER sends `STOP_GATEWAY`, NEVER sends
+     * `RUN_COMMAND`, and NEVER sends any stop/shutdown/logout request to Termux.
      */
-    fun disconnectCompanionTermux(clearCredentials: Boolean = false) {
+    fun disconnectCompanionTermux(
+        clearCredentials: Boolean = false,
+        targetOrigin: HttpUrl? = null,
+    ) {
         val current = api
         val currentTermux = current?.termuxEndpoint
-        val configuredOrigin =
-            currentTermux?.origin
-                ?: companionTermux.endpointUrl?.let { raw ->
-                    (validateTermuxLoopbackEndpoint(raw, true, true) as? TermuxEndpointValidation.Accepted)?.origin
-                }
-        if (currentTermux != null) {
+        val disconnectsActive =
+            currentTermux != null && (targetOrigin == null || currentTermux.origin == targetOrigin)
+        if (currentTermux == null || targetOrigin == null || disconnectsActive) {
+            invalidateTermuxAuth()
+        }
+        var clearFailed = false
+        if (disconnectsActive) {
+            val exitIdentity =
+                account?.takeIf { it.api === current }?.storage?.identity
+                    ?: current.photoAccount
+                    ?: runCatching {
+                        KeystoreNativeCredentialStore(
+                            context = context,
+                            origin = currentTermux.origin.toString(),
+                            prefsName = TERMUX_COMPANION_CREDENTIAL_PREFS,
+                        ).read()?.account?.let { AccountStorageScope.forCompanionTermux(currentTermux, it).identity }
+                    }.getOrNull()
+            val exit = exitIdentity?.let(::ReminderExitReview)
             current.cancelLogin()
             suspendAccount()
             legacyOffer = null
-            if (clearCredentials) current.clearSession()
-            deactivateApi(current)
-            api = null
-            error = null
-        } else if (clearCredentials && configuredOrigin != null) {
-            KeystoreNativeCredentialStore(
-                context = context,
-                origin = configuredOrigin.toString(),
-                prefsName = TERMUX_COMPANION_CREDENTIAL_PREFS,
-            ).write(null)
+            try {
+                if (clearCredentials && exit != null) {
+                    retireCompanionTermuxGrants(currentTermux.origin, exit)
+                }
+            } catch (failure: Exception) {
+                val unconfirmed = recordReminderExitFailure(exit, failure)
+                if (!unconfirmed) clearFailed = true
+            } finally {
+                if (clearCredentials) {
+                    try {
+                        current.clearSession()
+                    } catch (_: Exception) {
+                        clearFailed = true
+                    }
+                }
+                deactivateApi(current)
+                api = null
+                error = null
+            }
+        } else if (clearCredentials) {
+            val configured =
+                if (targetOrigin != null) {
+                    validateTermuxLoopbackEndpoint(
+                        rawUrl = targetOrigin.toString(),
+                        hasExplicitEndpointAuth = true,
+                        authConfiguredForOrigin = true,
+                    ) as? TermuxEndpointValidation.Accepted
+                } else {
+                    companionTermux.endpointUrl?.let { raw ->
+                        validateTermuxLoopbackEndpoint(raw, true, true) as? TermuxEndpointValidation.Accepted
+                    }
+                }
+            if (configured != null) {
+                val credStore =
+                    KeystoreNativeCredentialStore(
+                        context = context,
+                        origin = configured.origin.toString(),
+                        prefsName = TERMUX_COMPANION_CREDENTIAL_PREFS,
+                    )
+                val savedAccount = runCatching { credStore.read()?.account }.getOrNull()
+                val exit =
+                    savedAccount
+                        ?.let { AccountStorageScope.forCompanionTermux(configured, it).identity }
+                        ?.let(::ReminderExitReview)
+                try {
+                    if (exit != null) {
+                        retireCompanionTermuxGrants(configured.origin, exit)
+                    }
+                } catch (failure: Exception) {
+                    val unconfirmed = recordReminderExitFailure(exit, failure)
+                    if (!unconfirmed) clearFailed = true
+                } finally {
+                    try {
+                        credStore.write(null)
+                    } catch (_: Exception) {
+                        clearFailed = true
+                    }
+                }
+            }
         }
-        companionTermuxError = null
+        companionTermuxError =
+            if (clearFailed) resourcesProvider().getString(R.string.termux_companion_error_clear_failed) else null
         if (clearCredentials) credentialRevision++
     }
 
     /** Disables Companion Termux opt-in connection locally without stopping Termux itself. */
-    fun disableCompanionTermux(clearCredentials: Boolean = false) {
-        disconnectCompanionTermux(clearCredentials = clearCredentials)
+    fun disableCompanionTermux(
+        clearCredentials: Boolean = false,
+        targetOrigin: HttpUrl? = null,
+    ) {
+        disconnectCompanionTermux(clearCredentials = clearCredentials, targetOrigin = targetOrigin)
         termuxStore.setEnabled(false)
         companionTermux = termuxStore.read()
     }
 
     private fun termuxEndpointRejectionMessage(reason: TermuxEndpointRejection): String =
-        when (reason) {
-            TermuxEndpointRejection.EMPTY -> "请输入 Termux 网关地址。"
-            TermuxEndpointRejection.INVALID_URL -> "地址格式无效。"
-            TermuxEndpointRejection.UNSUPPORTED_SCHEME -> "仅支持 http:// 或 https://。"
-            TermuxEndpointRejection.NON_LOOPBACK_HOST -> "仅允许 127.0.0.1 回环地址。"
-            TermuxEndpointRejection.INVALID_PORT -> "请填写 1024 到 65535 之间的端口。"
-            TermuxEndpointRejection.CREDENTIALS_IN_URL -> "请去掉地址中的用户名或密码。"
-            TermuxEndpointRejection.QUERY_OR_FRAGMENT -> "请去掉查询参数或片段。"
-            TermuxEndpointRejection.NON_ROOT_PATH -> "请仅填写根地址，不含子路径。"
-            TermuxEndpointRejection.MISSING_EXPLICIT_AUTH -> "请先确认 Termux 网关已启用认证。"
-        }
+        resourcesProvider().getString(
+            when (reason) {
+                TermuxEndpointRejection.EMPTY -> R.string.termux_companion_error_empty
+                TermuxEndpointRejection.INVALID_URL -> R.string.termux_companion_error_invalid_url
+                TermuxEndpointRejection.UNSUPPORTED_SCHEME -> R.string.termux_companion_error_scheme
+                TermuxEndpointRejection.NON_LOOPBACK_HOST -> R.string.termux_companion_error_host
+                TermuxEndpointRejection.INVALID_PORT -> R.string.termux_companion_error_port
+                TermuxEndpointRejection.CREDENTIALS_IN_URL -> R.string.termux_companion_error_credentials
+                TermuxEndpointRejection.QUERY_OR_FRAGMENT -> R.string.termux_companion_error_query
+                TermuxEndpointRejection.NON_ROOT_PATH -> R.string.termux_companion_error_path
+                TermuxEndpointRejection.MISSING_EXPLICIT_AUTH -> R.string.termux_companion_error_auth
+            },
+        )
 
     private fun shouldOffer(storage: AccountStorageScope) =
         storage.previousIdentity != null &&
@@ -1392,6 +1559,7 @@ internal class DashboardSessions(
         val signingOut = (account?.takeIf { it.api === target }?.storage?.identity ?: target.photoAccount)?.let(::ReminderExitReview)
         if (switching == server) {
             switchGate.invalidate()
+            invalidateTermuxAuth()
             switching = null
         }
         if (current) {
@@ -1482,6 +1650,7 @@ internal class DashboardSessions(
         pendingPhoneStartupHandoff = null
         phoneStartupBots = null
         switchGate.invalidate()
+        invalidateTermuxAuth()
         switching = null
         val retired = secondary.values.toList()
         secondary.clear()

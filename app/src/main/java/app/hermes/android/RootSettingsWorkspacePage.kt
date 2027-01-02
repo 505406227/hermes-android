@@ -305,6 +305,7 @@ private fun SettingsPhoneControlSlot(
     index: Int,
     count: Int,
 ) {
+    val totalCount = count + 1
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         InlinePhoneControlSwitchRow(
             profile = settingsProfile,
@@ -315,7 +316,7 @@ private fun SettingsPhoneControlSlot(
             store = mobileGrantStore,
             coordinator = mobileCoordinator,
             index = index,
-            count = count,
+            count = totalCount,
             wrappedInCard = true,
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             leadingIcon = HermesIcon.Pointer,
@@ -323,8 +324,8 @@ private fun SettingsPhoneControlSlot(
         CompanionTermuxSettingsRow(
             dashboard = dashboard,
             loginTabs = loginTabs,
-            index = 1,
-            count = count.coerceAtLeast(3),
+            index = index + 1,
+            count = totalCount,
         )
     }
 }

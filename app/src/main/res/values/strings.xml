@@ -36,4 +36,12 @@
     <string name="termux_companion_show_password">Show</string>
     <string name="termux_companion_hide_password">Hide</string>
     <string name="termux_companion_saved_credential">Saved login found for this origin.</string>
+    <string name="termux_companion_nous_https_required">Nous sign-in requires HTTPS. Use password login or switch to https://127.0.0.1:&lt;port&gt;.</string>
+    <string name="termux_companion_error_connect_failed">Unable to connect to the Termux gateway. Check the URL and auth settings.</string>
+    <string name="termux_companion_error_read_state">Unable to read the saved login state for this Termux gateway.</string>
+    <string name="termux_companion_error_sign_in_or_disconnect">Sign in to the Termux gateway first, or disconnect the current session.</string>
+    <string name="termux_companion_error_fetch_providers">Unable to reach the Termux gateway or load login methods.</string>
+    <string name="termux_companion_error_sign_in_failed">Termux gateway sign-in did not finish. Try again.</string>
+    <string name="termux_companion_error_cancelled">Sign-in was cancelled because the connection changed.</string>
+    <string name="termux_companion_error_clear_failed">Unable to finish clearing saved Termux login and phone-control grants.</string>
 </resources>
