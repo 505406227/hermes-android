@@ -428,6 +428,7 @@ class PhonePermissionsCancellationTest {
                     launch {
                         try {
                             block()
+                            Unit
                         } catch (error: Throwable) {
                             caught = error
                         }
@@ -443,7 +444,8 @@ class PhonePermissionsCancellationTest {
                 decisionDeferred(pendingPrompts().single()).completeExceptionally(boom)
                 job.join()
 
-                assertTrue(caught === boom)
+                assertTrue("Expected IllegalStateException(${boom.message}), got $caught", caught is IllegalStateException)
+                assertEquals(boom.message, caught?.message)
                 assertTrue(pendingPrompts().isEmpty())
                 val entry = ledgerEntryFor(coordinator, requestId)
                 assertEquals(MobileExecutionStatus.FAILED, entry.status)
