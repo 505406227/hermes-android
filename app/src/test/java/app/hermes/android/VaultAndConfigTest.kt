@@ -869,4 +869,317 @@ class VaultAndConfigTest {
                 assertTrue(delErr.maybeAccepted)
             }
         }
+
+    @Test
+    fun vaultAndYamlClientRejectExplicitFailuresAndMissingPayloads() =
+        runTest {
+            var nextRpc = JSONObject()
+            withVaultConfigClient(
+                rpcHandler = { _, _ -> nextRpc },
+            ) { server, client, _ ->
+                val writeInput = VaultEntryWriteInput(id = "v-1", name = "Prod Key", secret = "secret-value")
+                for (badBody in listOf(
+                    JSONObject().put("ok", false),
+                    JSONObject().put("ok", false).put("detail", "denied"),
+                    JSONObject().put("error", "vault locked"),
+                    JSONObject().put("ok", true),
+                    JSONObject().put("item", JSONObject()),
+                    JSONObject(),
+                )) {
+                    nextRpc = badBody
+                    val addErr = runCatching { client.addVaultEntry(writeInput) }.exceptionOrNull() as ApiException
+                    assertFalse("add should not mark maybeAccepted for $badBody", addErr.maybeAccepted)
+                    val updErr = runCatching { client.updateVaultEntry(writeInput) }.exceptionOrNull() as ApiException
+                    assertFalse("update should not mark maybeAccepted for $badBody", updErr.maybeAccepted)
+                }
+
+                // removeVaultEntry / setVaultSource / unlockVault / lockVault
+                nextRpc = JSONObject().put("ok", false).put("error", "entry busy")
+                val removeErr = runCatching { client.removeVaultEntry("v-1") }.exceptionOrNull() as ApiException
+                assertEquals("entry busy", removeErr.message)
+                assertFalse(removeErr.maybeAccepted)
+
+                nextRpc = JSONObject().put("ok", false)
+                assertFalse(client.removeVaultEntry("v-1"))
+                nextRpc = JSONObject().put("removed", false)
+                assertFalse(client.removeVaultEntry("v-1"))
+
+                nextRpc = JSONObject().put("ok", false).put("detail", "source missing")
+                val srcErr = runCatching { client.setVaultSource("1password") }.exceptionOrNull() as ApiException
+                assertEquals("source missing", srcErr.message)
+                nextRpc = JSONObject().put("ok", false)
+                assertFalse(client.setVaultSource("1password"))
+
+                nextRpc = JSONObject().put("ok", false).put("error", "bad passphrase")
+                val unlockErr = runCatching { client.unlockVault("pw") }.exceptionOrNull() as ApiException
+                assertEquals("bad passphrase", unlockErr.message)
+                nextRpc = JSONObject().put("ok", false)
+                assertTrue(client.unlockVault("pw").locked)
+                nextRpc = JSONObject().put("locked", true).put("message", "口令错误")
+                val lockedReply = client.unlockVault("pw")
+                assertTrue(lockedReply.locked)
+                assertEquals("口令错误", lockedReply.message)
+
+                nextRpc = JSONObject().put("ok", false).put("detail", "lock failed")
+                val lockErr = runCatching { client.lockVault() }.exceptionOrNull() as ApiException
+                assertEquals("lock failed", lockErr.message)
+                nextRpc = JSONObject().put("ok", false)
+                assertFalse(client.lockVault().locked)
+                nextRpc = JSONObject().put("locked", false)
+                assertFalse(client.lockVault().locked)
+
+                // setEnvVar / deleteEnvVar
+                server.enqueue(MockResponse().setBody("""{"ok":false,"error":"readonly env"}"""))
+                val setEnvErr = runCatching { client.setEnvVar("MY_TOKEN", "real-1") }.exceptionOrNull() as ApiException
+                assertEquals("readonly env", setEnvErr.message)
+                server.enqueue(MockResponse().setBody("""{"ok":false}"""))
+                assertFalse(client.setEnvVar("MY_TOKEN", "real-1"))
+
+                server.enqueue(MockResponse().setBody("""{"ok":false,"detail":"env locked"}"""))
+                val delEnvErr = runCatching { client.deleteEnvVar("MY_TOKEN") }.exceptionOrNull() as ApiException
+                assertEquals("env locked", delEnvErr.message)
+                server.enqueue(MockResponse().setBody("""{"ok":false}"""))
+                assertFalse(client.deleteEnvVar("MY_TOKEN"))
+                server.enqueue(MockResponse().setBody("""{"deleted":false}"""))
+                assertFalse(client.deleteEnvVar("MY_TOKEN"))
+
+                // getRawYamlConfig rejects missing/non-string YAML payloads, while allowing legitimate empty string.
+                for (badYaml in listOf("""{}""", """{"yaml":null}""", """{"yaml":123}""")) {
+                    server.enqueue(MockResponse().setBody(badYaml))
+                    val yamlErr = runCatching { client.getRawYamlConfig() }.exceptionOrNull() as ApiException
+                    assertEquals(502, yamlErr.httpCode)
+                    assertTrue(yamlErr.retryable)
+                }
+                server.enqueue(MockResponse().setBody("""{"yaml":"","path":"/tmp/config.yaml"}"""))
+                val emptyYaml = client.getRawYamlConfig()
+                assertEquals("", emptyYaml.yaml)
+            }
+        }
+
+    @Test
+    fun applyVaultConfigRefreshSeparatesInitialFailurePreservesPriorValuesAndRejectsStaleSeq() {
+        val initial = VaultAndConfigUiState(loading = true, notice = "上次提示")
+        val initialFailed =
+            applyVaultConfigRefresh(
+                current = initial,
+                requestSeq = 1,
+                latestSeq = 1,
+                results =
+                    VaultConfigRefreshResults(
+                        vault = Result.failure(RuntimeException()),
+                        env = Result.failure(RuntimeException()),
+                        yaml = Result.failure(RuntimeException()),
+                        checkpoints = Result.failure(RuntimeException()),
+                        opsCheckpoints = Result.failure(RuntimeException()),
+                        webhooks = Result.failure(RuntimeException()),
+                        webhookRuntime = Result.failure(RuntimeException()),
+                    ),
+            )
+        assertFalse(initialFailed.loading)
+        assertNull(initialFailed.error)
+        assertEquals("上次提示", initialFailed.notice)
+        assertFalse(initialFailed.vaultLoaded)
+        assertEquals("读取保险箱失败", initialFailed.vaultError)
+        assertFalse(initialFailed.envLoaded)
+        assertEquals("读取环境变量失败", initialFailed.envError)
+        assertFalse(initialFailed.yamlLoaded)
+        assertEquals("读取 YAML 配置失败", initialFailed.yamlError)
+        assertFalse(initialFailed.checkpointsLoaded)
+        assertEquals("读取检查点失败", initialFailed.checkpointsError)
+        assertFalse(initialFailed.opsCheckpointsLoaded)
+        assertEquals("读取检查点存储失败", initialFailed.opsCheckpointsError)
+        assertFalse(initialFailed.webhooksLoaded)
+        assertEquals("读取 Webhook 配置失败", initialFailed.webhooksError)
+        assertEquals("读取 Webhook 运行状态失败", initialFailed.webhookRuntimeError)
+
+        val localSource = VaultSourceInfo(id = "local", label = "本地", active = true)
+        val opSource = VaultSourceInfo(id = "1password", label = "1Password", active = false)
+        val loadedVault =
+            VaultListResult(
+                locked = false,
+                activeSource = "local",
+                items = listOf(VaultEntrySummary(id = "v-1", name = "Token")),
+                sources = emptyList(),
+            )
+        val loadedEnv = listOf(EnvVarEntry(key = "API_KEY", maskedValue = "sk-••••12"))
+        val loadedYaml = RawYamlConfigDocument(yaml = "model:\n  default: test\n", hash = "h1")
+        val loadedCheckpoints = listOf(RollbackCheckpoint(id = "cp-1", label = "Before edit"))
+        val loadedOps = OpsCheckpointsSnapshot(checkpoints = listOf(RollbackCheckpoint(id = "dir-1", label = "dir-1")), totalBytes = 8192L)
+        val loadedWebhooks = WebhooksSnapshot(enabled = true, routes = listOf(WebhookRouteConfig(name = "ci")))
+        val loadedRuntime = WebhookPlatformRuntime(enabled = true, configured = true, gatewayRunning = true, state = "connected")
+
+        val loaded =
+            applyVaultConfigRefresh(
+                current = initialFailed,
+                requestSeq = 2,
+                latestSeq = 2,
+                results =
+                    VaultConfigRefreshResults(
+                        vault = Result.success(loadedVault),
+                        vaultSources = Result.success(listOf(localSource, opSource)),
+                        env = Result.success(loadedEnv),
+                        yaml = Result.success(loadedYaml),
+                        checkpoints = Result.success(RollbackListResult(enabled = false, checkpoints = loadedCheckpoints)),
+                        opsCheckpoints = Result.success(loadedOps),
+                        webhooks = Result.success(loadedWebhooks),
+                        webhookRuntime = Result.success(loadedRuntime),
+                    ),
+            )
+        assertTrue(loaded.vaultLoaded)
+        assertFalse(loaded.vault.locked)
+        assertEquals(listOf(localSource, opSource), loaded.vault.sources)
+        assertNull(loaded.vaultError)
+        assertNull(loaded.vaultSourcesError)
+        assertTrue(loaded.envLoaded)
+        assertTrue(loaded.yamlLoaded)
+        assertTrue(loaded.checkpointsLoaded)
+        assertFalse(loaded.checkpointsEnabled)
+        assertTrue(loaded.opsCheckpointsLoaded)
+        assertEquals(8192L, loaded.opsCheckpointsTotalBytes)
+        assertTrue(loaded.webhooksLoaded)
+        assertEquals("connected", loaded.webhookRuntime?.state)
+
+        // Subsequent refresh fails everywhere -> prior snapshots preserved!
+        val refreshFailed =
+            applyVaultConfigRefresh(
+                current = loaded,
+                requestSeq = 3,
+                latestSeq = 3,
+                results =
+                    VaultConfigRefreshResults(
+                        vault = Result.failure(ApiException("vault offline", 503)),
+                        env = Result.failure(ApiException("env offline", 503)),
+                        yaml = Result.failure(ApiException("yaml offline", 503)),
+                        checkpoints = Result.failure(ApiException("cp offline", 503)),
+                        opsCheckpoints = Result.failure(ApiException("ops offline", 503)),
+                        webhooks = Result.failure(ApiException("wh offline", 503)),
+                        webhookRuntime = Result.failure(ApiException("rt offline", 503)),
+                    ),
+            )
+        assertNull(refreshFailed.error)
+        assertEquals("上次提示", refreshFailed.notice)
+        assertEquals(loaded.vault, refreshFailed.vault)
+        assertEquals("vault offline", refreshFailed.vaultError)
+        assertEquals(loadedEnv, refreshFailed.envVars)
+        assertEquals("env offline", refreshFailed.envError)
+        assertEquals(loadedYaml, refreshFailed.rawYaml)
+        assertEquals("yaml offline", refreshFailed.yamlError)
+        assertEquals(loadedCheckpoints, refreshFailed.checkpoints)
+        assertFalse(refreshFailed.checkpointsEnabled)
+        assertEquals("cp offline", refreshFailed.checkpointsError)
+        assertEquals(loadedOps.checkpoints, refreshFailed.opsCheckpoints)
+        assertEquals(8192L, refreshFailed.opsCheckpointsTotalBytes)
+        assertEquals("ops offline", refreshFailed.opsCheckpointsError)
+        assertEquals(loadedWebhooks, refreshFailed.webhooks)
+        assertEquals("wh offline", refreshFailed.webhooksError)
+        assertEquals(loadedRuntime, refreshFailed.webhookRuntime)
+        assertEquals("rt offline", refreshFailed.webhookRuntimeError)
+
+        // vault succeeds with empty sources, vaultSources fails -> prior sources preserved and vaultSourcesError set.
+        val sourcesFailed =
+            applyVaultConfigRefresh(
+                current = loaded,
+                requestSeq = 4,
+                latestSeq = 4,
+                results =
+                    VaultConfigRefreshResults(
+                        vault = Result.success(loadedVault.copy(sources = emptyList())),
+                        vaultSources = Result.failure(ApiException("sources timeout", 504)),
+                        env = Result.success(loadedEnv),
+                        yaml = Result.success(loadedYaml),
+                        checkpoints = Result.success(RollbackListResult(enabled = false, checkpoints = loadedCheckpoints)),
+                        opsCheckpoints = Result.success(loadedOps),
+                        webhooks = Result.success(loadedWebhooks),
+                        webhookRuntime = Result.success(null),
+                    ),
+            )
+        assertEquals(listOf(localSource, opSource), sourcesFailed.vault.sources)
+        assertEquals("sources timeout", sourcesFailed.vaultSourcesError)
+        assertNull(sourcesFailed.webhookRuntime)
+        assertNull(sourcesFailed.webhookRuntimeError)
+
+        // Stale refresh sequence is ignored completely.
+        val staleIgnored =
+            applyVaultConfigRefresh(
+                current = loaded,
+                requestSeq = 3,
+                latestSeq = 5,
+                results =
+                    VaultConfigRefreshResults(
+                        vault = Result.failure(ApiException("stale")),
+                        env = Result.success(emptyList()),
+                        yaml = Result.success(RawYamlConfigDocument(yaml = "stale")),
+                        opsCheckpoints = Result.success(OpsCheckpointsSnapshot()),
+                        webhooks = Result.success(WebhooksSnapshot()),
+                        webhookRuntime = Result.success(null),
+                    ),
+            )
+        assertEquals(loaded, staleIgnored)
+    }
+
+    @Test
+    fun mutationVerifiersAndErrorFormattersFailClosedAndDistinguishUncertainWrites() {
+        assertEquals("已解锁", verifyUnlockVaultResult(VaultLockStatus(locked = false, message = "已解锁")))
+        val unlockDefaultErr = runCatching { verifyUnlockVaultResult(VaultLockStatus(locked = true)) }.exceptionOrNull() as ApiException
+        assertEquals("解锁未成功，保险箱仍保持锁定", unlockDefaultErr.message)
+        val unlockMsgErr =
+            runCatching { verifyUnlockVaultResult(VaultLockStatus(locked = true, message = "口令错误")) }.exceptionOrNull() as ApiException
+        assertEquals("口令错误", unlockMsgErr.message)
+
+        assertEquals("环境保险箱已锁定", verifyLockVaultResult(VaultLockStatus(locked = true)))
+        val lockErr = runCatching { verifyLockVaultResult(VaultLockStatus(locked = false)) }.exceptionOrNull() as ApiException
+        assertEquals("锁定未确认，请刷新核对当前状态", lockErr.message)
+        assertTrue(lockErr.maybeAccepted)
+
+        assertEquals("已切换来源至 1password", verifyVaultSourceChange(true, "1password", "local"))
+        val srcErr = runCatching { verifyVaultSourceChange(false, "1password", "local") }.exceptionOrNull() as ApiException
+        assertEquals("切换来源至 1password 失败，当前仍为 local", srcErr.message)
+
+        assertEquals("已删除「OpenAI」", verifyVaultEntryRemoved(true, "OpenAI"))
+        val removeErr = runCatching { verifyVaultEntryRemoved(false, "OpenAI") }.exceptionOrNull() as ApiException
+        assertEquals("服务端未确认删除该凭据，原条目保留", removeErr.message)
+
+        assertEquals("已保存环境变量 TOKEN", verifyEnvVarSaved(true, "TOKEN", "sk-••••12"))
+        val envErr = runCatching { verifyEnvVarSaved(false, "TOKEN", "sk-••••12") }.exceptionOrNull() as ApiException
+        assertEquals("保存 TOKEN 失败，原值（sk-••••12）未变更", envErr.message)
+        val envUnsetErr = runCatching { verifyEnvVarSaved(false, "NEW_TOKEN", null) }.exceptionOrNull() as ApiException
+        assertEquals("保存 NEW_TOKEN 失败，原值（未设置）未变更", envUnsetErr.message)
+
+        assertEquals("已删除环境变量 TOKEN", verifyEnvVarDeleted(true, "TOKEN"))
+        val envDelErr = runCatching { verifyEnvVarDeleted(false, "TOKEN") }.exceptionOrNull() as ApiException
+        assertEquals("删除 TOKEN 未确认，原变量保留", envDelErr.message)
+
+        val yamlFailErr =
+            runCatching {
+                verifyRawYamlSaved(RawYamlSaveResult(ok = false, errorMessage = "syntax error"))
+            }.exceptionOrNull() as ApiException
+        assertEquals("syntax error", yamlFailErr.message)
+        val yamlFailDefault = runCatching { verifyRawYamlSaved(RawYamlSaveResult(ok = false)) }.exceptionOrNull() as ApiException
+        assertEquals("保存 YAML 失败，服务端原配置未变更", yamlFailDefault.message)
+        val yamlOkNotice =
+            verifyRawYamlSaved(
+                RawYamlSaveResult(
+                    ok = true,
+                    newHash = "h2",
+                    restartRequired = true,
+                    warnings = listOf("unknown field foo"),
+                ),
+            )
+        assertTrue(yamlOkNotice.contains("YAML 配置已保存"))
+        assertTrue(yamlOkNotice.contains("需重启生效"))
+        assertTrue(yamlOkNotice.contains("unknown field foo"))
+
+        val uncertain = ApiException("网络中断", 503, retryable = false, maybeAccepted = true)
+        assertTrue(formatVaultConfigMutationError(uncertain, "失败").contains("结果尚未确认，请刷新核对"))
+        val alreadyUncertain = ApiException("结果尚未确认，请刷新核对", 503, retryable = false, maybeAccepted = true)
+        assertEquals("结果尚未确认，请刷新核对", formatVaultConfigMutationError(alreadyUncertain, "失败"))
+        assertEquals("默认失败", formatVaultConfigMutationError(RuntimeException(), "默认失败"))
+
+        assertTrue(formatVaultEntrySaveFailure("GitHub", uncertain).contains("保存「GitHub」失败"))
+        assertTrue(formatVaultEntrySaveFailure("GitHub", uncertain).contains("结果尚未确认，请刷新核对"))
+        assertTrue(formatVaultEntrySaveFailure("GitHub", ApiException("locked")).contains("原条目未变更"))
+
+        assertTrue(formatEnvVarSaveFailure("API_KEY", "sk-••••99", uncertain).contains("结果尚未确认，请刷新核对"))
+        assertTrue(formatEnvVarSaveFailure("API_KEY", "sk-••••99", ApiException("bad")).contains("原值（sk-••••99）未变更"))
+    }
 }

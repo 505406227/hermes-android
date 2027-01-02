@@ -40,6 +40,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.password
@@ -54,6 +55,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.hermes.android.designsystem.HermesBannerAction
 import app.hermes.android.designsystem.HermesIcon
 import app.hermes.android.designsystem.HermesIconGlyph
 import app.hermes.android.designsystem.HermesShimmerList
@@ -80,15 +82,23 @@ internal data class VaultAndConfigUiState(
     val activeSessionId: String? = null,
     val activeTab: VaultConfigTab = VaultConfigTab.VAULT,
     val vault: VaultListResult = VaultListResult(locked = true),
+    val vaultLoaded: Boolean = false,
+    val vaultError: String? = null,
+    val vaultSourcesError: String? = null,
     val envVars: List<EnvVarEntry> = emptyList(),
+    val envLoaded: Boolean = false,
+    val envError: String? = null,
     val revealedEnvValues: Map<String, String> = emptyMap(),
     val rawYaml: RawYamlConfigDocument = RawYamlConfigDocument(yaml = ""),
+    val yamlLoaded: Boolean = false,
+    val yamlError: String? = null,
     val checkpoints: List<RollbackCheckpoint> = emptyList(),
     val checkpointsEnabled: Boolean = true,
     val checkpointsLoaded: Boolean = false,
     val checkpointsError: String? = null,
     val opsCheckpoints: List<RollbackCheckpoint> = emptyList(),
     val opsCheckpointsTotalBytes: Long = 0L,
+    val opsCheckpointsLoaded: Boolean = false,
     val opsCheckpointsError: String? = null,
     val historyRewoundCount: Int = 0,
     val activeDiff: RollbackDiffResult? = null,
@@ -117,12 +127,12 @@ internal fun VaultAndConfigScreen(
     onUnlockVault: (passphrase: String) -> Unit = {},
     onLockVault: () -> Unit = {},
     onSelectVaultSource: (sourceId: String) -> Unit = {},
-    onAddVaultEntry: (VaultEntryWriteInput) -> Unit = {},
-    onUpdateVaultEntry: (VaultEntryWriteInput) -> Unit = {},
+    onAddVaultEntry: (VaultEntryWriteInput, (Result<Unit>) -> Unit) -> Unit = { _, _ -> },
+    onUpdateVaultEntry: (VaultEntryWriteInput, (Result<Unit>) -> Unit) -> Unit = { _, _ -> },
     onRemoveVaultEntry: (id: String) -> Unit = {},
     onRevealEnvVarConfirmed: (key: String) -> Unit = {},
     onHideEnvVar: (key: String) -> Unit = {},
-    onSaveEnvVar: (key: String, value: String) -> Unit = { _, _ -> },
+    onSaveEnvVar: (key: String, value: String, (Result<Unit>) -> Unit) -> Unit = { _, _, _ -> },
     onDeleteEnvVar: (key: String) -> Unit = {},
     onSaveRawYaml: (yaml: String, expectedHash: String?) -> Unit = { _, _ -> },
     onInspectCheckpointDiff: (hash: String) -> Unit = {},
@@ -206,7 +216,23 @@ internal fun VaultAndConfigScreen(
     var editingEnvKey by rememberSaveable { mutableStateOf("") }
     var deleteEnvConfirmKey by rememberSaveable { mutableStateOf<String?>(null) }
 
-    var yamlDraft by remember(state.rawYaml.yaml, state.rawYaml.hash) { mutableStateOf(state.rawYaml.yaml) }
+    var lastSyncedYaml by remember(state.profile) { mutableStateOf(state.rawYaml.yaml) }
+    var lastSyncedYamlHash by remember(state.profile) { mutableStateOf(state.rawYaml.hash) }
+    var yamlDraft by remember(state.profile) { mutableStateOf(state.rawYaml.yaml) }
+    val yamlDirty = state.yamlLoaded && yamlDraft != lastSyncedYaml
+    val remoteYamlDiverged =
+        state.yamlLoaded &&
+            yamlDirty &&
+            (state.rawYaml.yaml != lastSyncedYaml || state.rawYaml.hash != lastSyncedYamlHash)
+    val expectedYamlHashForSave = if (remoteYamlDiverged) lastSyncedYamlHash else state.rawYaml.hash
+    LaunchedEffect(state.yamlLoaded, state.rawYaml.yaml, state.rawYaml.hash) {
+        if (!state.yamlLoaded) return@LaunchedEffect
+        if (yamlDraft == lastSyncedYaml || yamlDraft == state.rawYaml.yaml) {
+            yamlDraft = state.rawYaml.yaml
+            lastSyncedYaml = state.rawYaml.yaml
+            lastSyncedYamlHash = state.rawYaml.hash
+        }
+    }
     var showYamlSaveConfirm by rememberSaveable { mutableStateOf(false) }
 
     var restoreCheckpointConfirm by remember(state.activeSessionId, state.profile) {
@@ -237,7 +263,7 @@ internal fun VaultAndConfigScreen(
                     icon = AppIconName.Refresh,
                     contentDescription = "刷新",
                     onClick = onRefresh,
-                    enabled = !state.loading,
+                    enabled = !state.loading && !state.saving,
                 )
             },
         )
@@ -299,7 +325,7 @@ internal fun VaultAndConfigScreen(
 
         when (state.activeTab) {
             VaultConfigTab.VAULT -> {
-                if (state.loading && state.vault.items.isEmpty() && state.vault.sources.isEmpty()) {
+                if (state.loading && !state.vaultLoaded && state.vaultError.isNullOrBlank()) {
                     HermesShimmerList(
                         count = 4,
                         lines = 2,
@@ -308,18 +334,24 @@ internal fun VaultAndConfigScreen(
                 } else {
                     VaultTabContent(
                         vault = state.vault,
-                        onOpenUnlock = { showUnlockDialog = true },
-                        onLock = onLockVault,
-                        onSelectSource = onSelectVaultSource,
-                        onOpenAdd = { showAddVaultDialog = true },
-                        onEdit = { editingVaultEntry = it },
-                        onDelete = { deleteVaultConfirm = it },
+                        vaultLoaded = state.vaultLoaded,
+                        vaultError = state.vaultError,
+                        vaultSourcesError = state.vaultSourcesError,
+                        loading = state.loading,
+                        saving = state.saving,
+                        onRetry = onRefresh,
+                        onOpenUnlock = { if (!state.saving && state.vaultLoaded) showUnlockDialog = true },
+                        onLock = { if (!state.saving && state.vaultLoaded) onLockVault() },
+                        onSelectSource = { if (!state.saving && state.vaultLoaded) onSelectVaultSource(it) },
+                        onOpenAdd = { if (!state.saving && state.vaultLoaded) showAddVaultDialog = true },
+                        onEdit = { if (!state.saving && state.vaultLoaded) editingVaultEntry = it },
+                        onDelete = { if (!state.saving && state.vaultLoaded) deleteVaultConfirm = it },
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
                 }
             }
             VaultConfigTab.ENV -> {
-                if (state.loading && state.envVars.isEmpty()) {
+                if (state.loading && !state.envLoaded && state.envError.isNullOrBlank()) {
                     HermesShimmerList(
                         count = 4,
                         lines = 2,
@@ -328,35 +360,102 @@ internal fun VaultAndConfigScreen(
                 } else {
                     EnvTabContent(
                         envVars = state.envVars,
+                        envLoaded = state.envLoaded,
+                        envError = state.envError,
                         revealed = state.revealedEnvValues,
+                        loading = state.loading,
+                        saving = state.saving,
+                        onRetry = onRefresh,
                         onAdd = {
-                            editingEnvKey = ""
-                            showEditEnvDialog = true
+                            if (!state.saving && state.envLoaded) {
+                                editingEnvKey = ""
+                                showEditEnvDialog = true
+                            }
                         },
                         onEdit = { key ->
-                            editingEnvKey = key
-                            showEditEnvDialog = true
+                            if (!state.saving && state.envLoaded) {
+                                editingEnvKey = key
+                                showEditEnvDialog = true
+                            }
                         },
-                        onRequestReveal = { key -> revealEnvConfirmKey = key },
-                        onHide = onHideEnvVar,
-                        onRequestDelete = { key -> deleteEnvConfirmKey = key },
+                        onRequestReveal = { key -> if (!state.saving && state.envLoaded) revealEnvConfirmKey = key },
+                        onHide = { key -> if (!state.saving && state.envLoaded) onHideEnvVar(key) },
+                        onRequestDelete = { key -> if (!state.saving && state.envLoaded) deleteEnvConfirmKey = key },
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
                 }
             }
             VaultConfigTab.YAML -> {
-                if (state.loading && state.rawYaml.yaml.isEmpty()) {
+                if (state.loading && !state.yamlLoaded && state.yamlError.isNullOrBlank()) {
                     HermesShimmerList(
                         count = 5,
                         lines = 2,
                         modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                     )
+                } else if (!state.yamlLoaded) {
+                    Column(
+                        modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    ) {
+                        HermesStateBanner(
+                            title =
+                                if (!state.yamlError.isNullOrBlank()) {
+                                    "读取 YAML 配置失败：${state.yamlError}"
+                                } else {
+                                    "尚未读取 YAML 配置"
+                                },
+                            tone = if (!state.yamlError.isNullOrBlank()) HermesStateTone.Error else HermesStateTone.Neutral,
+                            actions =
+                                listOf(
+                                    HermesBannerAction(
+                                        label = "重试",
+                                        emphasized = true,
+                                        enabled = !state.loading && !state.saving,
+                                        onClick = onRefresh,
+                                    ),
+                                ),
+                        )
+                    }
                 } else {
                     val yamlCheck = remember(yamlDraft) { validateYamlBasicSyntax(yamlDraft) }
                     Column(
                         modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        if (!state.yamlError.isNullOrBlank()) {
+                            HermesStateBanner(
+                                title = "YAML 刷新失败，当前显示上次快照：${state.yamlError}",
+                                tone = HermesStateTone.Warn,
+                                actions =
+                                    listOf(
+                                        HermesBannerAction(
+                                            label = "重试",
+                                            emphasized = true,
+                                            enabled = !state.loading && !state.saving,
+                                            onClick = onRefresh,
+                                        ),
+                                    ),
+                            )
+                        }
+                        if (remoteYamlDiverged) {
+                            HermesStateBanner(
+                                title = "远端 YAML 已变更，当前保留你的未保存草稿",
+                                tone = HermesStateTone.Warn,
+                                actions =
+                                    listOf(
+                                        HermesBannerAction(
+                                            label = "放弃更改并载入最新",
+                                            emphasized = true,
+                                            destructive = true,
+                                            enabled = !state.saving,
+                                            onClick = {
+                                                yamlDraft = state.rawYaml.yaml
+                                                lastSyncedYaml = state.rawYaml.yaml
+                                                lastSyncedYamlHash = state.rawYaml.hash
+                                            },
+                                        ),
+                                    ),
+                            )
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -373,12 +472,12 @@ internal fun VaultAndConfigScreen(
                             HermesButton(
                                 text = "还原",
                                 style = HermesButtonStyle.Tonal,
-                                enabled = yamlDraft != state.rawYaml.yaml && !state.saving,
-                                onClick = { yamlDraft = state.rawYaml.yaml },
+                                enabled = yamlDirty && !state.saving,
+                                onClick = { yamlDraft = lastSyncedYaml },
                             )
                             HermesButton(
                                 text = if (state.saving) "保存中…" else "保存 YAML",
-                                enabled = !state.rawYaml.readOnly && yamlCheck.valid && yamlDraft != state.rawYaml.yaml && !state.saving,
+                                enabled = !state.rawYaml.readOnly && yamlCheck.valid && yamlDirty && !state.saving,
                                 onClick = { showYamlSaveConfirm = true },
                             )
                         }
@@ -391,8 +490,8 @@ internal fun VaultAndConfigScreen(
                         }
                         OutlinedTextField(
                             value = yamlDraft,
-                            onValueChange = { if (!state.rawYaml.readOnly) yamlDraft = it },
-                            readOnly = state.rawYaml.readOnly,
+                            onValueChange = { if (!state.rawYaml.readOnly && !state.saving) yamlDraft = it },
+                            readOnly = state.rawYaml.readOnly || state.saving,
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                         )
@@ -400,7 +499,13 @@ internal fun VaultAndConfigScreen(
                 }
             }
             VaultConfigTab.CHECKPOINTS -> {
-                if (state.loading && !state.checkpointsLoaded && state.opsCheckpoints.isEmpty()) {
+                if (
+                    state.loading &&
+                    !state.checkpointsLoaded &&
+                    !state.opsCheckpointsLoaded &&
+                    state.checkpointsError.isNullOrBlank() &&
+                    state.opsCheckpointsError.isNullOrBlank()
+                ) {
                     HermesShimmerList(
                         count = 3,
                         lines = 2,
@@ -415,9 +520,12 @@ internal fun VaultAndConfigScreen(
                         checkpointsError = state.checkpointsError,
                         opsDirs = state.opsCheckpoints,
                         totalBytes = state.opsCheckpointsTotalBytes,
+                        opsLoaded = state.opsCheckpointsLoaded,
                         opsError = state.opsCheckpointsError,
                         historyRewoundCount = state.historyRewoundCount,
+                        loading = state.loading,
                         saving = state.saving,
+                        onRetry = onRefresh,
                         onOpenBoundSession = onOpenBoundSession,
                         onInspectDiff = onInspectCheckpointDiff,
                         onRequestRestore = { cp ->
@@ -431,7 +539,7 @@ internal fun VaultAndConfigScreen(
                 }
             }
             VaultConfigTab.WEBHOOKS -> {
-                if (state.loading && !state.webhooksLoaded && state.webhooks.routes.isEmpty()) {
+                if (state.loading && !state.webhooksLoaded && state.webhooksError.isNullOrBlank()) {
                     HermesShimmerList(
                         count = 3,
                         lines = 2,
@@ -444,7 +552,9 @@ internal fun VaultAndConfigScreen(
                         loadError = state.webhooksError,
                         runtime = state.webhookRuntime,
                         runtimeError = state.webhookRuntimeError,
+                        loading = state.loading,
                         saving = effectiveWebhookSaving,
+                        onRetry = onRefresh,
                         onToggleGlobal = { enabled ->
                             if (!effectiveWebhookSaving && state.webhooksLoaded && state.webhooksError.isNullOrBlank()) {
                                 localWebhookSavingLatch = true
@@ -521,11 +631,14 @@ internal fun VaultAndConfigScreen(
     if (showAddVaultDialog || editingVaultEntry != null) {
         VaultEntryEditorDialog(
             existing = editingVaultEntry,
-            onSave = { input ->
+            saving = state.saving,
+            onSave = { input, onResult ->
                 val isUpdate = editingVaultEntry != null
-                showAddVaultDialog = false
-                editingVaultEntry = null
-                if (isUpdate) onUpdateVaultEntry(input) else onAddVaultEntry(input)
+                if (isUpdate) {
+                    onUpdateVaultEntry(input, onResult)
+                } else {
+                    onAddVaultEntry(input, onResult)
+                }
             },
             onDismiss = {
                 showAddVaultDialog = false
@@ -564,10 +677,9 @@ internal fun VaultAndConfigScreen(
     if (showEditEnvDialog) {
         EnvVarEditorDialog(
             initialKey = editingEnvKey,
-            onSave = { key, value ->
-                onHideEnvVar(key)
-                showEditEnvDialog = false
-                onSaveEnvVar(key, value)
+            saving = state.saving,
+            onSave = { key, value, onResult ->
+                onSaveEnvVar(key, value, onResult)
             },
             onDismiss = { showEditEnvDialog = false },
         )
@@ -597,7 +709,7 @@ internal fun VaultAndConfigScreen(
             onDismiss = { showYamlSaveConfirm = false },
             onConfirm = {
                 showYamlSaveConfirm = false
-                onSaveRawYaml(yamlDraft, state.rawYaml.hash)
+                onSaveRawYaml(yamlDraft, expectedYamlHashForSave)
             },
         )
     }
@@ -810,6 +922,12 @@ internal fun VaultAndConfigScreen(
 @Composable
 private fun VaultTabContent(
     vault: VaultListResult,
+    vaultLoaded: Boolean,
+    vaultError: String?,
+    vaultSourcesError: String?,
+    loading: Boolean,
+    saving: Boolean,
+    onRetry: () -> Unit,
     onOpenUnlock: () -> Unit,
     onLock: () -> Unit,
     onSelectSource: (String) -> Unit,
@@ -818,11 +936,45 @@ private fun VaultTabContent(
     onDelete: (VaultEntrySummary) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val canMutate = !saving && vaultLoaded
+    val retryAction =
+        listOf(
+            HermesBannerAction(
+                label = "重试",
+                emphasized = true,
+                enabled = !loading && !saving,
+                onClick = onRetry,
+            ),
+        )
     LazyColumn(
         modifier = modifier,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        if (!vaultLoaded) {
+            item(key = "vault_load_error") {
+                HermesStateBanner(
+                    title =
+                        if (!vaultError.isNullOrBlank()) {
+                            "读取保险箱失败：$vaultError"
+                        } else {
+                            "尚未读取保险箱状态"
+                        },
+                    tone = if (!vaultError.isNullOrBlank()) HermesStateTone.Error else HermesStateTone.Neutral,
+                    actions = retryAction,
+                )
+            }
+            return@LazyColumn
+        }
+        if (!vaultError.isNullOrBlank()) {
+            item(key = "vault_stale_warning") {
+                HermesStateBanner(
+                    title = "保险箱刷新失败，当前显示上次快照：$vaultError",
+                    tone = HermesStateTone.Warn,
+                    actions = retryAction,
+                )
+            }
+        }
         item(key = "vault_lock_card") {
             Row(
                 modifier =
@@ -846,11 +998,27 @@ private fun VaultTabContent(
                     )
                 }
                 if (vault.locked) {
-                    HermesButton(text = "解锁", onClick = onOpenUnlock)
+                    HermesButton(text = "解锁", enabled = canMutate, onClick = onOpenUnlock)
                 } else {
-                    HermesButton(text = "新增", style = HermesButtonStyle.Tonal, onClick = onOpenAdd)
-                    HermesButton(text = "锁定", style = HermesButtonStyle.Text, onClick = onLock)
+                    HermesButton(text = "新增", style = HermesButtonStyle.Tonal, enabled = canMutate, onClick = onOpenAdd)
+                    HermesButton(text = "锁定", style = HermesButtonStyle.Text, enabled = canMutate, onClick = onLock)
                 }
+            }
+        }
+        if (!vaultSourcesError.isNullOrBlank()) {
+            item(key = "vault_sources_error") {
+                HermesStateBanner(
+                    title = "读取保险箱来源失败：$vaultSourcesError",
+                    tone = HermesStateTone.Warn,
+                    actions =
+                        listOf(
+                            HermesBannerAction(
+                                label = "重试",
+                                enabled = !loading && !saving,
+                                onClick = onRetry,
+                            ),
+                        ),
+                )
             }
         }
         if (vault.sources.isNotEmpty()) {
@@ -863,7 +1031,7 @@ private fun VaultTabContent(
                         HermesFilterChip(
                             label = src.label,
                             selected = src.active,
-                            enabled = src.available,
+                            enabled = src.available && canMutate,
                             onClick = { onSelectSource(src.id) },
                         )
                     }
@@ -890,8 +1058,8 @@ private fun VaultTabContent(
                     Text(details, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { onEdit(entry) }) { Text("编辑") }
-                    TextButton(onClick = { onDelete(entry) }) { Text("删除") }
+                    TextButton(enabled = canMutate, onClick = { onEdit(entry) }) { Text("编辑") }
+                    TextButton(enabled = canMutate, onClick = { onDelete(entry) }) { Text("删除") }
                 }
             }
         }
@@ -901,7 +1069,12 @@ private fun VaultTabContent(
 @Composable
 private fun EnvTabContent(
     envVars: List<EnvVarEntry>,
+    envLoaded: Boolean,
+    envError: String?,
     revealed: Map<String, String>,
+    loading: Boolean,
+    saving: Boolean,
+    onRetry: () -> Unit,
     onAdd: () -> Unit,
     onEdit: (String) -> Unit,
     onRequestReveal: (String) -> Unit,
@@ -910,6 +1083,31 @@ private fun EnvTabContent(
     modifier: Modifier = Modifier,
 ) {
     if (revealed.isNotEmpty()) SecureDialogWindowEffect()
+    val retryAction =
+        listOf(
+            HermesBannerAction(
+                label = "重试",
+                emphasized = true,
+                enabled = !loading && !saving,
+                onClick = onRetry,
+            ),
+        )
+    if (!envLoaded) {
+        Column(modifier = modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            HermesStateBanner(
+                title =
+                    if (!envError.isNullOrBlank()) {
+                        "读取环境变量失败：$envError"
+                    } else {
+                        "尚未读取环境变量"
+                    },
+                tone = if (!envError.isNullOrBlank()) HermesStateTone.Error else HermesStateTone.Neutral,
+                actions = retryAction,
+            )
+        }
+        return
+    }
+    val canMutate = !saving
     var filter by rememberSaveable { mutableStateOf("") }
     val filtered =
         remember(envVars, filter) {
@@ -917,6 +1115,14 @@ private fun EnvTabContent(
             envVars.filter { q.isEmpty() || it.key.lowercase().contains(q) || it.category.lowercase().contains(q) }
         }
     Column(modifier = modifier) {
+        if (!envError.isNullOrBlank()) {
+            HermesStateBanner(
+                title = "环境变量刷新失败，当前显示上次快照：$envError",
+                tone = HermesStateTone.Warn,
+                actions = retryAction,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -931,7 +1137,7 @@ private fun EnvTabContent(
                 inputModifier = Modifier.testTag("environment-search"),
                 onSearch = { searchFocus.clearFocus() },
             )
-            HermesButton(text = "新增", style = HermesButtonStyle.Tonal, onClick = onAdd)
+            HermesButton(text = "新增", style = HermesButtonStyle.Tonal, enabled = canMutate, onClick = onAdd)
         }
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -957,20 +1163,25 @@ private fun EnvTabContent(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (plain == null) {
-                            TextButton(onClick = { onRequestReveal(item.key) }) {
+                            TextButton(enabled = canMutate, onClick = { onRequestReveal(item.key) }) {
                                 HermesIconGlyph(
                                     HermesIcon.Eye,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint =
+                                        if (canMutate) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
                                     modifier = Modifier.padding(end = 6.dp),
                                 )
                                 Text("查看明文")
                             }
                         } else {
-                            TextButton(onClick = { onHide(item.key) }) { Text("隐藏") }
+                            TextButton(enabled = canMutate, onClick = { onHide(item.key) }) { Text("隐藏") }
                         }
-                        TextButton(onClick = { onEdit(item.key) }) { Text("修改") }
-                        TextButton(onClick = { onRequestDelete(item.key) }) { Text("删除") }
+                        TextButton(enabled = canMutate, onClick = { onEdit(item.key) }) { Text("修改") }
+                        TextButton(enabled = canMutate, onClick = { onRequestDelete(item.key) }) { Text("删除") }
                     }
                 }
             }
@@ -987,15 +1198,27 @@ private fun CheckpointsTabContent(
     checkpointsError: String?,
     opsDirs: List<RollbackCheckpoint>,
     totalBytes: Long,
+    opsLoaded: Boolean,
     opsError: String?,
     historyRewoundCount: Int,
+    loading: Boolean,
     saving: Boolean,
+    onRetry: () -> Unit,
     onOpenBoundSession: (() -> Unit)?,
     onInspectDiff: (String) -> Unit,
     onRequestRestore: (RollbackCheckpoint) -> Unit,
     onRequestPrune: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val retryAction =
+        listOf(
+            HermesBannerAction(
+                label = "重试",
+                emphasized = true,
+                enabled = !loading && !saving,
+                onClick = onRetry,
+            ),
+        )
     LazyColumn(
         modifier = modifier,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -1021,10 +1244,19 @@ private fun CheckpointsTabContent(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else if (!checkpointsError.isNullOrBlank()) {
-                    HermesStateBanner(title = "读取检查点失败：$checkpointsError", tone = HermesStateTone.Error)
+                    HermesStateBanner(
+                        title =
+                            if (checkpointsLoaded) {
+                                "检查点刷新失败，当前显示上次快照：$checkpointsError"
+                            } else {
+                                "读取检查点失败：$checkpointsError"
+                            },
+                        tone = if (checkpointsLoaded) HermesStateTone.Warn else HermesStateTone.Error,
+                        actions = retryAction,
+                    )
                 } else if (checkpointsLoaded && !checkpointsEnabled) {
                     HermesStateBanner(title = "当前会话未启用文件系统检查点", tone = HermesStateTone.Neutral)
-                } else {
+                } else if (checkpointsLoaded) {
                     Text(
                         text = "可用检查点 (${checkpoints.size})",
                         style = MaterialTheme.typography.bodySmall,
@@ -1084,7 +1316,12 @@ private fun CheckpointsTabContent(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("检查点存储目录（只读统计）", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            text = "总占用：${formatArtifactSize(totalBytes)} · ${opsDirs.size} 个目录",
+                            text =
+                                if (!opsLoaded && !opsError.isNullOrBlank()) {
+                                    "占用未知"
+                                } else {
+                                    "总占用：${formatArtifactSize(totalBytes)} · ${opsDirs.size} 个目录"
+                                },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -1097,8 +1334,18 @@ private fun CheckpointsTabContent(
                     )
                 }
                 if (!opsError.isNullOrBlank()) {
-                    HermesStateBanner(title = opsError, tone = HermesStateTone.Error)
-                } else {
+                    HermesStateBanner(
+                        title =
+                            if (opsLoaded) {
+                                "存储统计刷新失败，当前显示上次快照：$opsError"
+                            } else {
+                                opsError
+                            },
+                        tone = if (opsLoaded) HermesStateTone.Warn else HermesStateTone.Error,
+                        actions = retryAction,
+                    )
+                }
+                if (opsLoaded) {
                     opsDirs.forEach { dir ->
                         Text(
                             text = "${dir.id} · ${dir.filesCount} 个文件 · ${formatArtifactSize(dir.sizeBytes ?: 0L)}",
@@ -1143,7 +1390,9 @@ private fun WebhooksTabContent(
     loadError: String?,
     runtime: WebhookPlatformRuntime?,
     runtimeError: String?,
+    loading: Boolean,
     saving: Boolean,
+    onRetry: () -> Unit,
     onToggleGlobal: (Boolean) -> Unit,
     onAdd: () -> Unit,
     onEdit: (WebhookRouteConfig) -> Unit,
@@ -1152,6 +1401,15 @@ private fun WebhooksTabContent(
     modifier: Modifier = Modifier,
 ) {
     val canMutate = !saving && loaded && loadError.isNullOrBlank()
+    val retryAction =
+        listOf(
+            HermesBannerAction(
+                label = "重试",
+                emphasized = true,
+                enabled = !loading && !saving,
+                onClick = onRetry,
+            ),
+        )
     LazyColumn(
         modifier = modifier,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -1159,7 +1417,16 @@ private fun WebhooksTabContent(
     ) {
         if (!loadError.isNullOrBlank()) {
             item(key = "wh_error") {
-                HermesStateBanner(title = "读取 Webhook 配置失败：$loadError", tone = HermesStateTone.Error)
+                HermesStateBanner(
+                    title =
+                        if (loaded) {
+                            "Webhook 配置刷新失败，当前显示上次快照：$loadError"
+                        } else {
+                            "读取 Webhook 配置失败：$loadError"
+                        },
+                    tone = if (loaded) HermesStateTone.Warn else HermesStateTone.Error,
+                    actions = retryAction,
+                )
             }
         }
         item(key = "wh_global") {
@@ -1282,9 +1549,86 @@ private fun WebhooksTabContent(
 }
 
 @Composable
+private fun VaultEditorDialogFrame(
+    title: String,
+    confirmLabel: String,
+    confirmEnabled: Boolean,
+    saving: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    body: @Composable () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val stackVertically = LocalDensity.current.fontScale >= 1.5f
+    AlertDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        properties = DialogProperties(dismissOnBackPress = !saving, dismissOnClickOutside = !saving),
+        containerColor = scheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(28.dp),
+        title = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = scheme.onSurface,
+            )
+        },
+        text = body,
+        confirmButton = {
+            if (stackVertically) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HermesButton(
+                        text = confirmLabel,
+                        onClick = { if (!saving && confirmEnabled) onConfirm() },
+                        style = HermesButtonStyle.Primary,
+                        enabled = confirmEnabled && !saving,
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = Int.MAX_VALUE,
+                        centerWrappedLabel = true,
+                    )
+                    HermesButton(
+                        text = "取消",
+                        onClick = { if (!saving) onDismiss() },
+                        style = HermesButtonStyle.Tonal,
+                        enabled = !saving,
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = Int.MAX_VALUE,
+                        centerWrappedLabel = true,
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HermesButton(
+                        text = "取消",
+                        onClick = { if (!saving) onDismiss() },
+                        style = HermesButtonStyle.Tonal,
+                        enabled = !saving,
+                        modifier = Modifier.weight(1f),
+                    )
+                    HermesButton(
+                        text = confirmLabel,
+                        onClick = { if (!saving && confirmEnabled) onConfirm() },
+                        style = HermesButtonStyle.Primary,
+                        enabled = confirmEnabled && !saving,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        },
+    )
+}
+
+@Composable
 private fun VaultEntryEditorDialog(
     existing: VaultEntrySummary?,
-    onSave: (VaultEntryWriteInput) -> Unit,
+    saving: Boolean,
+    onSave: (VaultEntryWriteInput, (Result<Unit>) -> Unit) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val dialogKey = existing?.id ?: "__new__"
@@ -1292,12 +1636,19 @@ private fun VaultEntryEditorDialog(
     var username by rememberSaveable(dialogKey) { mutableStateOf(existing?.username.orEmpty()) }
     var secret by remember(dialogKey) { mutableStateOf("") }
     var url by rememberSaveable(dialogKey) { mutableStateOf(existing?.url.orEmpty()) }
-    SettingsConfirmDialog(
+    var dialogError by remember(dialogKey) { mutableStateOf<String?>(null) }
+    VaultEditorDialogFrame(
         title = if (existing == null) "新增密钥条目" else "编辑密钥条目",
-        confirmLabel = "保存",
+        confirmLabel = if (saving) "保存中…" else "保存",
         confirmEnabled = name.isNotBlank() && (existing != null || secret.isNotEmpty()),
-        onDismiss = onDismiss,
+        saving = saving,
+        onDismiss = {
+            secret = ""
+            dialogError = null
+            onDismiss()
+        },
         onConfirm = {
+            dialogError = null
             val payload =
                 VaultEntryWriteInput(
                     id = existing?.id,
@@ -1307,8 +1658,16 @@ private fun VaultEntryEditorDialog(
                     secret = secret,
                     url = url.trim(),
                 )
-            secret = ""
-            onSave(payload)
+            onSave(payload) { result ->
+                result
+                    .onSuccess {
+                        secret = ""
+                        dialogError = null
+                        onDismiss()
+                    }.onFailure { err ->
+                        dialogError = err.message?.takeIf(String::isNotBlank) ?: "保存「${payload.name}」失败；原条目未变更（若网络中断请刷新核对）"
+                    }
+            }
         },
         body = {
             SecureDialogWindowEffect()
@@ -1316,9 +1675,16 @@ private fun VaultEntryEditorDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (!dialogError.isNullOrBlank()) {
+                    HermesStateBanner(
+                        title = dialogError.orEmpty(),
+                        tone = HermesStateTone.Error,
+                    )
+                }
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
+                    enabled = !saving,
                     label = { Text("名称") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -1326,6 +1692,7 @@ private fun VaultEntryEditorDialog(
                 OutlinedTextField(
                     value = username,
                     onValueChange = { username = it },
+                    enabled = !saving,
                     label = { Text("账号 / 用户名（可选）") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -1333,6 +1700,7 @@ private fun VaultEntryEditorDialog(
                 OutlinedTextField(
                     value = secret,
                     onValueChange = { secret = it },
+                    enabled = !saving,
                     label = { Text(if (existing == null) "密钥 / 密码" else "新密钥（留空保持不变）") },
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
@@ -1346,6 +1714,7 @@ private fun VaultEntryEditorDialog(
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
+                    enabled = !saving,
                     label = { Text("关联地址（可选）") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -1358,20 +1727,36 @@ private fun VaultEntryEditorDialog(
 @Composable
 private fun EnvVarEditorDialog(
     initialKey: String,
-    onSave: (String, String) -> Unit,
+    saving: Boolean,
+    onSave: (String, String, (Result<Unit>) -> Unit) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var key by rememberSaveable(initialKey) { mutableStateOf(initialKey) }
     var value by remember(initialKey) { mutableStateOf("") }
-    SettingsConfirmDialog(
+    var dialogError by remember(initialKey) { mutableStateOf<String?>(null) }
+    VaultEditorDialogFrame(
         title = if (initialKey.isEmpty()) "新增环境变量" else "修改 $initialKey",
-        confirmLabel = "保存",
+        confirmLabel = if (saving) "保存中…" else "保存",
         confirmEnabled = isValidEnvVarKey(key),
-        onDismiss = onDismiss,
-        onConfirm = {
-            val v = value
+        saving = saving,
+        onDismiss = {
             value = ""
-            onSave(key.trim(), v)
+            dialogError = null
+            onDismiss()
+        },
+        onConfirm = {
+            dialogError = null
+            val cleanKey = key.trim()
+            onSave(cleanKey, value) { result ->
+                result
+                    .onSuccess {
+                        value = ""
+                        dialogError = null
+                        onDismiss()
+                    }.onFailure { err ->
+                        dialogError = err.message?.takeIf(String::isNotBlank) ?: "保存 $cleanKey 失败，原值未变更"
+                    }
+            }
         },
         body = {
             SecureDialogWindowEffect()
@@ -1379,10 +1764,16 @@ private fun EnvVarEditorDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (!dialogError.isNullOrBlank()) {
+                    HermesStateBanner(
+                        title = dialogError.orEmpty(),
+                        tone = HermesStateTone.Error,
+                    )
+                }
                 OutlinedTextField(
                     value = key,
                     onValueChange = { key = it.uppercase() },
-                    enabled = initialKey.isEmpty(),
+                    enabled = initialKey.isEmpty() && !saving,
                     label = { Text("变量名 (如 OPENAI_API_KEY)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -1390,6 +1781,7 @@ private fun EnvVarEditorDialog(
                 OutlinedTextField(
                     value = value,
                     onValueChange = { value = it },
+                    enabled = !saving,
                     label = { Text("变量值") },
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
