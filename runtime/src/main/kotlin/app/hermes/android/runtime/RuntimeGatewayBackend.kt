@@ -6,6 +6,12 @@ internal data class AuthenticatedTicket(
     val generation: Long,
 )
 
+/** Single-use ticket consumption result pairing client identity with the private upstream ticket. */
+internal data class ConsumedTicket(
+    val auth: AuthenticatedTicket,
+    val upstreamTicket: String,
+)
+
 /** Snapshot of standalone runtime gateway execution and rejection counters. */
 internal data class GatewayRuntimeStats(
     val gatewayRunning: Boolean,
@@ -18,16 +24,22 @@ internal data class GatewayRuntimeStats(
 /**
  * Contract for the gateway backend hosted inside `:runtime`.
  *
- * Production (`release`) and default `debug` builds bind a fail-closed stub until the real Hermes
- * engine is wired without duplicating upstream. Only explicit debug fixture builds supply a test
- * fixture for dual-UID IPC, revocation, and stop verification.
+ * Production (`release`) and default `debug` builds bind [ProotRuntimeGatewayBackend] running the
+ * real PRoot + Hermes `v1.1.2` engine behind [LoopbackTicketGatekeeper]. Only explicit debug
+ * fixture builds supply the synthetic fixture for Slice 2 IPC verification.
  */
 internal interface RuntimeGatewayBackend {
     val home: String
 
+    val requiresUpstreamTicketMinting: Boolean
+        get() = false
+
     fun isRunning(): Boolean
 
     fun start(): Int
+
+    fun mintUpstreamTicket(socket: Boolean): String =
+        throw UnsupportedOperationException("Upstream ticket minting is not supported")
 
     fun stats(): GatewayRuntimeStats
 

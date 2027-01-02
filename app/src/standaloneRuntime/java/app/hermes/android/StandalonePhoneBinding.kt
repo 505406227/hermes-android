@@ -1,7 +1,9 @@
 package app.hermes.android
 
 import app.hermes.android.gateway.PhoneProtocol
+import app.hermes.android.runtime.contract.RuntimeGatewayStartResponse
 import app.hermes.android.runtime.contract.RuntimeIpcGrant
+import app.hermes.android.runtime.contract.RuntimeStartConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -23,6 +25,7 @@ internal class StandalonePhoneBinding(
     private val expectedDeviceId: String,
     private val expectedBotScope: String,
     private val stopGrantProvider: () -> RuntimeIpcGrant = { grantProvider(false) },
+    private val startConfig: RuntimeStartConfig? = null,
 ) : PhoneGatewayBinding {
     @Volatile private var closed = false
 
@@ -38,6 +41,25 @@ internal class StandalonePhoneBinding(
 
     override val alive: Boolean
         get() = !closed && bridge.state() == RuntimeConnectionState.CONNECTED
+
+    fun startGateway(grant: RuntimeIpcGrant): RuntimeGatewayStartResponse {
+        if (!alive) {
+            throw GatewayIssue("closed")
+        }
+        return try {
+            bridge.startGateway(
+                grant = grant,
+                expectedUserId = expectedUserId,
+                expectedDeviceId = expectedDeviceId,
+                expectedBotScope = expectedBotScope,
+                startConfig = startConfig,
+            )
+        } catch (security: SecurityException) {
+            throw security
+        } catch (_: IllegalStateException) {
+            throw GatewayIssue("closed")
+        }
+    }
 
     override fun grant(socket: Boolean): String {
         if (!alive) {

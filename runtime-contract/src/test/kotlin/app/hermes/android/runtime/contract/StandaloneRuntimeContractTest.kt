@@ -487,4 +487,94 @@ class StandaloneRuntimeContractTest {
             }
         }
     }
+
+    @Test
+    fun startConfigRoundTripsAndRejectsSecretsRemoteUrlsBadPortsAndOversizedPayloads() {
+        assertEquals(32 * 1024, StandaloneRuntimeProtocol.MAX_PARCEL_BYTES)
+        assertEquals(16 * 1024, StandaloneRuntimeProtocol.MAX_START_CONFIG_JSON_LENGTH)
+        val grantHex = "a".repeat(64)
+        val ownerHex = "b".repeat(64)
+        val profileId = "c".repeat(32)
+        val profile =
+            RuntimeStartProfile(
+                id = profileId,
+                label = "Loopback Relay",
+                host = "127.0.0.1",
+                port = 18080,
+                grant = grantHex,
+                model = "deepseek-v4.1-flash:1214",
+                apiMode = RuntimeStartConfig.API_MODE_CHAT_COMPLETIONS,
+            )
+        val config =
+            RuntimeStartConfig(
+                port = 18080,
+                grant = grantHex,
+                exportOwner = ownerHex,
+                profiles = listOf(profile),
+                zone = "UTC",
+                login = null,
+                model = "deepseek-v4.1-flash:1214",
+                apiMode = RuntimeStartConfig.API_MODE_CHAT_COMPLETIONS,
+                applyModel = true,
+                hosts = listOf(RuntimeHostEntry("api.example.com", "203.0.113.10")),
+            )
+        val encoded = config.toJsonString()
+        assertEquals(config, RuntimeStartConfig.fromJsonString(encoded))
+
+        val oauthConfig =
+            config.copy(
+                login = "nous",
+                apiMode = null,
+                profiles = emptyList(),
+                hosts = emptyList(),
+            )
+        assertEquals(oauthConfig, RuntimeStartConfig.fromJsonString(oauthConfig.toJsonString()))
+
+        val invalidPayloads =
+            listOf(
+                "",
+                "{}",
+                " $encoded",
+                "$encoded{}",
+                encoded.replace("\"zone\":\"UTC\"", "\"zone\":\"UTC\",\"apiKey\":\"sk-secret\""),
+                encoded.replace("\"zone\":\"UTC\"", "\"zone\":\"UTC\",\"api_key\":\"sk-secret\""),
+                encoded.replace("\"zone\":\"UTC\"", "\"zone\":\"UTC\",\"baseUrl\":\"https://api.openai.com/v1\""),
+                encoded.replace("\"zone\":\"UTC\"", "\"zone\":\"UTC\",\"url\":\"https://api.openai.com/v1\""),
+                encoded.replace("\"port\":18080,", "\"port\":18080,\"port\":18081,"),
+                encoded.replace(
+                    "\"host\":\"127.0.0.1\"",
+                    "\"host\":\"127.0.0.1\",\"apiKey\":\"sk-secret\"",
+                ),
+                encoded.replace("\"host\":\"127.0.0.1\"", "\"host\":\"localhost\""),
+                encoded.replace("\"host\":\"127.0.0.1\"", "\"host\":\"::1\""),
+                encoded.replace("\"host\":\"127.0.0.1\"", "\"host\":\"10.0.0.1\""),
+                encoded.replace("\"host\":\"127.0.0.1\"", "\"host\":\"https://api.openai.com\""),
+                encoded.replace("\"port\":18080", "\"port\":80"),
+                encoded.replace("\"port\":18080", "\"port\":1023"),
+                encoded.replace("\"port\":18080", "\"port\":65536"),
+                encoded.replace("\"port\":18080", "\"port\":\"18080\""),
+                encoded.replace("\"port\":18080", "\"port\":18080.0"),
+                encoded.replace("\"grant\":\"$grantHex\"", "\"grant\":\"short\""),
+                encoded.replace("\"grant\":\"$grantHex\"", "\"grant\":\"${"A".repeat(64)}\""),
+                encoded.replace("\"exportOwner\":\"$ownerHex\"", "\"exportOwner\":\"invalid\""),
+                encoded.replace("\"model\":\"deepseek-v4.1-flash:1214\"", "\"model\":\"https://evil.example/v1\""),
+                encoded.replace("\"label\":\"Loopback Relay\"", "\"label\":\"https://evil.example\""),
+                encoded.replace("\"ip\":\"203.0.113.10\"", "\"ip\":\"not-an-ip\""),
+                encoded.replace("\"host\":\"api.example.com\"", "\"host\":\"https://api.example.com\""),
+                encoded.replace("\"login\":null", "\"login\":\"unknown-provider\""),
+                encoded.replace("\"apiMode\":\"chat_completions\"", "\"apiMode\":null"),
+                encoded.replace("\"zone\":\"UTC\"", "\"zone\":\"/UTC\""),
+                "a".repeat(StandaloneRuntimeProtocol.MAX_START_CONFIG_JSON_LENGTH + 1),
+            )
+        for (payload in invalidPayloads) {
+            try {
+                RuntimeStartConfig.fromJsonString(payload)
+                fail("Expected rejection for invalid start config payload: $payload")
+            } catch (_: IllegalArgumentException) {
+                // Expected fail-closed rejection.
+            } catch (_: IllegalStateException) {
+                // Expected fail-closed rejection.
+            }
+        }
+    }
 }
