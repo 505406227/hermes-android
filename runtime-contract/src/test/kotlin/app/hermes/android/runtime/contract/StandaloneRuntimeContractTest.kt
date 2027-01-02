@@ -401,4 +401,90 @@ class StandaloneRuntimeContractTest {
             }
         }
     }
+
+    @Test
+    fun gatewayOperationsAndResponseDtosRoundTripAndValidateBounds() {
+        assertEquals(5, StandaloneRuntimeProtocol.TX_START_GATEWAY)
+        assertEquals(6, StandaloneRuntimeProtocol.TX_GATEWAY_STATS)
+        val grant =
+            validGrant(
+                allowedOps = listOf(RuntimeOperation.START_GATEWAY, RuntimeOperation.GATEWAY_STATS),
+            )
+        assertEquals(grant, RuntimeIpcGrant.fromJsonString(grant.toJsonString()))
+
+        val ticket =
+            RuntimeTicketResponse(
+                ticketId = "a".repeat(64),
+                grantId = "grant-1",
+                generation = 2L,
+                expiresAtEpochMs = now + 60_000L,
+                serviceUid = 10_201,
+                callingUid = 10_200,
+                socket = true,
+            )
+        assertEquals(ticket, RuntimeTicketResponse.fromJsonString(ticket.toJsonString()))
+        val legacyTicketJson = ticket.toJsonString().replace(",\"socket\":true", "")
+        assertFalse(RuntimeTicketResponse.fromJsonString(legacyTicketJson).socket)
+
+        val start =
+            RuntimeGatewayStartResponse(
+                port = 41234,
+                home = "0123456789abcdef0123456789abcdef",
+                serviceUid = 10_201,
+                gatewayRunning = true,
+                activeTurnCount = 0,
+            )
+        assertEquals(start, RuntimeGatewayStartResponse.fromJsonString(start.toJsonString()))
+
+        val stats =
+            RuntimeGatewayStatsResponse(
+                gatewayRunning = false,
+                activeTurnCount = 0,
+                cancelledTurnCount = 1,
+                completedTurnCount = 2,
+                revokedTicketRejects = 3,
+                stopped = true,
+                minGeneration = 4L,
+            )
+        assertEquals(stats, RuntimeGatewayStatsResponse.fromJsonString(stats.toJsonString()))
+
+        val invalidDtos =
+            listOf(
+                { RuntimeGatewayStartResponse.fromJsonString(start.toJsonString().replace("41234", "0")) },
+                { RuntimeGatewayStartResponse.fromJsonString(start.toJsonString().replace("41234", "70000")) },
+                {
+                    RuntimeGatewayStartResponse.fromJsonString(
+                        start.toJsonString().replace("0123456789abcdef0123456789abcdef", "bad home"),
+                    )
+                },
+                {
+                    RuntimeGatewayStartResponse.fromJsonString(
+                        start.toJsonString().replace("\"activeTurnCount\":0", "\"activeTurnCount\":-1"),
+                    )
+                },
+                {
+                    RuntimeGatewayStatsResponse.fromJsonString(
+                        stats.toJsonString().replace("\"cancelledTurnCount\":1", "\"cancelledTurnCount\":-1"),
+                    )
+                },
+                {
+                    RuntimeGatewayStatsResponse.fromJsonString(
+                        stats.toJsonString().replace("\"revokedTicketRejects\":3", "\"revokedTicketRejects\":-1"),
+                    )
+                },
+                {
+                    RuntimeGatewayStatsResponse.fromJsonString(
+                        stats.toJsonString().replace("\"minGeneration\":4", "\"minGeneration\":-1"),
+                    )
+                },
+            )
+        for (attempt in invalidDtos) {
+            try {
+                attempt()
+                fail("Expected IllegalArgumentException for invalid gateway DTO payload")
+            } catch (_: IllegalArgumentException) {
+                // Expected fail-closed rejection.
+            }
+        }
+    }
 }

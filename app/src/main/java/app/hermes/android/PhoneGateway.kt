@@ -57,11 +57,29 @@ internal class ProviderSummary(
     val configured get() = profiles.firstOrNull()?.model?.isNotBlank() == true
 }
 
+/** Minimal binding contract between [PhoneAccess] and an embedded or standalone runtime process. */
+internal interface PhoneGatewayBinding : Closeable {
+    val alive: Boolean
+    var onLost: (() -> Unit)?
+
+    fun grant(socket: Boolean): String
+
+    fun sampleRelay(
+        generation: String,
+        subject: String,
+        after: Long?,
+    ): JSONObject
+
+    suspend fun cancelStartup()
+
+    override fun close()
+}
+
 /** One binding to this app's private runtime. A service restart creates a new lease, never a second submit. */
 internal class PhoneBinding(
     context: Context,
 ) : ServiceConnection,
-    Closeable {
+    PhoneGatewayBinding {
     private val app = context.applicationContext
     private val component = ComponentName(app, GatewayService::class.java)
     private val connected = CompletableDeferred<Unit>()
@@ -71,10 +89,10 @@ internal class PhoneBinding(
 
     @Volatile private var remote: IBinder? = null
 
-    @Volatile var onLost: (() -> Unit)? = null
+    @Volatile override var onLost: (() -> Unit)? = null
     private var home = ""
 
-    val alive: Boolean get() = remote?.isBinderAlive == true && !closed
+    override val alive: Boolean get() = remote?.isBinderAlive == true && !closed
 
     suspend fun bind(): ProviderSummary {
         withContext(Dispatchers.IO) {
@@ -216,7 +234,7 @@ internal class PhoneBinding(
         withContext(Dispatchers.IO) { call(PhoneProtocol.FORGET, id) }
     }
 
-    suspend fun cancelStartup() {
+    override suspend fun cancelStartup() {
         withContext(Dispatchers.IO) { call(PhoneProtocol.STOP) }
     }
 
@@ -251,7 +269,7 @@ internal class PhoneBinding(
         return PhoneAccess(home, port, this, relayGeneration)
     }
 
-    internal fun sampleRelay(
+    override fun sampleRelay(
         generation: String,
         subject: String,
         after: Long?,
@@ -284,7 +302,7 @@ internal class PhoneBinding(
 
     override fun onNullBinding(name: ComponentName) = lost()
 
-    fun grant(socket: Boolean): String =
+    override fun grant(socket: Boolean): String =
         call(if (socket) PhoneProtocol.SOCKET else PhoneProtocol.HTTP).also {
             if (!PhoneProtocol.ticket.matches(it)) throw IOException("invalid grant")
         }
@@ -368,7 +386,7 @@ internal fun verifyPhoneWriteAttempt(request: Request) {
 internal class PhoneAccess(
     home: String,
     private val port: Int,
-    val binding: PhoneBinding,
+    val binding: PhoneGatewayBinding,
     relayGeneration: String? = null,
 ) {
     private val owner = NativeAccountIdentity(home, "device")

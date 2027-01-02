@@ -11,6 +11,8 @@ import android.os.Parcel
 import android.os.Process
 import app.hermes.android.runtime.contract.CallerAuthDecision
 import app.hermes.android.runtime.contract.RevocationStateSnapshot
+import app.hermes.android.runtime.contract.RuntimeGatewayStartResponse
+import app.hermes.android.runtime.contract.RuntimeGatewayStatsResponse
 import app.hermes.android.runtime.contract.RuntimeIpcGrant
 import app.hermes.android.runtime.contract.RuntimeOperation
 import app.hermes.android.runtime.contract.RuntimePingResponse
@@ -21,11 +23,12 @@ import app.hermes.android.runtime.contract.SigningCertPin
 import app.hermes.android.runtime.contract.StandaloneRuntimeGrantAuthorizer
 import app.hermes.android.runtime.contract.StandaloneRuntimePolicy
 import app.hermes.android.runtime.contract.StandaloneRuntimeProtocol
+import java.io.IOException
 import java.security.SecureRandom
 import java.util.Locale
 
 /**
- * Slice-1 dual-UID standalone runtime service.
+ * Dual-UID standalone runtime service.
  *
  * Intentionally carries zero duplicated PRoot, chat, or tool business logic. It proves:
  * - distinct-UID Binder separation (no `android:sharedUserId`),
@@ -33,11 +36,11 @@ import java.util.Locale
  * - canonical scoped grant enforcement with durable revocation and generation bumps across
  *   `onDestroy()`, rebind, and process restart (bounded by [MAX_REVOKED_GRANT_IDS] via atomic
  *   generation compaction),
- * - explicit `stop()` that latches `stopped` on the current session, drops all issued leases, and
- *   bumps + durably persists `minActiveGeneration` so no pre-stop grant can survive rebind/restart
- *   while a deliberate fresh authorized session with a higher generation can still bind afterward.
- *
- * Slice 2 replaces the in-session scope latch and opaque leases with the extracted shared engine.
+ * - targeted `TX_REVOKE_GRANT` dropping only matching tickets/connections while leaving the
+ *   loopback synthetic Native Hermes Gateway alive for unrelated valid grants,
+ * - explicit `TX_STOP` that latches `stopped` on the current session, actively cancels in-flight
+ *   turns and closes all gateway sockets, clears all issued leases, and bumps + durably persists
+ *   `minActiveGeneration` so no pre-stop grant can survive rebind/restart.
  */
 class StandaloneRuntimeService : Service() {
     private val random = SecureRandom()
@@ -57,7 +60,7 @@ class StandaloneRuntimeService : Service() {
                 reply: Parcel?,
                 flags: Int,
             ): Boolean {
-                if (code !in StandaloneRuntimeProtocol.TX_PING..StandaloneRuntimeProtocol.TX_STOP) {
+                if (code !in StandaloneRuntimeProtocol.TX_PING..StandaloneRuntimeProtocol.TX_GATEWAY_STATS) {
                     return super.onTransact(code, data, reply, flags)
                 }
                 if ((flags and IBinder.FLAG_ONEWAY) != 0 || reply == null) {
@@ -86,6 +89,7 @@ class StandaloneRuntimeService : Service() {
                     readBoundedString(data, StandaloneRuntimeProtocol.MAX_ID_LENGTH, "expectedBotScope")
                 var targetGrantId = ""
                 var bumpGeneration = false
+                var socketTicket = false
                 if (code == StandaloneRuntimeProtocol.TX_REVOKE_GRANT) {
                     targetGrantId = readBoundedString(data, StandaloneRuntimeProtocol.MAX_ID_LENGTH, "targetGrantId")
                     bumpGeneration =
@@ -93,6 +97,13 @@ class StandaloneRuntimeService : Service() {
                             0 -> false
                             1 -> true
                             else -> throw SecurityException("Invalid bumpGeneration flag")
+                        }
+                } else if (code == StandaloneRuntimeProtocol.TX_ISSUE_TICKET && data.dataAvail() > 0) {
+                    socketTicket =
+                        when (data.readInt()) {
+                            0 -> false
+                            1 -> true
+                            else -> throw SecurityException("Invalid socket ticket flag")
                         }
                 }
                 if (data.dataAvail() != 0) {
@@ -112,6 +123,8 @@ class StandaloneRuntimeService : Service() {
                         StandaloneRuntimeProtocol.TX_ISSUE_TICKET -> RuntimeOperation.ISSUE_TICKET
                         StandaloneRuntimeProtocol.TX_REVOKE_GRANT -> RuntimeOperation.REVOKE_GRANT
                         StandaloneRuntimeProtocol.TX_STOP -> RuntimeOperation.STOP
+                        StandaloneRuntimeProtocol.TX_START_GATEWAY -> RuntimeOperation.START_GATEWAY
+                        StandaloneRuntimeProtocol.TX_GATEWAY_STATS -> RuntimeOperation.GATEWAY_STATS
                         else -> throw SecurityException("Unsupported transaction code")
                     }
                 val requestScope = SessionScope(expectedUserId, expectedDeviceId, expectedBotScope)
@@ -128,6 +141,7 @@ class StandaloneRuntimeService : Service() {
                         requestScope = requestScope,
                         targetGrantId = targetGrantId,
                         bumpGeneration = bumpGeneration,
+                        socketTicket = socketTicket,
                         nowEpochMs = nowEpochMs,
                     )
 
@@ -138,16 +152,30 @@ class StandaloneRuntimeService : Service() {
         }
 
     override fun onUnbind(intent: Intent?): Boolean {
-        synchronized(runtimeLock) {
-            state.issuedTickets.clear()
+        val hostToStop =
+            synchronized(runtimeLock) {
+                state.issuedTickets.clear()
+                state.gatewayHost.also { state.gatewayHost = null }
+            }
+        hostToStop?.stopAndAwait()?.let { finalStats ->
+            synchronized(runtimeLock) {
+                state.lastGatewayStats = finalStats
+            }
         }
         return false
     }
 
     override fun onDestroy() {
-        synchronized(runtimeLock) {
-            state.stopped = true
-            state.issuedTickets.clear()
+        val hostToStop =
+            synchronized(runtimeLock) {
+                state.stopped = true
+                state.issuedTickets.clear()
+                state.gatewayHost.also { state.gatewayHost = null }
+            }
+        hostToStop?.stopAndAwait()?.let { finalStats ->
+            synchronized(runtimeLock) {
+                state.lastGatewayStats = finalStats
+            }
         }
         super.onDestroy()
     }
@@ -163,148 +191,281 @@ class StandaloneRuntimeService : Service() {
         requestScope: SessionScope,
         targetGrantId: String,
         bumpGeneration: Boolean,
+        socketTicket: Boolean,
         nowEpochMs: Long,
-    ): String =
-        synchronized(runtimeLock) {
-            val prefs =
-                try {
-                    ensureRevocationStoreLoadedLocked(applicationContext)
-                } catch (failure: SecurityException) {
-                    if (code == StandaloneRuntimeProtocol.TX_STOP) {
-                        state.stopped = true
-                        state.issuedTickets.clear()
-                    }
-                    throw failure
-                }
+    ): String {
+        var hostToRevoke: LoopbackNativeGatewayHost? = null
+        var revokeMinGeneration = 0L
+        var revokeEnforceGeneration = false
+        var hostToStop: LoopbackNativeGatewayHost? = null
+        var pendingStopResponse: RuntimeStopResponse? = null
+        var hostForStats: LoopbackNativeGatewayHost? = null
+        var statsStopped = false
+        var statsMinGeneration = 0L
+        var fallbackStats = EMPTY_GATEWAY_STATS
+        var hostToStart: LoopbackNativeGatewayHost? = null
 
-            val decision =
-                StandaloneRuntimePolicy.authorizeCaller(
-                    serviceUid = serviceUid,
-                    callingUid = callingUid,
-                    hasSignaturePermission = true,
-                    callerCertDigests = callerDigests,
-                    pinnedCertDigests = pinnedDigests,
-                    grant = grant,
-                    op = op,
-                    expectedUserId = requestScope.userId,
-                    expectedDeviceId = requestScope.deviceId,
-                    expectedBotScope = requestScope.botScope,
-                    nowEpochMs = nowEpochMs,
-                    activeMinGeneration = sharedAuthorizer.minActiveGeneration(),
-                    revokedGrantIds = sharedAuthorizer.revokedSnapshot(),
-                )
-            if (decision is CallerAuthDecision.Denied) {
-                throw SecurityException("Standalone runtime denied: ${decision.reason}")
-            }
+        val immediateResponse =
+            try {
+                synchronized(runtimeLock) {
+                    val prefs =
+                        try {
+                            ensureRevocationStoreLoadedLocked(applicationContext)
+                        } catch (failure: SecurityException) {
+                            if (code == StandaloneRuntimeProtocol.TX_STOP) {
+                                state.stopped = true
+                                state.issuedTickets.clear()
+                                hostToStop = state.gatewayHost.also { state.gatewayHost = null }
+                            }
+                            throw failure
+                        }
 
-            // Slice 1 anchors the session scope to the first authorized request for this service instance.
-            val currentScope = state.boundScope
-            if (currentScope != null && currentScope != requestScope) {
-                throw SecurityException("Standalone runtime denied: session_scope_mismatch")
-            }
-            if (currentScope == null) {
-                state.boundScope = requestScope
-            }
-
-            when (code) {
-                StandaloneRuntimeProtocol.TX_PING -> {
-                    if (storeDirty) {
-                        throw SecurityException("Standalone runtime denied: revocation_store_unavailable")
-                    }
-                    pruneExpiredTicketsLocked(nowEpochMs)
-                    RuntimePingResponse(
-                        serviceUid = serviceUid,
-                        callingUid = callingUid,
-                        stopped = state.stopped,
-                        minGeneration = sharedAuthorizer.minActiveGeneration(),
-                        activeTicketCount = state.issuedTickets.size,
-                    ).toJsonString()
-                }
-                StandaloneRuntimeProtocol.TX_ISSUE_TICKET -> {
-                    if (storeDirty) {
-                        throw SecurityException("Standalone runtime denied: revocation_store_unavailable")
-                    }
-                    if (state.stopped) {
-                        throw SecurityException("Standalone runtime denied: stopped")
-                    }
-                    pruneExpiredTicketsLocked(nowEpochMs)
-                    if (state.issuedTickets.size >= MAX_ACTIVE_TICKETS) {
-                        throw SecurityException("Standalone runtime denied: ticket_limit_reached")
-                    }
-                    val ticketId = nextTicketToken()
-                    state.issuedTickets[ticketId] =
-                        IssuedTicket(
-                            ticketId = ticketId,
-                            grantId = grant.grantId,
-                            generation = grant.revocationGeneration,
-                            expiresAtEpochMs = grant.expiresAtEpochMs,
+                    val decision =
+                        StandaloneRuntimePolicy.authorizeCaller(
+                            serviceUid = serviceUid,
+                            callingUid = callingUid,
+                            hasSignaturePermission = true,
+                            callerCertDigests = callerDigests,
+                            pinnedCertDigests = pinnedDigests,
+                            grant = grant,
+                            op = op,
+                            expectedUserId = requestScope.userId,
+                            expectedDeviceId = requestScope.deviceId,
+                            expectedBotScope = requestScope.botScope,
+                            nowEpochMs = nowEpochMs,
+                            activeMinGeneration = sharedAuthorizer.minActiveGeneration(),
+                            revokedGrantIds = sharedAuthorizer.revokedSnapshot(),
                         )
-                    RuntimeTicketResponse(
-                        ticketId = ticketId,
-                        grantId = grant.grantId,
-                        generation = grant.revocationGeneration,
-                        expiresAtEpochMs = grant.expiresAtEpochMs,
-                        serviceUid = serviceUid,
-                        callingUid = callingUid,
-                    ).toJsonString()
-                }
-                StandaloneRuntimeProtocol.TX_REVOKE_GRANT -> {
-                    if (targetGrantId.isEmpty() && !bumpGeneration) {
-                        throw SecurityException("Standalone runtime denied: empty_revoke_request")
+                    if (decision is CallerAuthDecision.Denied) {
+                        throw SecurityException("Standalone runtime denied: ${decision.reason}")
                     }
-                    if (targetGrantId.isNotEmpty() && !StandaloneRuntimeProtocol.isValidIdentifier(targetGrantId)) {
-                        throw SecurityException("Standalone runtime denied: invalid_target_grant_id")
+
+                    // Anchor the session scope to the first authorized request for this service instance.
+                    val currentScope = state.boundScope
+                    if (currentScope != null && currentScope != requestScope) {
+                        throw SecurityException("Standalone runtime denied: session_scope_mismatch")
                     }
-                    val outcome =
-                        try {
-                            sharedAuthorizer.applyRevocation(
-                                targetGrantId = targetGrantId.ifEmpty { null },
-                                bumpGeneration = bumpGeneration,
-                            )
-                        } catch (failure: IllegalStateException) {
-                            throw SecurityException("Standalone runtime denied: generation_exhausted", failure)
+                    if (currentScope == null) {
+                        state.boundScope = requestScope
+                    }
+
+                    when (code) {
+                        StandaloneRuntimeProtocol.TX_PING -> {
+                            if (storeDirty) {
+                                throw SecurityException("Standalone runtime denied: revocation_store_unavailable")
+                            }
+                            pruneExpiredTicketsLocked(nowEpochMs)
+                            RuntimePingResponse(
+                                serviceUid = serviceUid,
+                                callingUid = callingUid,
+                                stopped = state.stopped,
+                                minGeneration = sharedAuthorizer.minActiveGeneration(),
+                                activeTicketCount = state.issuedTickets.size,
+                            ).toJsonString()
                         }
-                    var dropped = 0
-                    if (targetGrantId.isNotEmpty()) {
-                        dropped += removeTicketsLocked { it.grantId == targetGrantId }
-                    }
-                    if (bumpGeneration || outcome.compacted) {
-                        dropped += removeTicketsLocked { it.generation < outcome.minActiveGeneration }
-                    }
-                    // Never drop in-memory revocations or roll back minActiveGeneration on persist failure.
-                    if (outcome.newlyRevoked || bumpGeneration || outcome.compacted || storeDirty) {
-                        persistRevocationSnapshotLocked(prefs, sharedAuthorizer.snapshot())
-                    }
-                    RuntimeRevokeResponse(
-                        revokedGrantId = targetGrantId,
-                        minGeneration = outcome.minActiveGeneration,
-                        droppedTickets = dropped,
-                    ).toJsonString()
-                }
-                StandaloneRuntimeProtocol.TX_STOP -> {
-                    state.stopped = true
-                    val dropped = state.issuedTickets.size
-                    state.issuedTickets.clear()
-                    // Bump and persist minActiveGeneration so no pre-stop grant can survive rebind/restart.
-                    val minGeneration =
-                        try {
-                            sharedAuthorizer.bumpGeneration()
-                        } catch (failure: IllegalStateException) {
-                            throw SecurityException("Standalone runtime denied: generation_exhausted", failure)
+                        StandaloneRuntimeProtocol.TX_ISSUE_TICKET -> {
+                            if (storeDirty) {
+                                throw SecurityException("Standalone runtime denied: revocation_store_unavailable")
+                            }
+                            if (state.stopped) {
+                                throw SecurityException("Standalone runtime denied: stopped")
+                            }
+                            pruneExpiredTicketsLocked(nowEpochMs)
+                            if (state.issuedTickets.size >= MAX_ACTIVE_TICKETS) {
+                                throw SecurityException("Standalone runtime denied: ticket_limit_reached")
+                            }
+                            val ticketId = nextHexToken(TICKET_BYTES)
+                            state.issuedTickets[ticketId] =
+                                IssuedTicket(
+                                    ticketId = ticketId,
+                                    grantId = grant.grantId,
+                                    generation = grant.revocationGeneration,
+                                    expiresAtEpochMs = grant.expiresAtEpochMs,
+                                    socket = socketTicket,
+                                )
+                            RuntimeTicketResponse(
+                                ticketId = ticketId,
+                                grantId = grant.grantId,
+                                generation = grant.revocationGeneration,
+                                expiresAtEpochMs = grant.expiresAtEpochMs,
+                                serviceUid = serviceUid,
+                                callingUid = callingUid,
+                                socket = socketTicket,
+                            ).toJsonString()
                         }
-                    // Never roll back stopped/minActiveGeneration on persistence failure.
-                    persistRevocationSnapshotLocked(prefs, sharedAuthorizer.snapshot())
-                    RuntimeStopResponse(
-                        stopped = true,
-                        droppedTickets = dropped,
-                        minGeneration = minGeneration,
-                        serviceUid = serviceUid,
-                        callingUid = callingUid,
-                    ).toJsonString()
+                        StandaloneRuntimeProtocol.TX_REVOKE_GRANT -> {
+                            if (targetGrantId.isEmpty() && !bumpGeneration) {
+                                throw SecurityException("Standalone runtime denied: empty_revoke_request")
+                            }
+                            if (
+                                targetGrantId.isNotEmpty() &&
+                                !StandaloneRuntimeProtocol.isValidIdentifier(targetGrantId)
+                            ) {
+                                throw SecurityException("Standalone runtime denied: invalid_target_grant_id")
+                            }
+                            val outcome =
+                                try {
+                                    sharedAuthorizer.applyRevocation(
+                                        targetGrantId = targetGrantId.ifEmpty { null },
+                                        bumpGeneration = bumpGeneration,
+                                    )
+                                } catch (failure: IllegalStateException) {
+                                    throw SecurityException("Standalone runtime denied: generation_exhausted", failure)
+                                }
+                            var dropped = 0
+                            if (targetGrantId.isNotEmpty()) {
+                                dropped += removeTicketsLocked { it.grantId == targetGrantId }
+                            }
+                            if (bumpGeneration || outcome.compacted) {
+                                dropped += removeTicketsLocked { it.generation < outcome.minActiveGeneration }
+                            }
+                            // Strictly keep the gateway host running; close revoked connections even if persist fails.
+                            hostToRevoke = state.gatewayHost
+                            revokeMinGeneration = outcome.minActiveGeneration
+                            revokeEnforceGeneration = bumpGeneration || outcome.compacted
+                            // Never drop in-memory revocations or roll back minActiveGeneration on persist failure.
+                            if (outcome.newlyRevoked || bumpGeneration || outcome.compacted || storeDirty) {
+                                persistRevocationSnapshotLocked(prefs, sharedAuthorizer.snapshot())
+                            }
+                            RuntimeRevokeResponse(
+                                revokedGrantId = targetGrantId,
+                                minGeneration = outcome.minActiveGeneration,
+                                droppedTickets = dropped,
+                            ).toJsonString()
+                        }
+                        StandaloneRuntimeProtocol.TX_STOP -> {
+                            state.stopped = true
+                            val dropped = state.issuedTickets.size
+                            state.issuedTickets.clear()
+                            hostToStop = state.gatewayHost.also { state.gatewayHost = null }
+                            // Bump and persist minActiveGeneration so no pre-stop grant can survive rebind/restart.
+                            val minGeneration =
+                                try {
+                                    sharedAuthorizer.bumpGeneration()
+                                } catch (failure: IllegalStateException) {
+                                    throw SecurityException("Standalone runtime denied: generation_exhausted", failure)
+                                }
+                            // Never roll back stopped/minActiveGeneration on persistence failure.
+                            persistRevocationSnapshotLocked(prefs, sharedAuthorizer.snapshot())
+                            pendingStopResponse =
+                                RuntimeStopResponse(
+                                    stopped = true,
+                                    droppedTickets = dropped,
+                                    minGeneration = minGeneration,
+                                    serviceUid = serviceUid,
+                                    callingUid = callingUid,
+                                )
+                            null
+                        }
+                        StandaloneRuntimeProtocol.TX_START_GATEWAY -> {
+                            if (storeDirty) {
+                                throw SecurityException("Standalone runtime denied: revocation_store_unavailable")
+                            }
+                            if (state.stopped) {
+                                throw SecurityException("Standalone runtime denied: stopped")
+                            }
+                            val existing = state.gatewayHost
+                            if (existing != null && existing.isRunning()) {
+                                hostToStart = existing
+                            } else {
+                                val home =
+                                    state.gatewayHome.ifEmpty {
+                                        nextHexToken(HOME_BYTES).also { state.gatewayHome = it }
+                                    }
+                                val created = LoopbackNativeGatewayHost(home, ::validateLiveTicket)
+                                state.gatewayHost = created
+                                hostToStart = created
+                            }
+                            null
+                        }
+                        StandaloneRuntimeProtocol.TX_GATEWAY_STATS -> {
+                            if (storeDirty) {
+                                throw SecurityException("Standalone runtime denied: revocation_store_unavailable")
+                            }
+                            hostForStats = state.gatewayHost
+                            fallbackStats = state.lastGatewayStats
+                            statsStopped = state.stopped
+                            statsMinGeneration = sharedAuthorizer.minActiveGeneration()
+                            null
+                        }
+                        else -> throw SecurityException("Standalone runtime denied: unsupported_operation")
+                    }
                 }
-                else -> throw SecurityException("Standalone runtime denied: unsupported_operation")
+            } catch (failure: RuntimeException) {
+                hostToRevoke?.revokeConnections(targetGrantId, revokeMinGeneration, revokeEnforceGeneration)
+                hostToStop?.stopAndAwait()?.let { finalStats ->
+                    synchronized(runtimeLock) {
+                        state.lastGatewayStats = finalStats
+                    }
+                }
+                throw failure
             }
+
+        if (code == StandaloneRuntimeProtocol.TX_STOP) {
+            hostToStop?.stopAndAwait()?.let { finalStats ->
+                synchronized(runtimeLock) {
+                    state.lastGatewayStats = finalStats
+                }
+            }
+            return requireNotNull(pendingStopResponse).toJsonString()
         }
+        if (code == StandaloneRuntimeProtocol.TX_REVOKE_GRANT) {
+            hostToRevoke?.revokeConnections(targetGrantId, revokeMinGeneration, revokeEnforceGeneration)
+            return requireNotNull(immediateResponse)
+        }
+        if (code == StandaloneRuntimeProtocol.TX_START_GATEWAY) {
+            val host = requireNotNull(hostToStart)
+            val boundPort =
+                try {
+                    host.start()
+                } catch (failure: IOException) {
+                    synchronized(runtimeLock) {
+                        if (state.gatewayHost === host) {
+                            state.gatewayHost = null
+                        }
+                    }
+                    throw IllegalStateException("Failed to start loopback standalone gateway", failure)
+                }
+            val currentStats = host.stats()
+            return RuntimeGatewayStartResponse(
+                port = boundPort,
+                home = host.home,
+                serviceUid = serviceUid,
+                gatewayRunning = currentStats.gatewayRunning,
+                activeTurnCount = currentStats.activeTurnCount,
+            ).toJsonString()
+        }
+        if (code == StandaloneRuntimeProtocol.TX_GATEWAY_STATS) {
+            val live = hostForStats?.stats() ?: fallbackStats
+            return RuntimeGatewayStatsResponse(
+                gatewayRunning = live.gatewayRunning,
+                activeTurnCount = live.activeTurnCount,
+                cancelledTurnCount = live.cancelledTurnCount,
+                completedTurnCount = live.completedTurnCount,
+                revokedTicketRejects = live.revokedTicketRejects,
+                stopped = statsStopped,
+                minGeneration = statsMinGeneration,
+            ).toJsonString()
+        }
+        return requireNotNull(immediateResponse)
+    }
+
+    private fun validateLiveTicket(
+        token: String,
+        requireSocket: Boolean,
+    ): AuthenticatedTicket? {
+        if (token.isEmpty()) return null
+        val nowEpochMs = System.currentTimeMillis()
+        return synchronized(runtimeLock) {
+            if (state.stopped || storeDirty) return@synchronized null
+            pruneExpiredTicketsLocked(nowEpochMs)
+            val ticket = state.issuedTickets[token] ?: return@synchronized null
+            if (ticket.socket != requireSocket) return@synchronized null
+            if (ticket.grantId in sharedAuthorizer.revokedSnapshot()) return@synchronized null
+            if (ticket.generation < sharedAuthorizer.minActiveGeneration()) return@synchronized null
+            AuthenticatedTicket(ticket.grantId, ticket.generation)
+        }
+    }
 
     private fun resolvePinnedHostCertDigests(): Set<String> {
         val configured = BuildConfig.PINNED_HOST_CERT_SHA256
@@ -392,8 +553,8 @@ class StandaloneRuntimeService : Service() {
         return removed
     }
 
-    private fun nextTicketToken(): String {
-        val bytes = ByteArray(TICKET_BYTES)
+    private fun nextHexToken(byteCount: Int): String {
+        val bytes = ByteArray(byteCount)
         random.nextBytes(bytes)
         return bytes.joinToString("") { byte -> "%02x".format(Locale.ROOT, byte) }
     }
@@ -421,20 +582,33 @@ class StandaloneRuntimeService : Service() {
         val grantId: String,
         val generation: Long,
         val expiresAtEpochMs: Long,
+        val socket: Boolean,
     )
 
     private class RuntimeSessionState {
         val issuedTickets = linkedMapOf<String, IssuedTicket>()
         var boundScope: SessionScope? = null
         var stopped: Boolean = false
+        var gatewayHome: String = ""
+        var gatewayHost: LoopbackNativeGatewayHost? = null
+        var lastGatewayStats: GatewayRuntimeStats = EMPTY_GATEWAY_STATS
     }
 
     private companion object {
         const val MAX_ACTIVE_TICKETS = 256
         const val MAX_REVOKED_GRANT_IDS = StandaloneRuntimeGrantAuthorizer.DEFAULT_MAX_REVOKED_GRANT_IDS
         const val TICKET_BYTES = 32
+        const val HOME_BYTES = 16
         const val REVOCATION_PREFS_NAME = "standalone_runtime_revocation"
         const val KEY_REVOCATION_STATE = "revocation_state_v1"
+        val EMPTY_GATEWAY_STATS =
+            GatewayRuntimeStats(
+                gatewayRunning = false,
+                activeTurnCount = 0,
+                cancelledTurnCount = 0,
+                completedTurnCount = 0,
+                revokedTicketRejects = 0,
+            )
 
         // Single process-wide lock coordinates durable revocation state and per-session state.
         val runtimeLock = Any()

@@ -9,6 +9,8 @@ import android.os.IBinder
 import android.os.Parcel
 import android.os.Process
 import android.os.RemoteException
+import app.hermes.android.runtime.contract.RuntimeGatewayStartResponse
+import app.hermes.android.runtime.contract.RuntimeGatewayStatsResponse
 import app.hermes.android.runtime.contract.RuntimeIpcGrant
 import app.hermes.android.runtime.contract.RuntimePingResponse
 import app.hermes.android.runtime.contract.RuntimeRevokeResponse
@@ -40,7 +42,60 @@ interface RuntimeRpcChannel {
         bumpGeneration: Boolean = false,
     ): String
 
+    fun transactTicket(
+        grant: RuntimeIpcGrant,
+        expectedUserId: String,
+        expectedDeviceId: String,
+        expectedBotScope: String,
+        socket: Boolean,
+    ): String =
+        transact(
+            code = StandaloneRuntimeProtocol.TX_ISSUE_TICKET,
+            grant = grant,
+            expectedUserId = expectedUserId,
+            expectedDeviceId = expectedDeviceId,
+            expectedBotScope = expectedBotScope,
+        )
+
     fun unbind()
+}
+
+/** Minimal runtime bridge contract consumed by [StandalonePhoneBinding] for JVM & device tests. */
+internal interface StandaloneRuntimeBridge : Closeable {
+    var onLost: (() -> Unit)?
+
+    fun state(): RuntimeConnectionState
+
+    fun issueTicket(
+        grant: RuntimeIpcGrant,
+        expectedUserId: String,
+        expectedDeviceId: String,
+        expectedBotScope: String,
+        socket: Boolean = false,
+    ): RuntimeTicketResponse
+
+    fun startGateway(
+        grant: RuntimeIpcGrant,
+        expectedUserId: String,
+        expectedDeviceId: String,
+        expectedBotScope: String,
+    ): RuntimeGatewayStartResponse
+
+    fun gatewayStats(
+        grant: RuntimeIpcGrant,
+        expectedUserId: String,
+        expectedDeviceId: String,
+        expectedBotScope: String,
+    ): RuntimeGatewayStatsResponse
+
+    fun stop(
+        grant: RuntimeIpcGrant,
+        expectedUserId: String,
+        expectedDeviceId: String,
+        expectedBotScope: String,
+    ): RuntimeStopResponse
+
+    override fun close()
 }
 
 /**
@@ -58,6 +113,8 @@ class StandaloneRuntimeSessionController {
     private val revokedGrantIds = linkedSetOf<String>()
     private var minObservedGeneration: Long = 0L
     private var revokeEpoch: Long = 0L
+
+    @Volatile var onLost: (() -> Unit)? = null
 
     fun state(): RuntimeConnectionState = synchronized(lock) { state }
 
@@ -129,6 +186,7 @@ class StandaloneRuntimeSessionController {
                 existing
             }
         channel?.unbind()
+        onLost?.invoke()
         return true
     }
 
@@ -157,6 +215,7 @@ class StandaloneRuntimeSessionController {
         expectedUserId: String,
         expectedDeviceId: String,
         expectedBotScope: String,
+        socket: Boolean = false,
     ): RuntimeTicketResponse {
         val (token, channel, startRevokeEpoch) =
             synchronized(lock) {
@@ -164,14 +223,14 @@ class StandaloneRuntimeSessionController {
                 Triple(connected.first, connected.second, revokeEpoch)
             }
         val raw =
-            invokeChannel(
+            invokeTicketChannel(
                 token = token,
                 channel = channel,
-                code = StandaloneRuntimeProtocol.TX_ISSUE_TICKET,
                 grant = grant,
                 expectedUserId = expectedUserId,
                 expectedDeviceId = expectedDeviceId,
                 expectedBotScope = expectedBotScope,
+                socket = socket,
             )
         val ticket = RuntimeTicketResponse.fromJsonString(raw)
         synchronized(lock) {
@@ -186,6 +245,46 @@ class StandaloneRuntimeSessionController {
             }
         }
         return ticket
+    }
+
+    fun startGateway(
+        grant: RuntimeIpcGrant,
+        expectedUserId: String,
+        expectedDeviceId: String,
+        expectedBotScope: String,
+    ): RuntimeGatewayStartResponse {
+        val (token, channel) = requireConnectedTokenAndChannel()
+        val raw =
+            invokeChannel(
+                token = token,
+                channel = channel,
+                code = StandaloneRuntimeProtocol.TX_START_GATEWAY,
+                grant = grant,
+                expectedUserId = expectedUserId,
+                expectedDeviceId = expectedDeviceId,
+                expectedBotScope = expectedBotScope,
+            )
+        return RuntimeGatewayStartResponse.fromJsonString(raw)
+    }
+
+    fun gatewayStats(
+        grant: RuntimeIpcGrant,
+        expectedUserId: String,
+        expectedDeviceId: String,
+        expectedBotScope: String,
+    ): RuntimeGatewayStatsResponse {
+        val (token, channel) = requireConnectedTokenAndChannel()
+        val raw =
+            invokeChannel(
+                token = token,
+                channel = channel,
+                code = StandaloneRuntimeProtocol.TX_GATEWAY_STATS,
+                grant = grant,
+                expectedUserId = expectedUserId,
+                expectedDeviceId = expectedDeviceId,
+                expectedBotScope = expectedBotScope,
+            )
+        return RuntimeGatewayStatsResponse.fromJsonString(raw)
     }
 
     fun revokeGrant(
@@ -240,7 +339,7 @@ class StandaloneRuntimeSessionController {
      * transport failure or malformed reply fails closed by clearing leases, transitioning to
      * STOPPED, and unbinding synchronously.
      */
-    fun stop(
+    override fun stop(
         grant: RuntimeIpcGrant,
         expectedUserId: String,
         expectedDeviceId: String,
@@ -286,6 +385,33 @@ class StandaloneRuntimeSessionController {
             }
         channel?.unbind()
     }
+
+    private fun invokeTicketChannel(
+        token: Long,
+        channel: RuntimeRpcChannel,
+        grant: RuntimeIpcGrant,
+        expectedUserId: String,
+        expectedDeviceId: String,
+        expectedBotScope: String,
+        socket: Boolean,
+    ): String =
+        try {
+            channel.transactTicket(
+                grant = grant,
+                expectedUserId = expectedUserId,
+                expectedDeviceId = expectedDeviceId,
+                expectedBotScope = expectedBotScope,
+                socket = socket,
+            )
+        } catch (security: SecurityException) {
+            throw security
+        } catch (remote: RemoteException) {
+            stopAndUnbindIfCurrent(token)
+            throw remote
+        } catch (illegalState: IllegalStateException) {
+            stopAndUnbindIfCurrent(token)
+            throw illegalState
+        }
 
     private fun invokeChannel(
         token: Long,
@@ -346,6 +472,7 @@ class StandaloneRuntimeSessionController {
                 existing
             }
         channel?.unbind()
+        onLost?.invoke()
     }
 
     private fun dropLeasesLocked(predicate: (RuntimeTicketResponse) -> Boolean) {
@@ -378,7 +505,7 @@ class StandaloneRuntimeClient(
             StandaloneRuntimeProtocol.RUNTIME_PACKAGE
         },
     private val pinnedRuntimeCertDigests: String = "",
-) : Closeable {
+) : StandaloneRuntimeBridge {
     private val appContext = context.applicationContext
     private val controller = StandaloneRuntimeSessionController()
     private val connectionLock = Any()
@@ -386,7 +513,13 @@ class StandaloneRuntimeClient(
     private var verifiedRuntimeUid: Int? = null
     private var connectLatch: CountDownLatch = CountDownLatch(0)
 
-    fun state(): RuntimeConnectionState = controller.state()
+    override var onLost: (() -> Unit)?
+        get() = controller.onLost
+        set(value) {
+            controller.onLost = value
+        }
+
+    override fun state(): RuntimeConnectionState = controller.state()
 
     fun activeLeaseCount(): Int = controller.activeLeaseCount()
 
@@ -513,12 +646,45 @@ class StandaloneRuntimeClient(
         return response
     }
 
-    fun issueTicket(
+    override fun issueTicket(
         grant: RuntimeIpcGrant,
         expectedUserId: String,
         expectedDeviceId: String,
         expectedBotScope: String,
-    ): RuntimeTicketResponse = controller.issueTicket(grant, expectedUserId, expectedDeviceId, expectedBotScope)
+        socket: Boolean,
+    ): RuntimeTicketResponse =
+        controller.issueTicket(
+            grant = grant,
+            expectedUserId = expectedUserId,
+            expectedDeviceId = expectedDeviceId,
+            expectedBotScope = expectedBotScope,
+            socket = socket,
+        )
+
+    override fun startGateway(
+        grant: RuntimeIpcGrant,
+        expectedUserId: String,
+        expectedDeviceId: String,
+        expectedBotScope: String,
+    ): RuntimeGatewayStartResponse {
+        val expectedUid = synchronized(connectionLock) { verifiedRuntimeUid }
+        val response = controller.startGateway(grant, expectedUserId, expectedDeviceId, expectedBotScope)
+        if (
+            response.serviceUid <= 0 ||
+            response.serviceUid == Process.myUid() ||
+            (expectedUid != null && response.serviceUid != expectedUid)
+        ) {
+            throw SecurityException("Standalone runtime returned unexpected or same-UID serviceUid")
+        }
+        return response
+    }
+
+    override fun gatewayStats(
+        grant: RuntimeIpcGrant,
+        expectedUserId: String,
+        expectedDeviceId: String,
+        expectedBotScope: String,
+    ): RuntimeGatewayStatsResponse = controller.gatewayStats(grant, expectedUserId, expectedDeviceId, expectedBotScope)
 
     fun revokeGrant(
         grant: RuntimeIpcGrant,
@@ -537,7 +703,7 @@ class StandaloneRuntimeClient(
             bumpGeneration = bumpGeneration,
         )
 
-    fun stop(
+    override fun stop(
         grant: RuntimeIpcGrant,
         expectedUserId: String,
         expectedDeviceId: String,
@@ -766,6 +932,34 @@ class StandaloneRuntimeClient(
                 val handled = binder.transact(code, data, reply, 0)
                 check(handled) { "Standalone runtime rejected transaction code $code" }
                 // Propagates SecurityException thrown by StandaloneRuntimeService directly.
+                reply.readException()
+                reply.readString() ?: throw IllegalStateException("Standalone runtime returned empty reply")
+            } finally {
+                data.recycle()
+                reply.recycle()
+            }
+        }
+
+        override fun transactTicket(
+            grant: RuntimeIpcGrant,
+            expectedUserId: String,
+            expectedDeviceId: String,
+            expectedBotScope: String,
+            socket: Boolean,
+        ): String {
+            val data = Parcel.obtain()
+            val reply = Parcel.obtain()
+            return try {
+                data.writeInterfaceToken(StandaloneRuntimeProtocol.DESCRIPTOR)
+                data.writeString(grant.toJsonString())
+                data.writeString(expectedUserId)
+                data.writeString(expectedDeviceId)
+                data.writeString(expectedBotScope)
+                data.writeInt(if (socket) 1 else 0)
+                val handled = binder.transact(StandaloneRuntimeProtocol.TX_ISSUE_TICKET, data, reply, 0)
+                check(handled) {
+                    "Standalone runtime rejected transaction code ${StandaloneRuntimeProtocol.TX_ISSUE_TICKET}"
+                }
                 reply.readException()
                 reply.readString() ?: throw IllegalStateException("Standalone runtime returned empty reply")
             } finally {
