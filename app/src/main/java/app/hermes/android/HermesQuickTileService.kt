@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -10,7 +11,7 @@ import android.service.quicksettings.TileService
 internal const val ACTION_HERMES_QUICK_TILE: String = "app.hermes.android.QUICK_TILE_LAUNCH"
 internal const val EXTRA_QUICK_TILE_MODE: String = "hermes_quick_tile_mode"
 
-private const val QUICK_TILE_PREFS: String = "hermes_quick_tile_v1"
+internal const val QUICK_TILE_PREFS: String = "hermes_quick_tile_v1"
 private const val KEY_TILE_MODE: String = "mode"
 private const val KEY_SIGNED_IN: String = "signed_in"
 private const val KEY_ACTIVE_RUNS: String = "active_runs"
@@ -70,6 +71,16 @@ internal fun resolveQuickTilePresentation(
     }
 }
 
+internal fun requestQuickTileListeningState(context: Context) {
+    runCatching {
+        val appContext = context.applicationContext
+        TileService.requestListeningState(
+            appContext,
+            ComponentName(appContext, HermesQuickTileService::class.java),
+        )
+    }
+}
+
 internal object HermesQuickTilePrefs {
     fun readMode(prefs: SharedPreferences): QuickTileActionMode =
         QuickTileActionMode.fromWire(prefs.getString(KEY_TILE_MODE, null))
@@ -80,6 +91,7 @@ internal object HermesQuickTilePrefs {
     ) {
         val prefs = context.applicationContext.getSharedPreferences(QUICK_TILE_PREFS, Context.MODE_PRIVATE)
         prefs.edit().putString(KEY_TILE_MODE, mode.wireValue).apply()
+        requestQuickTileListeningState(context)
     }
 
     fun updateRuntimeStatus(
@@ -93,6 +105,7 @@ internal object HermesQuickTilePrefs {
             .putBoolean(KEY_SIGNED_IN, signedIn)
             .putInt(KEY_ACTIVE_RUNS, if (signedIn) activeRunCount.coerceAtLeast(0) else 0)
             .apply()
+        requestQuickTileListeningState(context)
     }
 
     fun readPresentation(prefs: SharedPreferences): QuickTilePresentation =
@@ -101,6 +114,52 @@ internal object HermesQuickTilePrefs {
             signedIn = prefs.getBoolean(KEY_SIGNED_IN, false),
             activeRunCount = prefs.getInt(KEY_ACTIVE_RUNS, 0),
         )
+}
+
+internal fun isValidQuickTilePreferencesIntent(
+    action: String?,
+    componentPackage: String?,
+    componentClass: String?,
+    hasComponentExtra: Boolean,
+    expectedPackage: String,
+): Boolean {
+    if (action != TileService.ACTION_QS_TILE_PREFERENCES) return false
+    if (expectedPackage.isBlank()) return false
+    if (!hasComponentExtra) return true
+    return componentPackage == expectedPackage &&
+        componentClass == HermesQuickTileService::class.java.name
+}
+
+internal fun isValidQuickTilePreferencesIntent(
+    action: String?,
+    component: ComponentName?,
+    expectedPackage: String,
+): Boolean =
+    isValidQuickTilePreferencesIntent(
+        action = action,
+        componentPackage = component?.packageName,
+        componentClass = component?.className,
+        hasComponentExtra = component != null,
+        expectedPackage = expectedPackage,
+    )
+
+internal fun isValidQuickTilePreferencesIntent(
+    intent: Intent?,
+    expectedPackage: String,
+): Boolean {
+    if (intent == null || intent.action != TileService.ACTION_QS_TILE_PREFERENCES) return false
+    if (expectedPackage.isBlank()) return false
+    val hasExtra = runCatching { intent.hasExtra(Intent.EXTRA_COMPONENT_NAME) }.getOrElse { return false }
+    if (!hasExtra) return true
+    val component =
+        runCatching {
+            intent.getParcelableExtra(Intent.EXTRA_COMPONENT_NAME, ComponentName::class.java)
+        }.getOrNull() ?: return false
+    return isValidQuickTilePreferencesIntent(
+        action = intent.action,
+        component = component,
+        expectedPackage = expectedPackage,
+    )
 }
 
 internal fun parseQuickTileLaunchMode(intent: Intent?): QuickTileActionMode? {

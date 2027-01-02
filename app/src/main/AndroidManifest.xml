@@ -262,6 +262,17 @@
         </service>
 
         <activity
+            android:name=".QuickTilePreferencesActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.Dialog.NoActionBar">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <activity
             android:name=".ProcessTextActivity"
             android:excludeFromRecents="true"
             android:exported="true"

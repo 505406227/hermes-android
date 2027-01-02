@@ -147,6 +147,85 @@ internal fun resolveInboundSession(
     return InboundSession(row, location, local.historyEpoch)
 }
 
+internal fun resolveLatestAuthorizedChatSession(
+    owner: TaskOwner,
+    state: ChatState,
+    access: TaskAccess,
+): InboundSession? {
+    val directoryRows = state.directory.sessions()
+    val directoryMatch =
+        directoryRows
+            .filter { row ->
+                row.allowsWorkspaceTarget(owner.profile) { !access.retains(owner, it) } &&
+                    !row.archived &&
+                    !row.isExternalChannel &&
+                    !row.isUnknownSource
+            }.sortedWith(
+                compareByDescending<DirectorySession> { maxOf(it.lastActiveAt, it.startedAt) }
+                    .thenBy { it.sessionId },
+            ).firstNotNullOfOrNull { row ->
+                val rawId = row.sessionId.rawSessionId()
+                val candidate =
+                    resolveInboundSession(owner, rawId, state, access, draft = false)
+                        ?: return@firstNotNullOfOrNull null
+                val local =
+                    if (candidate.local != null) {
+                        access.resolve(candidate.local) ?: return@firstNotNullOfOrNull null
+                    } else {
+                        null
+                    }
+                if (local != null && (local.archivedKnown || isExternalChannelSource(local.sourceChannel))) {
+                    null
+                } else {
+                    candidate
+                }
+            }
+    if (directoryMatch != null) return directoryMatch
+    return state.sessions.values
+        .filter { session ->
+            val sid = session.sessionId?.takeIf(String::isNotBlank) ?: return@filter false
+            val storedSid = session.storedSessionId?.takeIf(String::isNotBlank)
+            val sidKey = profileSessionKey(owner.profile, sid)
+            val storedKey = storedSid?.let { profileSessionKey(owner.profile, it) }
+            val blockedByDirectory =
+                directoryRows.any { row ->
+                    val matchesRow =
+                        row.sessionId == sidKey ||
+                            row.storedSessionId == sidKey ||
+                            (storedKey != null && (row.sessionId == storedKey || row.storedSessionId == storedKey))
+                    matchesRow &&
+                        (
+                            row.archived ||
+                                row.isExternalChannel ||
+                                row.isUnknownSource ||
+                                !row.allowsWorkspaceTarget(owner.profile) { !access.retains(owner, it) }
+                        )
+                }
+            val ambiguous =
+                state.sessions.values.count {
+                    it.botProfile == owner.profile && (it.sessionId == sid || it.storedSessionId == sid)
+                } != 1
+            session.botProfile == owner.profile &&
+                session.hostedRoomKey == null &&
+                !session.placeholderSid &&
+                !session.stale &&
+                !session.archivedKnown &&
+                !isExternalChannelSource(session.sourceChannel) &&
+                sid.sessionProfile() == null &&
+                access.retains(owner, sid) &&
+                (storedSid == null || (storedSid.sessionProfile() == null && access.retains(owner, storedSid))) &&
+                !blockedByDirectory &&
+                !ambiguous &&
+                access.locate(session)?.takeIf { it.owner == owner } != null
+        }.sortedWith(
+            compareByDescending<SessionState> { maxOf(it.localMessageActivityAt, it.updatedAt) }
+                .thenBy { it.sessionId.orEmpty() },
+        ).firstNotNullOfOrNull { session ->
+            val location = access.locate(session)?.takeIf { it.owner == owner } ?: return@firstNotNullOfOrNull null
+            InboundSession(directory = null, local = location, epoch = session.historyEpoch)
+        }
+}
+
 internal data class InboundReview(
     val owner: TaskOwner,
     val session: InboundSession?,
@@ -163,6 +242,46 @@ internal fun InboundDelivery.review(
     val owner = access.owner(profile) ?: return null
     val session = sessionId?.let { resolveInboundSession(owner, it, state, access, prompt != null) ?: return null }
     val draft = if (prompt != null && session == null) recipient(profile) ?: return null else null
+    val isQuickTileLastChat =
+        action is ParityInboundAction.QuickTile && action.mode == QuickTileActionMode.LAST_CHAT
+    if (isQuickTileLastChat) {
+        val current = state.current
+        val currentSid = current.sessionId?.takeIf(String::isNotBlank)
+        val currentStoredSid = current.storedSessionId?.takeIf(String::isNotBlank)
+        val currentMatchesActiveRealChat =
+            current !== state.composer &&
+                !current.placeholderSid &&
+                currentSid != null &&
+                current.hostedRoomKey == null &&
+                !current.stale &&
+                !current.archivedKnown &&
+                !isExternalChannelSource(current.sourceChannel) &&
+                currentSid.sessionProfile() == null &&
+                access.retains(owner, currentSid) &&
+                (
+                    currentStoredSid == null ||
+                        (currentStoredSid.sessionProfile() == null && access.retains(owner, currentStoredSid))
+                )
+        val activeOrigin =
+            if (currentMatchesActiveRealChat) {
+                access.locate(current)?.takeIf { it.owner == owner }
+            } else {
+                null
+            }
+        if (activeOrigin != null) {
+            return InboundReview(owner, session = null, draft = null, origin = activeOrigin)
+        }
+        val latest = resolveLatestAuthorizedChatSession(owner, state, access)
+        if (latest != null) {
+            return InboundReview(owner, session = latest, draft = null, origin = null)
+        }
+        return InboundReview(
+            owner,
+            session = null,
+            draft = null,
+            origin = access.locate(current)?.takeIf { it.owner == owner },
+        )
+    }
     val currentChat =
         session == null &&
             draft == null &&
@@ -264,6 +383,10 @@ private fun InboundReviewBody(
                             ?.directory
                             ?.allKnownKeys()
                             ?.let { addAll(it) }
+                        selected.session
+                            ?.local
+                            ?.sessionId
+                            ?.let { add(it) }
                         selected.session
                             ?.local
                             ?.historySessionId

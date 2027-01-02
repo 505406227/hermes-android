@@ -118,4 +118,13 @@
     <string name="standalone_runtime_error_oauth_only">مزوّدو OAuth فقط غير مدعومين في بيئة التشغيل المستقلة بعد.</string>
     <string name="standalone_runtime_error_connect_failed">تعذّر الاتصال بخدمة بيئة التشغيل المستقلة.</string>
     <string name="standalone_runtime_error_start_failed">تعذّر تشغيل بوابة بيئة التشغيل المستقلة.</string>
+    <string name="quick_tile_prefs_title">إجراء لوحة الإعدادات السريعة</string>
+    <string name="quick_tile_prefs_mode_new_chat">محادثة Hermes</string>
+    <string name="quick_tile_prefs_mode_new_chat_desc">بدء محادثة جديدة</string>
+    <string name="quick_tile_prefs_mode_live_voice">صوت Hermes</string>
+    <string name="quick_tile_prefs_mode_live_voice_desc">بدء المحادثة الصوتية المباشرة</string>
+    <string name="quick_tile_prefs_mode_command_center">مهام Hermes</string>
+    <string name="quick_tile_prefs_mode_command_center_desc">عرض المهام قيد التشغيل</string>
+    <string name="quick_tile_prefs_mode_last_chat">Hermes</string>
+    <string name="quick_tile_prefs_mode_last_chat_desc">العودة إلى أحدث محادثة</string>
 </resources>

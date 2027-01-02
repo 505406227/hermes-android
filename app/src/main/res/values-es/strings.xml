@@ -98,4 +98,13 @@
     <string name="standalone_runtime_error_oauth_only">Los proveedores solo OAuth aún no se admiten en el entorno independiente.</string>
     <string name="standalone_runtime_error_connect_failed">No se pudo conectar con el servicio del entorno independiente.</string>
     <string name="standalone_runtime_error_start_failed">No se pudo iniciar la puerta de enlace independiente.</string>
+    <string name="quick_tile_prefs_title">Acción del mosaico rápido</string>
+    <string name="quick_tile_prefs_mode_new_chat">Chat de Hermes</string>
+    <string name="quick_tile_prefs_mode_new_chat_desc">Iniciar un nuevo chat</string>
+    <string name="quick_tile_prefs_mode_live_voice">Voz de Hermes</string>
+    <string name="quick_tile_prefs_mode_live_voice_desc">Iniciar voz en directo</string>
+    <string name="quick_tile_prefs_mode_command_center">Tareas de Hermes</string>
+    <string name="quick_tile_prefs_mode_command_center_desc">Ver tareas en curso</string>
+    <string name="quick_tile_prefs_mode_last_chat">Hermes</string>
+    <string name="quick_tile_prefs_mode_last_chat_desc">Volver al chat reciente</string>
 </resources>

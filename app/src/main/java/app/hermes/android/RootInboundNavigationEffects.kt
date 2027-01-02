@@ -333,21 +333,46 @@ private fun resolveInboundDeepLinkOpen(
             val prompt = delivery.prompt
             val sid = delivery.sessionId
             val requested = review.session
+            val targetSid =
+                sid
+                    ?: requested?.directory?.sessionId?.rawSessionId()?.takeIf(String::isNotBlank)
+                    ?: requested?.local?.let { taskAccess.resolve(it)?.sessionId }?.takeIf(String::isNotBlank)
             when {
-                sid != null && requested != null -> {
+                targetSid != null && requested != null -> {
                     val local = requested.local?.let { taskAccess.resolve(it) }
                     val opened =
                         sessionOpener.openSession(
-                            id = sid,
+                            id = targetSid,
                             profile = profile,
                             draft = prompt,
                         ) { target, row ->
-                            row == requested.directory &&
+                            val directoryAllowed =
+                                if (requested.directory != null) {
+                                    row == requested.directory
+                                } else {
+                                    row == null ||
+                                        (
+                                            !row.archived &&
+                                                !row.isExternalChannel &&
+                                                !row.isUnknownSource &&
+                                                row.allowsWorkspaceTarget(profile) { !taskAccess.retains(owner, it) }
+                                        )
+                                }
+                            val localAllowed =
+                                sid != null ||
+                                    (
+                                        !target.archivedKnown &&
+                                            !isExternalChannelSource(target.sourceChannel) &&
+                                            target.hostedRoomKey == null &&
+                                            !target.placeholderSid
+                                    )
+                            directoryAllowed &&
+                                localAllowed &&
                                 target.botProfile == profile &&
                                 !target.stale &&
                                 !isSessionDenied(target) &&
                                 (requested.local == null || local === target) &&
-                                taskAccess.retains(owner, sid) &&
+                                taskAccess.retains(owner, targetSid) &&
                                 (
                                     prompt == null ||
                                         canEditTarget(target) &&

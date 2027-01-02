@@ -98,4 +98,13 @@
     <string name="standalone_runtime_error_oauth_only">Reine OAuth-Anbieter werden in der eigenständigen Laufzeit noch nicht unterstützt.</string>
     <string name="standalone_runtime_error_connect_failed">Verbindung zum eigenständigen Laufzeitdienst fehlgeschlagen.</string>
     <string name="standalone_runtime_error_start_failed">Das eigenständige Laufzeit-Gateway konnte nicht gestartet werden.</string>
+    <string name="quick_tile_prefs_title">Schnelleinstellungskachel</string>
+    <string name="quick_tile_prefs_mode_new_chat">Hermes-Chat</string>
+    <string name="quick_tile_prefs_mode_new_chat_desc">Neuen Chat starten</string>
+    <string name="quick_tile_prefs_mode_live_voice">Hermes-Sprache</string>
+    <string name="quick_tile_prefs_mode_live_voice_desc">Live-Sprachchat starten</string>
+    <string name="quick_tile_prefs_mode_command_center">Hermes-Aufgaben</string>
+    <string name="quick_tile_prefs_mode_command_center_desc">Laufende Aufgaben ansehen</string>
+    <string name="quick_tile_prefs_mode_last_chat">Hermes</string>
+    <string name="quick_tile_prefs_mode_last_chat_desc">Zum letzten Chat</string>
 </resources>

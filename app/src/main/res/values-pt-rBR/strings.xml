@@ -98,4 +98,13 @@
     <string name="standalone_runtime_error_oauth_only">Provedores apenas OAuth ainda não são suportados no ambiente independente.</string>
     <string name="standalone_runtime_error_connect_failed">Não foi possível conectar ao serviço independente.</string>
     <string name="standalone_runtime_error_start_failed">Não foi possível iniciar o gateway independente.</string>
+    <string name="quick_tile_prefs_title">Ação do bloco rápido</string>
+    <string name="quick_tile_prefs_mode_new_chat">Chat Hermes</string>
+    <string name="quick_tile_prefs_mode_new_chat_desc">Iniciar novo chat</string>
+    <string name="quick_tile_prefs_mode_live_voice">Voz Hermes</string>
+    <string name="quick_tile_prefs_mode_live_voice_desc">Iniciar voz ao vivo</string>
+    <string name="quick_tile_prefs_mode_command_center">Tarefas Hermes</string>
+    <string name="quick_tile_prefs_mode_command_center_desc">Ver tarefas em andamento</string>
+    <string name="quick_tile_prefs_mode_last_chat">Hermes</string>
+    <string name="quick_tile_prefs_mode_last_chat_desc">Voltar ao chat recente</string>
 </resources>

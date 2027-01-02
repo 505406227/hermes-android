@@ -98,4 +98,13 @@
     <string name="standalone_runtime_error_oauth_only">OAuth のみのプロバイダーは独立ランタイムで未対応です。</string>
     <string name="standalone_runtime_error_connect_failed">独立ランタイムサービスに接続できませんでした。</string>
     <string name="standalone_runtime_error_start_failed">独立ランタイムゲートウェイを起動できませんでした。</string>
+    <string name="quick_tile_prefs_title">クイック設定タイルの動作</string>
+    <string name="quick_tile_prefs_mode_new_chat">Hermes チャット</string>
+    <string name="quick_tile_prefs_mode_new_chat_desc">新しいチャットを開始</string>
+    <string name="quick_tile_prefs_mode_live_voice">Hermes 音声</string>
+    <string name="quick_tile_prefs_mode_live_voice_desc">リアルタイム音声を開始</string>
+    <string name="quick_tile_prefs_mode_command_center">Hermes タスク</string>
+    <string name="quick_tile_prefs_mode_command_center_desc">実行中のタスクを表示</string>
+    <string name="quick_tile_prefs_mode_last_chat">Hermes</string>
+    <string name="quick_tile_prefs_mode_last_chat_desc">最近のチャットに戻る</string>
 </resources>
