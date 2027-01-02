@@ -498,7 +498,10 @@ class ParityWiringTest {
                 onArmRetryAfter = { hits += "arm" },
                 onCancelArmedRetry = { hits += "cancel:$it" },
                 onRestoreDraft = { hits += "draft" },
-                onInspectPartialResults = { hits += "partial" },
+                onInspectPartialResults = {
+                    hits += "partial"
+                    true
+                },
                 onCompactContext = { hits += "compact" },
                 onSessionModel = { hits += "sessionModel" },
                 onOpenRoute = { hits += "route:$it" },
@@ -512,6 +515,7 @@ class ParityWiringTest {
         assertTrue("cancel:retry-1" in hits)
         assertTrue("draft" in hits)
         assertTrue("partial" in hits)
+        assertTrue("dismiss:${ErrorRecoveryActionKind.INSPECT_PARTIAL_RESULTS}" in hits)
         assertTrue("compact" in hits)
         assertEquals(1, hits.count { it == "sessionModel" })
         assertFalse(hits.any { it.startsWith("route:") })

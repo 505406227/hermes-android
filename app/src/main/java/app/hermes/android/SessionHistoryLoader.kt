@@ -7,6 +7,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
@@ -838,7 +839,24 @@ internal class SessionHistoryLoader(
         interjection: String? = null,
         manual: Boolean = false,
     ) {
-        if (s.botProfile == null || s.placeholderSid) return
+        requestSessionHistoryInternal(s, force = force, interjection = interjection, manual = manual)
+    }
+
+    /**
+     * Forces a fresh history check to inspect partial or unknown results.
+     * Returns `true` only when a fetch was launched (or was already actively in flight),
+     * and `false` when inspection could not start.
+     */
+    fun inspectSessionHistory(s: SessionState): Boolean =
+        requestSessionHistoryInternal(s, force = true, interjection = null, manual = true)
+
+    private fun requestSessionHistoryInternal(
+        s: SessionState,
+        force: Boolean,
+        interjection: String?,
+        manual: Boolean,
+    ): Boolean {
+        if (s.botProfile == null || s.placeholderSid) return false
         if (!canDisplayProfile(s.botProfile)) {
             clearRevokedProfileHistory(
                 listOf(s),
@@ -846,31 +864,31 @@ internal class SessionHistoryLoader(
                 coordinator = state.turnExecution,
                 canDisplayProfile = canDisplayProfile,
             )
-            return
+            return false
         }
         if (crossesForkBoundary(s)) {
             s.historyRequest = null
             s.historyRetrying = false
-            return
+            return false
         }
-        val sid = s.historySessionId?.takeIf(String::isNotBlank) ?: return
+        val sid = s.historySessionId?.takeIf(String::isNotBlank) ?: return false
         val historyKey = profileSessionKey(s.botProfile, sid)
         val version = fingerprint(historyKey)
         val confirming = interjection != null
-        if (confirming && (s.replaceHistoryOnNextFetch || s.historyRequest != null || s.live != null)) return
+        if (confirming && (s.replaceHistoryOnNextFetch || s.historyRequest != null || s.live != null)) return false
         val checkedMessages = if (confirming) s.messages else null
         val cached = transcripts.peek(version)
         val capturedOwner = sourceAt(s.botProfile)
         val staleCachedOwner = cached != null && !matchesCurrentOwner(s.botProfile, version.transcriptId, cached)
         val staleVisibleOwner = s.hasStaleVisibleOwner(version.transcriptId, capturedOwner)
         val effectiveForce = force || s.replaceHistoryOnNextFetch || confirming || staleCachedOwner || staleVisibleOwner
-        if (!effectiveForce && s.appliedHistory == version) return
+        if (!effectiveForce && s.appliedHistory == version) return false
         if (!effectiveForce) {
             cached?.let {
                 s.historyRequest = null
                 s.historyRetrying = false
                 applyHistory(s, version, it)
-                return
+                return false
             }
         }
         if (staleCachedOwner) evictSessions(setOf(version.transcriptId))
@@ -887,8 +905,9 @@ internal class SessionHistoryLoader(
                 }
             }
         }
-        if (!effectiveForce && s.historyRequest == version) return
-        val profile = s.botProfile ?: return
+        if (!effectiveForce && s.historyRequest == version) return true
+        val profile = s.botProfile ?: return false
+        if (!scope.isActive) return false
         val startGrant = readGrant(profile)
         val auth = state.authGeneration
         val epoch = s.historyEpoch
@@ -956,5 +975,6 @@ internal class SessionHistoryLoader(
                 }
             }
         }
+        return true
     }
 }

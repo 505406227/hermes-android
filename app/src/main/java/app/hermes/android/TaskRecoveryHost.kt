@@ -106,7 +106,7 @@ internal fun ErrorRecoveryHost(
     stillVisible: () -> Boolean,
     onRetryInPlace: () -> Unit,
     onRestoreDraft: () -> Unit,
-    onInspectPartialResults: () -> Unit,
+    onInspectPartialResults: () -> Boolean,
     onCompactContext: () -> Unit,
     onOpenRoute: (ParityRoute) -> Unit,
     onSessionModel: () -> String?,
@@ -182,7 +182,11 @@ internal fun ErrorRecoveryHost(
                         ::arm,
                         ::cancel,
                         onRestoreDraft,
-                        onInspectPartialResults,
+                        onInspectPartialResults = {
+                            onInspectPartialResults().also { started ->
+                                if (!started) feedback("当前无法核对记录，未发起检查。")
+                            }
+                        },
                         onCompactContext,
                         onOpenRoute,
                         onReconnectServer,

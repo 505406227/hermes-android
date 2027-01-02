@@ -687,7 +687,7 @@ internal fun dispatchParityErrorRecoveryAction(
     onArmRetryAfter: () -> Unit,
     onCancelArmedRetry: (String) -> Unit,
     onRestoreDraft: () -> Unit,
-    onInspectPartialResults: () -> Unit,
+    onInspectPartialResults: () -> Boolean,
     onCompactContext: () -> Unit,
     onOpenRoute: (ParityRoute) -> Unit,
     onReconnectServer: () -> Unit,
@@ -708,8 +708,7 @@ internal fun dispatchParityErrorRecoveryAction(
             onDismiss()
         }
         ErrorRecoveryActionKind.INSPECT_PARTIAL_RESULTS -> {
-            onInspectPartialResults()
-            onDismiss()
+            if (onInspectPartialResults()) onDismiss()
         }
         ErrorRecoveryActionKind.COMPACT_CONTEXT -> {
             onCompactContext()

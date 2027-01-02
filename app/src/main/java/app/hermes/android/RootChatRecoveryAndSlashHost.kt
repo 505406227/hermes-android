@@ -500,6 +500,26 @@ internal fun rememberUnavailableRouteRefreshForSession(
     )
 }
 
+internal fun inspectPartialResultsForRecovery(
+    target: ActiveChatSessionTarget,
+    recovery: RecoveryTicket,
+    capturedStoredSessionId: String?,
+    taskAccess: TaskAccess,
+    historyLoader: SessionHistoryLoader,
+): Boolean {
+    val session = target.session
+    if (session.storedSessionId != capturedStoredSessionId) return false
+    val sameTask = target.ownsTask(taskAccess, recovery.target, requireActionable = false)
+    val revokedScrub =
+        target.isAuthCurrent() &&
+            session.botProfile == recovery.target.owner.profile &&
+            session.sessionId == recovery.target.sessionId &&
+            session.historySessionId == recovery.target.historySessionId &&
+            !target.canDisplayProfileNow(session.botProfile)
+    if (!sameTask && !revokedScrub) return false
+    return historyLoader.inspectSessionHistory(session)
+}
+
 @Composable
 internal fun RootChatRecoveryActionsHost(
     target: ActiveChatSessionTarget,
@@ -517,6 +537,7 @@ internal fun RootChatRecoveryActionsHost(
     onSwitchServer: () -> Unit,
 ) {
     val session = target.session
+    val capturedStoredSessionId = remember(target, recovery) { session.storedSessionId }
     val modelCommands = parity.sessionModelCommands
     ErrorRecoveryHost(
         controller = parity.errorRecoveryController,
@@ -544,7 +565,15 @@ internal fun RootChatRecoveryActionsHost(
                 session.queueNotice = "原消息保留在对话中。停止当前轮可取回未发送的原稿。"
             }
         },
-        onInspectPartialResults = onRetryHistory,
+        onInspectPartialResults = {
+            inspectPartialResultsForRecovery(
+                target = target,
+                recovery = recovery,
+                capturedStoredSessionId = capturedStoredSessionId,
+                taskAccess = port.taskAccess,
+                historyLoader = port.historyLoader,
+            )
+        },
         onCompactContext = {
             val profile = recovery.target.owner.profile
             if (compactActiveSession != null &&

@@ -4,9 +4,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -16,6 +18,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -739,6 +742,158 @@ class ActiveChatSessionTargetTest {
             composer.hostedRoomKey = null
         } finally {
             createdGroups.close()
+        }
+    }
+
+    @Test
+    fun inspectSessionHistoryAndRecoveryGuardRejectUninspectableSessions() {
+        val localScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher())
+        val localLoader =
+            SessionHistoryLoader(
+                api = api,
+                state = state,
+                scope = localScope,
+                authGeneration = state.authGeneration,
+                localSearch = NoopHistorySearch(),
+                canDisplayProfile = access::canDisplayProfile,
+                onUnauthorized = {},
+                archivedEntries = { sprint.archivedEntries.values.flatten() },
+            )
+        val sampleReport =
+            ErrorRecoveryClassifier.classify(
+                ErrorSignal(rawMessage = "stream interrupted"),
+            )
+
+        fun assertNoDismissWhenUninspectable(
+            target: ActiveChatSessionTarget,
+            ticket: RecoveryTicket,
+            capturedStoredSessionId: String? = target.session.storedSessionId,
+        ) {
+            var attempts = 0
+            var dismissals = 0
+            dispatchParityErrorRecoveryAction(
+                action = ErrorRecoveryAction(ErrorRecoveryActionKind.INSPECT_PARTIAL_RESULTS),
+                armedTask = null,
+                onDismiss = { dismissals++ },
+                onRetryInPlace = {},
+                onArmRetryAfter = {},
+                onCancelArmedRetry = {},
+                onRestoreDraft = {},
+                onInspectPartialResults = {
+                    attempts++
+                    inspectPartialResultsForRecovery(
+                        target = target,
+                        recovery = ticket,
+                        capturedStoredSessionId = capturedStoredSessionId,
+                        taskAccess = taskAccess,
+                        historyLoader = localLoader,
+                    )
+                },
+                onCompactContext = {},
+                onOpenRoute = {},
+                onReconnectServer = {},
+                onSwitchServer = {},
+                onNewChat = {},
+                onSessionModel = {},
+            )
+            assertEquals(1, attempts)
+            assertEquals(0, dismissals)
+        }
+
+        try {
+            // Placeholder SID: TaskLocation may exist, but inspection cannot start and error card stays visible.
+            val placeholder = state.trackSession("local-1", profile, localArchive = true)
+            val placeholderLoc = checkNotNull(taskAccess.locate(placeholder))
+            val placeholderTicket = RecoveryTicket(placeholderLoc, RecoveryKind.Submission, sampleReport, placeholder)
+            val placeholderTarget = buildTarget(session = placeholder, profile = profile)
+            assertFalse(localLoader.inspectSessionHistory(placeholder))
+            assertNoDismissWhenUninspectable(placeholderTarget, placeholderTicket)
+            assertNull(placeholder.historyRequest)
+            assertFalse(placeholder.historyRetrying)
+
+            // Unassigned botProfile after ticket creation.
+            val unassigned = state.trackSession("sid-unassigned", profile, fromNativeCreate = true)
+            val unassignedLoc = checkNotNull(taskAccess.locate(unassigned))
+            val unassignedTicket = RecoveryTicket(unassignedLoc, RecoveryKind.Submission, sampleReport, unassigned)
+            unassigned.botProfile = null
+            val unassignedTarget = buildTarget(session = unassigned, profile = null)
+            assertFalse(localLoader.inspectSessionHistory(unassigned))
+            assertNoDismissWhenUninspectable(unassignedTarget, unassignedTicket)
+            assertNull(unassigned.historyRequest)
+            assertFalse(unassigned.historyRetrying)
+
+            // Blank or null historySessionId.
+            val blank = state.trackSession("sid-blank", profile, fromNativeCreate = true)
+            blank.storedSessionId = "   "
+            val blankLoc = checkNotNull(taskAccess.locate(blank))
+            val blankTicket = RecoveryTicket(blankLoc, RecoveryKind.Submission, sampleReport, blank)
+            val blankTarget = buildTarget(session = blank, profile = profile)
+            assertFalse(localLoader.inspectSessionHistory(blank))
+            assertNoDismissWhenUninspectable(blankTarget, blankTicket)
+            blank.storedSessionId = null
+            blank.sessionId = ""
+            assertFalse(localLoader.inspectSessionHistory(blank))
+            blank.sessionId = null
+            assertFalse(localLoader.inspectSessionHistory(blank))
+            assertNull(blank.historyRequest)
+            assertFalse(blank.historyRetrying)
+
+            // Fork-quarantined session.
+            val validLoc = checkNotNull(taskAccess.locate(session))
+            val validTicket = RecoveryTicket(validLoc, RecoveryKind.Submission, sampleReport, session)
+            val validTarget = buildTarget()
+            session.forkQuarantined = true
+            assertFalse(localLoader.inspectSessionHistory(session))
+            assertNoDismissWhenUninspectable(validTarget, validTicket)
+            assertNull(session.historyRequest)
+            assertFalse(session.historyRetrying)
+            session.forkQuarantined = false
+
+            // Rebound storedSessionId blocks inspection.
+            val originalStored = session.storedSessionId
+            session.storedSessionId = "sid-rebound"
+            assertNoDismissWhenUninspectable(validTarget, validTicket, capturedStoredSessionId = originalStored)
+            assertNull(session.historyRequest)
+            assertFalse(session.historyRetrying)
+            session.storedSessionId = originalStored
+
+            // Valid authorized session starts a real inspection fetch and returns true.
+            assertTrue(localLoader.inspectSessionHistory(session))
+            assertTrue(session.historyRetrying)
+            assertEquals(profileSessionKey(profile, "sid-1"), session.historyRequest?.transcriptId)
+            session.historyRequest = null
+            session.historyRetrying = false
+
+            // Recovery guard also returns true for the same valid ticket and triggers a single fetch.
+            assertTrue(
+                inspectPartialResultsForRecovery(
+                    target = validTarget,
+                    recovery = validTicket,
+                    capturedStoredSessionId = originalStored,
+                    taskAccess = taskAccess,
+                    historyLoader = localLoader,
+                ),
+            )
+            assertTrue(session.historyRetrying)
+            assertEquals(profileSessionKey(profile, "sid-1"), session.historyRequest?.transcriptId)
+            session.historyRequest = null
+            session.historyRetrying = false
+
+            // Revoked profile scrubs without starting a fetch or dismissing via inspect result.
+            refreshRoster(listOf("other"))
+            assertFalse(localLoader.inspectSessionHistory(session))
+            assertNoDismissWhenUninspectable(validTarget, validTicket, capturedStoredSessionId = originalStored)
+            assertNull(session.historyRequest)
+            assertFalse(session.historyRetrying)
+
+            // Cancelled scope never leaves historyRetrying stuck or claims a check started.
+            refreshRoster(listOf(profile, "other"))
+            localScope.cancel()
+            assertFalse(localLoader.inspectSessionHistory(session))
+            assertNull(session.historyRequest)
+            assertFalse(session.historyRetrying)
+        } finally {
+            localScope.cancel()
         }
     }
 }

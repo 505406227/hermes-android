@@ -287,4 +287,42 @@ class TaskRecoveryTest {
             assertTrue(result is RetryExecutionOutcome.Invalidated)
             assertEquals(0, writes)
         }
+
+    @Test fun inspectPartialResultsDismissesOnlyWhenCheckStarts() {
+        var inspectAttempts = 0
+        var dismissCount = 0
+
+        fun dispatch(started: Boolean) {
+            dispatchParityErrorRecoveryAction(
+                action = ErrorRecoveryAction(ErrorRecoveryActionKind.INSPECT_PARTIAL_RESULTS),
+                armedTask = null,
+                onDismiss = { dismissCount++ },
+                onRetryInPlace = {},
+                onArmRetryAfter = {},
+                onCancelArmedRetry = {},
+                onRestoreDraft = {},
+                onInspectPartialResults = {
+                    inspectAttempts++
+                    started
+                },
+                onCompactContext = {},
+                onOpenRoute = {},
+                onReconnectServer = {},
+                onSwitchServer = {},
+                onNewChat = {},
+                onSessionModel = {},
+            )
+        }
+
+        // Check could not start (e.g., placeholder SID / unassigned bot / revoked profile): keep error card open.
+        dispatch(started = false)
+        assertEquals(1, inspectAttempts)
+        assertEquals(0, dismissCount)
+
+        // Check started: dismiss once.
+        inspectAttempts = 0
+        dispatch(started = true)
+        assertEquals(1, inspectAttempts)
+        assertEquals(1, dismissCount)
+    }
 }

@@ -13,5 +13,19 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity
+            android:name="app.hermes.android.ReplyFillSyntheticTargetActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="Hermes Reply Fill Probe"
+            android:launchMode="singleTask"
+            android:taskAffinity="app.hermes.android.debug.test.reply_fill_probe"
+            android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar"
+            android:windowSoftInputMode="stateAlwaysHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
     </application>
 </manifest>
