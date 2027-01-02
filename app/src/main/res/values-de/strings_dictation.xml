@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dictation_access">Mikrofonzugriff für die Spracheingabe</string>
+    <string name="dictation_explanation">Dein Smartphone wandelt Sprache in einen Entwurf um. Du kannst stattdessen auch weitertippen.</string>
+    <string name="dictation_live">Der gewählte Assistent transkribiert dein Audio während des Sprechens. Abbrechen stoppt die Übertragung. Bereits gesendetes Audio kann nicht zurückgeholt werden.</string>
+    <string name="dictation_upload">Nach Ende der Aufnahme erhält der gewählte Assistent das Audio zur Transkription. Brich ab, um den Upload zu verhindern.</string>
+    <string name="dictation_auto_send">Das Transkript wird automatisch gesendet. Falls ein Entwurf vorhanden ist, wird es stattdessen dort angefügt.</string>
+    <string name="dictation_draft">Der Text wird in deinen Entwurf eingefügt. Du entscheidest, wann er gesendet wird.</string>
+    <string name="dictation_later">Nicht jetzt</string>
+    <string name="dictation_allow">Mikrofonzugriff erlauben</string>
+    <string name="dictation_settings_help">Du kannst den Mikrofonzugriff unter „Berechtigungen“ erlauben. Tippe nach der Rückkehr auf das Mikrofon, um zu starten, oder tippe einfach weiter.</string>
+    <string name="dictation_open_settings">App-Einstellungen öffnen</string>
+    <string name="dictation_denied">Der Mikrofonzugriff ist deaktiviert. Tippe weiter oder tippe auf das Mikrofon für Optionen.</string>
+    <string name="dictation_ready">Mikrofonzugriff erlaubt. Tippe auf das Mikrofon, um zu diktieren.</string>
+    <string name="dictation_settings_unavailable">App-Einstellungen konnten nicht geöffnet werden. Suche in den Systemeinstellungen nach Hermes Android und prüfe das Mikrofon unter „Berechtigungen“.</string>
+</resources>

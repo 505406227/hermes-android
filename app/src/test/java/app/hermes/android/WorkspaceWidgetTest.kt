@@ -149,6 +149,12 @@ class WorkspaceWidgetTest {
                 Triple("values-en/strings.xml", "en", setOf("one", "other")),
                 Triple("values-b+zh+Hans/workspace_widget.xml", "zh", setOf("other")),
                 Triple("values-ar/strings.xml", "ar", setOf("zero", "one", "two", "few", "many", "other")),
+                Triple("values-de/workspace_widget.xml", "de", setOf("one", "other")),
+                Triple("values-es/workspace_widget.xml", "es", setOf("one", "many", "other")),
+                Triple("values-fr/workspace_widget.xml", "fr", setOf("one", "many", "other")),
+                Triple("values-ja/workspace_widget.xml", "ja", setOf("other")),
+                Triple("values-ko/workspace_widget.xml", "ko", setOf("other")),
+                Triple("values-pt-rBR/workspace_widget.xml", "pt-rBR", setOf("one", "many", "other")),
             )
         val requiredStrings =
             listOf(
@@ -163,6 +169,7 @@ class WorkspaceWidgetTest {
             )
         for ((rel, lang, expectedQuantities) in files) {
             val file = File(resDir, rel)
+            assertTrue("Missing $rel", file.isFile)
             val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
             val stringMap =
                 buildMap {
@@ -175,7 +182,7 @@ class WorkspaceWidgetTest {
             for (key in requiredStrings) {
                 val value = stringMap[key]
                 assertTrue("Missing $key in $rel", !value.isNullOrBlank())
-                if (lang != "zh") {
+                if (lang != "zh" && lang != "ja") {
                     assertFalse("Han leak in $rel:$key=$value", value.orEmpty().any { it in '一'..'龥' })
                 }
             }
@@ -204,14 +211,30 @@ class WorkspaceWidgetTest {
                 }
             }
             assertEquals("Plural quantities in $rel", expectedQuantities, quantities?.keys)
-            val otherText = requireNotNull(quantities?.get("other"))
+            val quantityMap = requireNotNull(quantities)
+            val otherText = requireNotNull(quantityMap["other"])
             assertTrue("Missing %1\$d in $rel other plural", "%1\$d" in otherText)
-            if (lang != "zh") {
-                quantities?.values?.forEach { text ->
-                    assertFalse("Han leak in $rel plural=$text", text.any { it in '一'..'龥' })
+            for ((qty, text) in quantityMap) {
+                assertTrue("Empty plural $rel[$qty]", text.isNotBlank())
+                if (lang != "ar") {
+                    assertTrue("Missing %1\$d in $rel[$qty]", "%1\$d" in text)
+                }
+                if (lang != "zh" && lang != "ja") {
+                    assertFalse("Han leak in $rel plural[$qty]=$text", text.any { it in '一'..'龥' })
                 }
             }
             assertTrue("Missing 7 in $rel other plural", "7" in String.format(Locale.ROOT, otherText, 7))
+            if (lang != "ar") {
+                quantityMap["one"]?.let { oneText ->
+                    assertTrue("Missing 1 in $rel one plural", "1" in String.format(Locale.ROOT, oneText, 1))
+                }
+                quantityMap["many"]?.let { manyText ->
+                    assertTrue(
+                        "Missing 1000000 in $rel many plural",
+                        "1000000" in String.format(Locale.ROOT, manyText, 1_000_000),
+                    )
+                }
+            }
         }
     }
 }

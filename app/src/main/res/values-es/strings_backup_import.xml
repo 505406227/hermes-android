@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_import_title">¿Restaurar una copia de seguridad?</string>
+    <string name="backup_import_action">Restaurar copia</string>
+    <string name="backup_import_confirm">Elegir ZIP y restaurar</string>
+    <string name="backup_import_status">Comprobar estado de la restauración</string>
+    <string name="backup_import_scope">Restaurar en la carpeta de datos de %2$s en %1$s.\n\nLos archivos coincidentes sobrescribirán los ajustes, habilidades, recuerdos y chats. También afectará a otros asistentes y carpetas de memoria independientes incluidos en la copia. Los ajustes del equipo no se conservan por separado. Los canales de mensajería y las tareas programadas no se pausan automáticamente. Haz primero una copia de seguridad de tus datos.</string>
+    <string name="backup_import_expired">El destino o el acceso han cambiado. Vuelve a abrir Copia de seguridad y restauración.</string>
+    <string name="backup_import_picker_unavailable">Este dispositivo no pudo abrir el selector de archivos.</string>
+    <string name="backup_import_memory">El archivo es demasiado grande o no hay suficiente memoria. Libera memoria o elige una copia más pequeña. No se subió nada.</string>
+    <string name="backup_import_unreadable">No se pudo leer el archivo seleccionado. Comprueba el acceso y vuelve a elegirlo. No se subió nada.</string>
+    <string name="backup_import_refused">Solicitud de restauración rechazada. Comprueba el archivo ZIP, el destino y el acceso.</string>
+    <string name="backup_import_unconfirmed">Se desconoce el resultado de la restauración. Comprueba la tarea original antes de volver a subir el archivo.</string>
+    <string name="backup_import_done">Copia de seguridad restaurada.</string>
+    <string name="backup_import_running">Restaurando en segundo plano. Vuelve a comprobar el progreso más tarde.</string>
+    <string name="backup_import_failed">La restauración falló con el código de salida %1$d.</string>
+    <string name="backup_import_incomplete">La restauración quedó incompleta o se interrumpió. Comprueba la tarea original.</string>
+</resources>

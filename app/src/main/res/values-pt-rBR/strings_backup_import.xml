@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_import_title">Restaurar um backup?</string>
+    <string name="backup_import_action">Restaurar backup</string>
+    <string name="backup_import_confirm">Escolher ZIP e restaurar</string>
+    <string name="backup_import_status">Verificar status da restauração</string>
+    <string name="backup_import_scope">Restaurar na pasta de dados de %2$s em %1$s.\n\nOs arquivos correspondentes substituirão configurações, habilidades, memórias e conversas. Outros assistentes e pastas de memória separadas no backup também serão afetados. As configurações do host não são preservadas separadamente. Os canais de mensagens e as tarefas agendadas não são pausados automaticamente. Faça backup dos seus dados primeiro.</string>
+    <string name="backup_import_expired">O destino ou o acesso mudou. Reabra Backup e restauração.</string>
+    <string name="backup_import_picker_unavailable">Este dispositivo não conseguiu abrir o seletor de arquivos.</string>
+    <string name="backup_import_memory">O arquivo é muito grande ou não há memória suficiente. Libere memória ou escolha um backup menor. Nada foi enviado.</string>
+    <string name="backup_import_unreadable">Não foi possível ler o arquivo selecionado. Confira o acesso e escolha o arquivo novamente. Nada foi enviado.</string>
+    <string name="backup_import_refused">Solicitação de restauração recusada. Confira o arquivo ZIP, o destino e o acesso.</string>
+    <string name="backup_import_unconfirmed">O resultado da restauração é desconhecido. Confira a tarefa original antes de enviar novamente.</string>
+    <string name="backup_import_done">Backup restaurado.</string>
+    <string name="backup_import_running">Restaurando em segundo plano. Confira o andamento mais tarde.</string>
+    <string name="backup_import_failed">A restauração falhou com o código de saída %1$d.</string>
+    <string name="backup_import_incomplete">Restauração incompleta ou interrompida. Confira a tarefa original.</string>
+</resources>

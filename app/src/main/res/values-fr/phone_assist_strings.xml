@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="phone_assist_label">Hermes Android · Assistance téléphone</string>
+    <string name="phone_assist_description">Lorsque « Contrôle du téléphone » est activé et autorisé, l’assistant choisi peut lire du texte et des captures d’écran à la demande dans les applications au premier plan que vous autorisez. Les images capturées uniquement pour les contrôles de sécurité restent sur l’appareil ; les captures demandées sont envoyées à l’assistant choisi. Les autorisations de consultation, d’action et de saisie sont accordées séparément. Vous pouvez aussi extraire du texte séparément. Mettez en pause ou arrêtez depuis la notification. Fermer la bulle n’arrête pas le contrôle. En pause, vous pouvez aussi reprendre ou arrêter depuis la bulle lorsqu’elle identifie la cible. Le contrôle s’arrête automatiquement au verrouillage de l’écran ; si une autorisation autonome reste active, valide et n’a pas été arrêtée manuellement, il peut reprendre après le déverrouillage.</string>
+</resources>

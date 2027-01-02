@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="phone_assist_label">Hermes Android · Assistência do celular</string>
+    <string name="phone_assist_description">Quando o “Controle do celular” estiver ativado e autorizado, o assistente escolhido poderá ler textos e capturas de tela sob demanda nos aplicativos em primeiro plano que você permitir. Os quadros capturados apenas para verificações de segurança ficam no dispositivo; as capturas solicitadas são enviadas ao assistente escolhido. Os escopos de visualização, ação e digitação são autorizados separadamente. Você também pode extrair texto separadamente. Pause ou encerre pela notificação. Dispensar o balão não interrompe o controle. Enquanto estiver pausado, você também pode retomar ou encerrar pelo balão quando ele identificar o destino. O controle para automaticamente quando a tela é bloqueada; se uma permissão autônoma continuar ativada, válida e não tiver sido interrompida manualmente, ele poderá ser retomado após o desbloqueio.</string>
+</resources>

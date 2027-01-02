@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="phone_assist_label">Hermes Android · Assistenz</string>
+    <string name="phone_assist_description">Wenn „Smartphonesteuerung“ aktiviert und freigegeben ist, kann dein gewählter Assistent bei Bedarf Text und Bildschirmaufnahmen aus freigegebenen Apps im Vordergrund lesen. Bilder, die nur für Sicherheitsprüfungen erstellt werden, bleiben auf dem Gerät; angeforderte Aufnahmen werden an den gewählten Assistenten gesendet. Die Bereiche Ansehen, Bedienen und Tippen werden getrennt freigegeben. Du kannst Text auch separat auslesen. Pausieren oder beenden kannst du über die Benachrichtigung. Das Schließen der Sprechblase stoppt die Steuerung nicht. Während sie pausiert ist, kannst du sie auch über die Sprechblase fortsetzen oder beenden, sobald diese das Ziel erkennt. Die Steuerung stoppt automatisch, wenn der Bildschirm gesperrt wird; bleibt eine autonome Freigabe aktiviert, gültig und nicht manuell gestoppt, kann sie nach dem Entsperren fortgesetzt werden.</string>
+</resources>

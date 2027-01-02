@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dictation_access">Accès au micro pour la dictée</string>
+    <string name="dictation_explanation">Votre téléphone convertira votre voix en brouillon. Vous pouvez aussi continuer à écrire.</string>
+    <string name="dictation_live">L’assistant sélectionné transcrit votre audio pendant que vous parlez. Annuler arrête le flux. L’audio déjà envoyé ne peut pas être rappelé.</string>
+    <string name="dictation_upload">À la fin de l’enregistrement, l’assistant sélectionné reçoit l’audio pour le transcrire. Annulez pour empêcher l’envoi.</string>
+    <string name="dictation_auto_send">La transcription sera envoyée automatiquement. Si vous avez un brouillon, elle y sera ajoutée à la place.</string>
+    <string name="dictation_draft">Le texte est ajouté à votre brouillon. Vous décidez quand l’envoyer.</string>
+    <string name="dictation_later">Plus tard</string>
+    <string name="dictation_allow">Autoriser l’accès au micro</string>
+    <string name="dictation_settings_help">Vous pouvez autoriser l’accès au micro dans Autorisations. De retour dans l’application, touchez le micro pour commencer ou continuez à écrire.</string>
+    <string name="dictation_open_settings">Ouvrir les paramètres de l’application</string>
+    <string name="dictation_denied">L’accès au micro est désactivé. Continuez à écrire ou touchez le micro pour voir les options.</string>
+    <string name="dictation_ready">Accès au micro autorisé. Touchez le micro pour dicter.</string>
+    <string name="dictation_settings_unavailable">Impossible d’ouvrir les paramètres de l’application. Dans les paramètres système, trouvez Hermes Android et vérifiez le micro dans Autorisations.</string>
+</resources>

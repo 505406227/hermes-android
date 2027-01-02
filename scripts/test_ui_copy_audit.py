@@ -175,19 +175,35 @@ class UiCopyAuditXmlLayoutTest(unittest.TestCase):
     RES = REPO_ROOT / "app/src/main/res"
     BASE_FILES = (
         "strings.xml",
-        "strings_backup_import.xml",
-        "strings_dictation.xml",
-        "strings_parity.xml",
         "phone_assist_strings.xml",
         "workspace_widget.xml",
+        "strings_parity.xml",
+        "strings_composer.xml",
+        "strings_transcript.xml",
+        "strings_backup_import.xml",
+        "strings_dictation.xml",
     )
-    PARTIAL_DIRS = {
-        "values-ja": 444,
-        "values-ko": 384,
-        "values-de": 384,
-        "values-fr": 384,
-        "values-es": 384,
-        "values-pt-rBR": 384,
+    COMPLETED_LOCALE_DIRS = (
+        "values-de",
+        "values-es",
+        "values-fr",
+        "values-ja",
+        "values-ko",
+        "values-pt-rBR",
+    )
+    PER_FILE_OVERLAY_DIRS = ("values-b+zh+Hans", *COMPLETED_LOCALE_DIRS)
+    AGGREGATED_OVERLAY_DIRS = ("values-en", "values-ar")
+    EXPECTED_PLURAL_CATEGORIES = {
+        "values": {"one", "other"},
+        "values-en": {"one", "other"},
+        "values-b+zh+Hans": {"other"},
+        "values-ar": {"zero", "one", "two", "few", "many", "other"},
+        "values-de": {"one", "other"},
+        "values-es": {"one", "many", "other"},
+        "values-fr": {"one", "many", "other"},
+        "values-ja": {"other"},
+        "values-ko": {"other"},
+        "values-pt-rBR": {"one", "many", "other"},
     }
 
     def _read_strings(self, path: Path) -> dict[str, str]:
@@ -201,6 +217,23 @@ class UiCopyAuditXmlLayoutTest(unittest.TestCase):
 
         root = ET.parse(path).getroot()
         return {elem.attrib["name"] for elem in root.findall("string") if elem.attrib.get("translatable") != "false"}
+
+    def _read_plurals(self, path: Path) -> dict[str, dict[str, str]]:
+        import xml.etree.ElementTree as ET
+
+        root = ET.parse(path).getroot()
+        return {
+            elem.attrib["name"]: {item.attrib["quantity"]: "".join(item.itertext()) for item in elem.findall("item")}
+            for elem in root.findall("plurals")
+        }
+
+    def _assert_no_missing_translation_ignore(self, path: Path) -> None:
+        import xml.etree.ElementTree as ET
+
+        root = ET.parse(path).getroot()
+        for elem in root.iter():
+            ignore_attr = elem.attrib.get("{http://schemas.android.com/tools}ignore", "")
+            self.assertNotIn("MissingTranslation", ignore_attr, f"Unexpected tools:ignore in {path}")
 
     def _placeholder_multiset(self, text: str) -> list[str]:
         import re
@@ -234,8 +267,8 @@ class UiCopyAuditXmlLayoutTest(unittest.TestCase):
             en_all.update(self._read_strings(f))
         for f in sorted((self.RES / "values-ar").glob("*.xml")):
             ar_all.update(self._read_strings(f))
-        self.assertTrue(en_translatable.issubset(en_all.keys()), f"values-en missing: {en_translatable - en_all.keys()}")
-        self.assertTrue(en_translatable.issubset(ar_all.keys()), f"values-ar missing: {en_translatable - ar_all.keys()}")
+        self.assertEqual(en_translatable, set(en_all.keys()), f"values-en mismatch: {en_translatable ^ en_all.keys()}")
+        self.assertEqual(en_translatable, set(ar_all.keys()), f"values-ar mismatch: {en_translatable ^ ar_all.keys()}")
         en_parity = self._read_strings(self.RES / "values/strings_parity.xml")
         zh_parity = self._read_strings(self.RES / "values-b+zh+Hans/strings_parity.xml")
         self.assertEqual(len([k for k in en_parity if k.startswith("parity_")]), 813)
@@ -252,33 +285,90 @@ class UiCopyAuditXmlLayoutTest(unittest.TestCase):
                 f"Placeholder mismatch for {key}",
             )
 
-    def test_partial_locale_xmls_root_ignore_attr_counts_and_han_policy(self):
+    def test_all_locale_xmls_full_parity_no_missing_translation_and_han_policy(self):
         import re
-        import xml.etree.ElementTree as ET
 
         han_re = re.compile(r"[\u4e00-\u9fff]")
+        en_default_all: dict[str, str] = {}
+        en_translatable_by_file: dict[str, set[str]] = {}
+        for fname in self.BASE_FILES:
+            en_path = self.RES / "values" / fname
+            en_default_all.update(self._read_strings(en_path))
+            en_translatable_by_file[fname] = self._read_translatable_keys(en_path)
+        en_translatable = set().union(*en_translatable_by_file.values())
+
         en_parity = self._read_strings(self.RES / "values/strings_parity.xml")
         ar_parity = self._read_strings(self.RES / "values-ar/strings_parity.xml")
         self.assertEqual(len([k for k in ar_parity if k.startswith("parity_")]), 813)
         self.assertEqual({k for k in ar_parity if not k.startswith("parity_")}, {"workspace_folder_not_updated"})
         self.assertEqual(set(ar_parity.keys()), set(en_parity.keys()))
         self.assertEqual((self.RES / "values-ar/strings_parity.xml").read_text(encoding="utf-8").count("\u200e"), 2)
-        total = len(en_parity) + len(self._read_strings(self.RES / "values-b+zh+Hans/strings_parity.xml")) + len(ar_parity)
-        for dirname, expected_count in self.PARTIAL_DIRS.items():
-            path = self.RES / dirname / "strings_parity.xml"
-            self.assertTrue(path.is_file(), f"Missing {path}")
-            root = ET.parse(path).getroot()
-            self.assertEqual(root.attrib.get("{http://schemas.android.com/tools}ignore"), "MissingTranslation")
-            entries = self._read_strings(path)
-            self.assertEqual(len(entries), expected_count, f"{dirname} count mismatch")
-            self.assertTrue(set(entries).issubset(en_parity.keys()))
-            for key, val in entries.items():
-                self.assertEqual(self._placeholder_multiset(en_parity[key]), self._placeholder_multiset(val))
-                if dirname != "values-ja":
-                    self.assertIsNone(han_re.search(val), f"Unexpected Han in {dirname}:{key}: {val!r}")
-            total += len(entries)
-        expected_total = len(en_parity) * 3 + sum(self.PARTIAL_DIRS.values())
-        self.assertEqual(total, expected_total)
+
+        parity_total = 0
+        all_files_total = 0
+        for dirname in self.AGGREGATED_OVERLAY_DIRS:
+            dir_strings: dict[str, str] = {}
+            dir_plurals: dict[str, dict[str, str]] = {}
+            for path in sorted((self.RES / dirname).glob("*.xml")):
+                self._assert_no_missing_translation_ignore(path)
+                dir_strings.update(self._read_strings(path))
+                dir_plurals.update(self._read_plurals(path))
+            self.assertEqual(en_translatable, set(dir_strings.keys()), f"{dirname} aggregated key mismatch")
+            for key, val in dir_strings.items():
+                self.assertEqual(
+                    self._placeholder_multiset(en_default_all[key]),
+                    self._placeholder_multiset(val),
+                    f"Placeholder mismatch in {dirname}:{key}",
+                )
+                self.assertIsNone(han_re.search(val), f"Unexpected Han in {dirname}:{key}: {val!r}")
+            self.assertEqual(
+                self.EXPECTED_PLURAL_CATEGORIES[dirname],
+                set(dir_plurals["workspace_widget_messages_unread"].keys()),
+            )
+            parity_total += len(self._read_strings(self.RES / dirname / "strings_parity.xml"))
+            all_files_total += len(dir_strings)
+
+        for dirname in self.PER_FILE_OVERLAY_DIRS:
+            dir_total = 0
+            for fname in self.BASE_FILES:
+                path = self.RES / dirname / fname
+                self.assertTrue(path.is_file(), f"Missing {path}")
+                self._assert_no_missing_translation_ignore(path)
+                entries = self._read_strings(path)
+                self.assertEqual(
+                    en_translatable_by_file[fname],
+                    set(entries.keys()),
+                    f"{dirname}/{fname} key parity mismatch",
+                )
+                for key, val in entries.items():
+                    self.assertEqual(
+                        self._placeholder_multiset(en_default_all[key]),
+                        self._placeholder_multiset(val),
+                        f"Placeholder mismatch in {dirname}/{fname}:{key}",
+                    )
+                    if dirname not in ("values-b+zh+Hans", "values-ja"):
+                        self.assertIsNone(han_re.search(val), f"Unexpected Han in {dirname}/{fname}:{key}: {val!r}")
+                dir_total += len(entries)
+            widget_plurals = self._read_plurals(self.RES / dirname / "workspace_widget.xml")
+            self.assertEqual(
+                self.EXPECTED_PLURAL_CATEGORIES[dirname],
+                set(widget_plurals["workspace_widget_messages_unread"].keys()),
+                f"{dirname} plural categories mismatch",
+            )
+            for qty, text in widget_plurals["workspace_widget_messages_unread"].items():
+                self.assertTrue(text.strip(), f"Empty plural {dirname} [{qty}]")
+                if dirname not in ("values-b+zh+Hans", "values-ja"):
+                    self.assertIsNone(han_re.search(text), f"Unexpected Han in {dirname} plural [{qty}]: {text!r}")
+            parity_total += len(self._read_strings(self.RES / dirname / "strings_parity.xml"))
+            all_files_total += dir_total
+
+        default_plurals = self._read_plurals(self.RES / "values/workspace_widget.xml")
+        self.assertEqual(
+            self.EXPECTED_PLURAL_CATEGORIES["values"],
+            set(default_plurals["workspace_widget_messages_unread"].keys()),
+        )
+        self.assertEqual(parity_total, len(en_parity) * 9)
+        self.assertEqual(all_files_total, len(en_translatable) * 9)
 
     def test_zh_hans_uses_zh_pattern_and_values_uses_en_pattern(self):
         with TemporaryDirectory() as tmp:
@@ -298,7 +388,7 @@ class UiCopyAuditXmlLayoutTest(unittest.TestCase):
 
     def test_audit_scans_all_ten_values_dirs(self):
         dir_names = {d.name for d in audit.XML_DIRS}
-        expected = {"values", "values-b+zh+Hans", "values-en", "values-ar", *self.PARTIAL_DIRS.keys()}
+        expected = {"values", "values-b+zh+Hans", "values-en", "values-ar", *self.COMPLETED_LOCALE_DIRS}
         self.assertEqual(dir_names, expected)
         self.assertNotIn("AppStrings.kt", audit.SKIP_KT_FILES)
 

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dictation_access">音声入力のためのマイクアクセス</string>
+    <string name="dictation_explanation">この端末で音声を下書きのテキストに変換します。そのまま文字入力を続けることもできます。</string>
+    <string name="dictation_live">選択した Bot が話した音声をリアルタイムで文字起こしします。キャンセルすると送信を停止します。すでに送信済みの音声は取り消せません。</string>
+    <string name="dictation_upload">録音が終わると、選択した Bot に音声が送信されて文字起こしされます。キャンセルするとアップロードされません。</string>
+    <string name="dictation_auto_send">文字起こしされた内容は自動的に送信されます。下書きがある場合は、送信せず下書きに追加されます。</string>
+    <string name="dictation_draft">テキストは下書きに入ります。いつ送信するかは自分で決められます。</string>
+    <string name="dictation_later">後で</string>
+    <string name="dictation_allow">マイクアクセスを許可</string>
+    <string name="dictation_settings_help">「権限」からマイクアクセスを許可できます。戻ったらマイクをタップして開始するか、文字入力を続けてください。</string>
+    <string name="dictation_open_settings">アプリの設定を開く</string>
+    <string name="dictation_denied">マイクアクセスがオフになっています。文字入力を続けるか、マイクをタップして設定方法を確認してください。</string>
+    <string name="dictation_ready">マイクアクセスが許可されました。マイクをタップすると音声入力できます。</string>
+    <string name="dictation_settings_unavailable">アプリの設定を開けません。システム設定で Hermes Android を探し、「権限」のマイク設定を確認してください。</string>
+</resources>

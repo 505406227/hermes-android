@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="phone_assist_label">Hermes Android · Asistencia del teléfono</string>
+    <string name="phone_assist_description">Cuando «Control del teléfono» está activado y autorizado, el asistente que elijas puede leer texto y capturas de pantalla bajo demanda en las aplicaciones en primer plano que permitas. Los fotogramas capturados solo para comprobaciones de seguridad permanecen en el dispositivo; las capturas solicitadas se envían al asistente elegido. Los alcances para ver, actuar y escribir se autorizan por separado. También puedes extraer texto por separado. Pausa o finaliza desde la notificación. Descartar la burbuja no detiene el control. Mientras esté en pausa, también puedes reanudar o finalizar desde la burbuja cuando identifique el destino. El control se detiene automáticamente al bloquear la pantalla; si un permiso autónomo sigue activado, válido y no se ha detenido manualmente, puede reanudarse tras desbloquear.</string>
+</resources>

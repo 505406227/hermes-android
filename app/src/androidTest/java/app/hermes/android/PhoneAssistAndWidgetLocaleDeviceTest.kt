@@ -4,6 +4,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -35,9 +36,59 @@ class PhoneAssistAndWidgetLocaleDeviceTest {
         assertFalse(ar.contains("لصق الردود"))
         assertTrue(ar.contains("الإشعار") && ar.contains("إغلاق الفقاعة") && ar.contains("قفل الشاشة"))
 
-        // Partial locale (JA) falls back to English default values/phone_assist_strings.xml.
-        val jaFallback = ctx.forHermesLocale(HermesLocale.JA).getString(R.string.phone_assist_description)
-        assertEquals(en, jaFallback)
+        val localizedChecks =
+            listOf(
+                Triple(
+                    HermesLocale.DE,
+                    listOf("Benachrichtigung", "Schließen der Sprechblase", "gesperrt"),
+                    listOf("Live-Hilfe", "selbst einen Bereich auswählen", "Antworten einfügen"),
+                ),
+                Triple(
+                    HermesLocale.ES,
+                    listOf("notificación", "Descartar la burbuja", "bloquear la pantalla"),
+                    listOf("asistencia en vivo", "selecciona una región", "pegar respuestas"),
+                ),
+                Triple(
+                    HermesLocale.FR,
+                    listOf("notification", "Fermer la bulle", "verrouillage de l’écran"),
+                    listOf("assistance en direct", "sélectionnez une zone", "coller des réponses"),
+                ),
+                Triple(
+                    HermesLocale.JA,
+                    listOf("通知", "バブルを閉じても", "ロック"),
+                    listOf("ライブアシスト", "自分で範囲を選択", "返信を貼り付け"),
+                ),
+                Triple(
+                    HermesLocale.KO,
+                    listOf("알림", "말풍선을 닫아도", "잠기면"),
+                    listOf("실시간 지원", "직접 영역을 선택", "답변 붙여넣기"),
+                ),
+                Triple(
+                    HermesLocale.PT_BR,
+                    listOf("notificação", "Dispensar o balão", "bloqueada"),
+                    listOf("assistência ao vivo", "selecione uma região", "colar respostas"),
+                ),
+            )
+        for ((locale, requiredPhrases, retiredPhrases) in localizedChecks) {
+            val localized = ctx.forHermesLocale(locale).getString(R.string.phone_assist_description)
+            assertTrue("$locale phone_assist_description blank", localized.isNotBlank())
+            assertNotEquals("$locale phone_assist_description fell back to EN", en, localized)
+            if (locale != HermesLocale.JA) {
+                assertFalse(
+                    "$locale phone_assist_description leaked Han: $localized",
+                    localized.codePoints().anyMatch { Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN },
+                )
+            }
+            for (phrase in requiredPhrases) {
+                assertTrue("$locale phone_assist_description missing '$phrase': $localized", localized.contains(phrase))
+            }
+            for (phrase in retiredPhrases) {
+                assertFalse(
+                    "$locale phone_assist_description retained retired claim '$phrase': $localized",
+                    localized.contains(phrase, ignoreCase = true),
+                )
+            }
+        }
     }
 
     @Test

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reply_fill_other_app">다른 앱에 입력</string>
+    <string name="reply_fill_source_changed">이 답변 또는 권한이 변경되었습니다. 다시 열어 입력해 주세요.</string>
+</resources>

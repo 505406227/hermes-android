@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_import_title">Sicherung wiederherstellen?</string>
+    <string name="backup_import_action">Sicherung wiederherstellen</string>
+    <string name="backup_import_confirm">ZIP wählen und wiederherstellen</string>
+    <string name="backup_import_status">Wiederherstellungsstatus prüfen</string>
+    <string name="backup_import_scope">In den Datenordner für %2$s auf %1$s wiederherstellen.\n\nGleichnamige Dateien überschreiben Einstellungen, Skills, Erinnerungen und Chats. Auch andere Assistenten und separate Speicherordner in der Sicherung sind betroffen. Host-Einstellungen bleiben nicht separat erhalten. Nachrichtenkanäle und geplante Aufgaben werden nicht automatisch pausiert. Sichere deine Daten vorher.</string>
+    <string name="backup_import_expired">Ziel oder Zugriff hat sich geändert. Öffne „Sicherung und Wiederherstellung“ erneut.</string>
+    <string name="backup_import_picker_unavailable">Dieses Gerät konnte die Dateiauswahl nicht öffnen.</string>
+    <string name="backup_import_memory">Die Datei ist zu groß oder es ist nicht genügend Speicher frei. Gib Speicher frei oder wähle eine kleinere Sicherung. Es wurde nichts hochgeladen.</string>
+    <string name="backup_import_unreadable">Die ausgewählte Datei konnte nicht gelesen werden. Prüfe den Zugriff und wähle die Datei erneut. Es wurde nichts hochgeladen.</string>
+    <string name="backup_import_refused">Wiederherstellungsanfrage abgelehnt. Prüfe ZIP-Datei, Ziel und Zugriff.</string>
+    <string name="backup_import_unconfirmed">Das Ergebnis der Wiederherstellung ist unklar. Prüfe die ursprüngliche Aufgabe vor einem erneuten Upload.</string>
+    <string name="backup_import_done">Sicherung wiederhergestellt.</string>
+    <string name="backup_import_running">Wird im Hintergrund wiederhergestellt. Prüfe den Fortschritt später erneut.</string>
+    <string name="backup_import_failed">Wiederherstellung fehlgeschlagen (Exit-Code %1$d).</string>
+    <string name="backup_import_incomplete">Wiederherstellung unvollständig oder unterbrochen. Prüfe die ursprüngliche Aufgabe.</string>
+</resources>

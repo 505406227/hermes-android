@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reply_fill_other_app">Remplir dans une autre application</string>
+    <string name="reply_fill_source_changed">Cette réponse ou son autorisation a changé. Rouvrez-la pour remplir.</string>
+</resources>

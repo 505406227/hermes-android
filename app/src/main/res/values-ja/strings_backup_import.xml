@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_import_title">バックアップを復元しますか？</string>
+    <string name="backup_import_action">バックアップを復元</string>
+    <string name="backup_import_confirm">ZIP を選択して復元</string>
+    <string name="backup_import_status">復元の状態を確認</string>
+    <string name="backup_import_scope">%1$s 上の %2$s のデータフォルダに復元します。\n\n同名のファイルは設定、スキル、メモリ、チャットを上書きします。バックアップ内のほかの Bot や別のメモリフォルダにも影響します。ホスト設定は個別には保持されません。メッセージチャンネルと定期タスクは自動では一時停止されません。先にデータをバックアップしてください。</string>
+    <string name="backup_import_expired">復元先またはアクセス権が変更されました。「バックアップと復元」を開き直してください。</string>
+    <string name="backup_import_picker_unavailable">この端末ではファイル選択画面を開けませんでした。</string>
+    <string name="backup_import_memory">ファイルが大きすぎるか、メモリが不足しています。メモリを空けるか、より小さいバックアップを選択してください。何もアップロードされていません。</string>
+    <string name="backup_import_unreadable">選択したファイルを読み取れませんでした。アクセス権を確認して、ファイルを選び直してください。何もアップロードされていません。</string>
+    <string name="backup_import_refused">復元リクエストが拒否されました。ZIP ファイル、復元先、アクセス権を確認してください。</string>
+    <string name="backup_import_unconfirmed">復元の結果を確認できませんでした。もう一度アップロードする前に、元のタスクを確認してください。</string>
+    <string name="backup_import_done">バックアップを復元しました。</string>
+    <string name="backup_import_running">バックグラウンドで復元しています。しばらくしてから進捗を再確認してください。</string>
+    <string name="backup_import_failed">復元に失敗しました（終了コード %1$d）。</string>
+    <string name="backup_import_incomplete">復元が完了していないか中断されました。元のタスクを確認してください。</string>
+</resources>

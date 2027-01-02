@@ -98,6 +98,18 @@ class TakeoverLocalizationTest {
             "health.log",
         )
 
+    private val completedNonEnLocales =
+        listOf(
+            HermesLocale.DE,
+            HermesLocale.ES,
+            HermesLocale.FR,
+            HermesLocale.JA,
+            HermesLocale.KO,
+            HermesLocale.PT_BR,
+        )
+
+    private val frenchContactsCognate = HermesLocale.FR to R.string.parity_mobile_capability_contacts
+
     private fun containsHan(text: String): Boolean =
         text.codePoints().anyMatch {
             Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN
@@ -112,12 +124,16 @@ class TakeoverLocalizationTest {
             script == Character.UnicodeScript.HIRAGANA || script == Character.UnicodeScript.KATAKANA
         }
 
+    private fun containsKoreanHangul(text: String): Boolean =
+        text.codePoints().anyMatch {
+            Character.UnicodeScript.of(it) == Character.UnicodeScript.HANGUL
+        }
+
     @Test
-    fun guideNoticeStatusesAndPauseReasonsLocalizeAcrossZhEnArAndJa() {
+    fun guideNoticeStatusesAndPauseReasonsLocalizeAcrossAllNineLocales() {
         val zhCtx = TestXmlResources.contextFor(HermesLocale.ZH_CN)
         val enCtx = TestXmlResources.contextFor(HermesLocale.EN)
         val arCtx = TestXmlResources.contextFor(HermesLocale.AR)
-        val jaCtx = TestXmlResources.contextFor(HermesLocale.JA)
 
         assertEquals("已允许操作手机", GuideNoticeStatus.Ready.localizedTitle(zhCtx, HermesLocale.ZH_CN))
         assertEquals("正在查看屏幕", GuideNoticeStatus.Watching.localizedTitle(zhCtx, HermesLocale.ZH_CN))
@@ -132,25 +148,47 @@ class TakeoverLocalizationTest {
         for (status in GuideNoticeStatus.entries) {
             val en = status.localizedTitle(enCtx, HermesLocale.EN)
             val ar = status.localizedTitle(arCtx, HermesLocale.AR)
-            val ja = status.localizedTitle(jaCtx, HermesLocale.JA)
             assertTrue("EN $status must not contain Han: $en", !containsHan(en))
             assertTrue("AR $status must not contain Han: $ar", !containsHan(ar))
             assertTrue("AR $status must use Arabic script: $ar", containsArabic(ar))
-            assertNotEquals("JA $status must be localized rather than English fallback", en, ja)
-            assertTrue("JA $status must use Japanese script: $ja", containsJapaneseKana(ja))
+            for (locale in completedNonEnLocales) {
+                val localized = status.localizedTitle(TestXmlResources.contextFor(locale), locale)
+                assertTrue("$locale $status blank", localized.isNotBlank())
+                assertNotEquals("$locale $status must be localized rather than English fallback", en, localized)
+                if (locale != HermesLocale.JA) {
+                    assertFalse("$locale $status leaked Han: $localized", containsHan(localized))
+                }
+                if (locale == HermesLocale.JA) {
+                    assertTrue("JA $status must use Japanese script: $localized", containsJapaneseKana(localized))
+                }
+                if (locale == HermesLocale.KO) {
+                    assertTrue("KO $status must use Korean Hangul: $localized", containsKoreanHangul(localized))
+                }
+            }
         }
 
         for (reason in GuidePauseReason.entries) {
             val zh = reason.localizedLabel(zhCtx, HermesLocale.ZH_CN)
             val en = reason.localizedLabel(enCtx, HermesLocale.EN)
             val ar = reason.localizedLabel(arCtx, HermesLocale.AR)
-            val ja = reason.localizedLabel(jaCtx, HermesLocale.JA)
             assertTrue("ZH $reason blank", zh.isNotBlank())
             assertFalse("EN $reason leaked Han: $en", containsHan(en))
             assertFalse("AR $reason leaked Han: $ar", containsHan(ar))
             assertTrue("AR $reason must use Arabic script: $ar", containsArabic(ar))
-            assertNotEquals("JA $reason must be localized rather than English fallback", en, ja)
-            assertTrue("JA $reason must use Japanese script: $ja", containsJapaneseKana(ja))
+            for (locale in completedNonEnLocales) {
+                val localized = reason.localizedLabel(TestXmlResources.contextFor(locale), locale)
+                assertTrue("$locale $reason blank", localized.isNotBlank())
+                assertNotEquals("$locale $reason must be localized rather than English fallback", en, localized)
+                if (locale != HermesLocale.JA) {
+                    assertFalse("$locale $reason leaked Han: $localized", containsHan(localized))
+                }
+                if (locale == HermesLocale.JA) {
+                    assertTrue("JA $reason must use Japanese script: $localized", containsJapaneseKana(localized))
+                }
+                if (locale == HermesLocale.KO) {
+                    assertTrue("KO $reason must use Korean Hangul: $localized", containsKoreanHangul(localized))
+                }
+            }
         }
     }
 
@@ -187,6 +225,13 @@ class TakeoverLocalizationTest {
             for (resId in takeoverKeys) {
                 val text = TestXmlResources.getString(locale, resId)
                 assertTrue("$locale $resId must not be blank", text.isNotBlank())
+                if (locale in completedNonEnLocales) {
+                    assertNotEquals(
+                        "$locale $resId must be localized rather than English fallback",
+                        TestXmlResources.getString(HermesLocale.EN, resId),
+                        text,
+                    )
+                }
                 if (locale != HermesLocale.ZH_CN && locale != HermesLocale.JA) {
                     assertFalse("$locale $resId leaked Han: $text", containsHan(text))
                 }
@@ -196,6 +241,13 @@ class TakeoverLocalizationTest {
             }
             val done = TestXmlResources.getString(locale, R.string.parity_phone_assist_collect_done, 3)
             assertTrue("$locale PHONE_ASSIST_COLLECT_DONE missing formatted count: $done", done.contains("3") || done.contains("٣"))
+            if (locale in completedNonEnLocales) {
+                assertNotEquals(
+                    "$locale PHONE_ASSIST_COLLECT_DONE must be localized rather than English fallback",
+                    TestXmlResources.getString(HermesLocale.EN, R.string.parity_phone_assist_collect_done, 3),
+                    done,
+                )
+            }
             if (locale != HermesLocale.ZH_CN && locale != HermesLocale.JA) {
                 assertFalse("$locale PHONE_ASSIST_COLLECT_DONE leaked Han: $done", containsHan(done))
             }
@@ -218,8 +270,7 @@ class TakeoverLocalizationTest {
     }
 
     @Test
-    fun liveBannerKeysLocalizeAcrossZhEnArAndJaWithPlaceholdersReplaced() {
-        val localizedLocales = listOf(HermesLocale.ZH_CN, HermesLocale.EN, HermesLocale.AR, HermesLocale.JA)
+    fun liveBannerKeysLocalizeAcrossAllNineLocalesWithPlaceholdersReplaced() {
         for (locale in HermesLocale.explicitLocales) {
             for (resId in liveBannerKeys) {
                 val text = TestXmlResources.getString(locale, resId)
@@ -232,14 +283,17 @@ class TakeoverLocalizationTest {
                 }
             }
         }
-        for (resId in liveBannerKeys) {
-            assertNotEquals(
-                "JA $resId must be localized rather than English fallback",
-                TestXmlResources.getString(HermesLocale.EN, resId),
-                TestXmlResources.getString(HermesLocale.JA, resId),
-            )
+        for (locale in completedNonEnLocales) {
+            for (resId in liveBannerKeys) {
+                if ((locale to resId) == frenchContactsCognate) continue
+                assertNotEquals(
+                    "$locale $resId must be localized rather than English fallback",
+                    TestXmlResources.getString(HermesLocale.EN, resId),
+                    TestXmlResources.getString(locale, resId),
+                )
+            }
         }
-        for (locale in localizedLocales) {
+        for (locale in HermesLocale.explicitLocales) {
             val ctx = TestXmlResources.contextFor(locale)
             val capability = localizedCapabilityLabel(ctx, MobileCapability.CALENDAR, locale)
             val operation = localizedMobileOperation(ctx, "phone_calendar.list", locale)
@@ -264,39 +318,58 @@ class TakeoverLocalizationTest {
         val zhCtx = TestXmlResources.contextFor(HermesLocale.ZH_CN)
         val enCtx = TestXmlResources.contextFor(HermesLocale.EN)
         val arCtx = TestXmlResources.contextFor(HermesLocale.AR)
-        val jaCtx = TestXmlResources.contextFor(HermesLocale.JA)
         for (capability in MobileCapability.entries) {
             assertEquals(capability.label, localizedCapabilityLabel(zhCtx, capability, HermesLocale.ZH_CN))
             val en = localizedCapabilityLabel(enCtx, capability, HermesLocale.EN)
             val ar = localizedCapabilityLabel(arCtx, capability, HermesLocale.AR)
-            val ja = localizedCapabilityLabel(jaCtx, capability, HermesLocale.JA)
             assertTrue("EN $capability blank", en.isNotBlank())
             assertFalse("EN $capability leaked Han: $en", containsHan(en))
             assertFalse("AR $capability leaked Han: $ar", containsHan(ar))
             assertTrue("AR $capability must use Arabic script: $ar", containsArabic(ar))
-            assertNotEquals("JA $capability fell back to EN", en, ja)
+            for (locale in completedNonEnLocales) {
+                val localized = localizedCapabilityLabel(TestXmlResources.contextFor(locale), capability, locale)
+                assertTrue("$locale $capability blank", localized.isNotBlank())
+                if (locale != HermesLocale.JA) {
+                    assertFalse("$locale $capability leaked Han: $localized", containsHan(localized))
+                }
+                if (!(locale == HermesLocale.FR && capability == MobileCapability.CONTACTS)) {
+                    assertNotEquals("$locale $capability fell back to EN", en, localized)
+                }
+            }
         }
         for (status in MobileExecutionStatus.entries) {
             assertEquals(status.label, localizedExecutionStatusLabel(zhCtx, status, HermesLocale.ZH_CN))
             val en = localizedExecutionStatusLabel(enCtx, status, HermesLocale.EN)
             val ar = localizedExecutionStatusLabel(arCtx, status, HermesLocale.AR)
-            val ja = localizedExecutionStatusLabel(jaCtx, status, HermesLocale.JA)
             assertTrue("EN $status blank", en.isNotBlank())
             assertFalse("EN $status leaked Han: $en", containsHan(en))
             assertFalse("AR $status leaked Han: $ar", containsHan(ar))
             assertTrue("AR $status must use Arabic script: $ar", containsArabic(ar))
-            assertNotEquals("JA $status fell back to EN", en, ja)
+            for (locale in completedNonEnLocales) {
+                val localized = localizedExecutionStatusLabel(TestXmlResources.contextFor(locale), status, locale)
+                assertTrue("$locale $status blank", localized.isNotBlank())
+                if (locale != HermesLocale.JA) {
+                    assertFalse("$locale $status leaked Han: $localized", containsHan(localized))
+                }
+                assertNotEquals("$locale $status fell back to EN", en, localized)
+            }
         }
         for (operation in knownOperations) {
             assertEquals(describeMobileOperation(operation), localizedMobileOperation(zhCtx, operation, HermesLocale.ZH_CN))
             val en = localizedMobileOperation(enCtx, operation, HermesLocale.EN)
             val ar = localizedMobileOperation(arCtx, operation, HermesLocale.AR)
-            val ja = localizedMobileOperation(jaCtx, operation, HermesLocale.JA)
             assertTrue("EN $operation blank", en.isNotBlank())
             assertFalse("EN $operation leaked Han: $en", containsHan(en))
             assertFalse("AR $operation leaked Han: $ar", containsHan(ar))
             assertTrue("AR $operation must use Arabic script: $ar", containsArabic(ar))
-            assertNotEquals("JA $operation fell back to EN", en, ja)
+            for (locale in completedNonEnLocales) {
+                val localized = localizedMobileOperation(TestXmlResources.contextFor(locale), operation, locale)
+                assertTrue("$locale $operation blank", localized.isNotBlank())
+                if (locale != HermesLocale.JA) {
+                    assertFalse("$locale $operation leaked Han: $localized", containsHan(localized))
+                }
+                assertNotEquals("$locale $operation fell back to EN", en, localized)
+            }
         }
         assertEquals(
             localizedMobileOperation(enCtx, "phone_calendar.list", HermesLocale.EN),
@@ -306,11 +379,15 @@ class TakeoverLocalizationTest {
             describeMobileOperation("custom.unknown"),
             localizedMobileOperation(zhCtx, "custom.unknown", HermesLocale.ZH_CN),
         )
-        for (locale in listOf(HermesLocale.EN, HermesLocale.AR, HermesLocale.JA)) {
+        val enGeneric = localizedMobileOperation(enCtx, "custom.unknown", HermesLocale.EN)
+        for (locale in listOf(HermesLocale.EN, HermesLocale.AR) + completedNonEnLocales) {
             val generic = localizedMobileOperation(TestXmlResources.contextFor(locale), "custom.unknown", locale)
             assertEquals(TestXmlResources.getString(locale, R.string.parity_mobile_op_generic), generic)
             if (locale != HermesLocale.JA) {
                 assertFalse("$locale generic leaked Han: $generic", containsHan(generic))
+            }
+            if (locale in completedNonEnLocales) {
+                assertNotEquals("$locale generic fell back to EN", enGeneric, generic)
             }
         }
     }

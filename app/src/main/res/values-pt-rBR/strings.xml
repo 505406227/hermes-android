@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reply_fill_other_app">Preencher em outro aplicativo</string>
+    <string name="reply_fill_source_changed">Esta resposta ou sua permissão mudou. Abra-a novamente para preencher.</string>
+</resources>

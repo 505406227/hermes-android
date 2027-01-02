@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reply_fill_other_app">ほかのアプリに入力</string>
+    <string name="reply_fill_source_changed">この返信または権限が変更されました。入力するには開き直してください。</string>
+</resources>

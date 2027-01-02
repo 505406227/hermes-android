@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="workspace_widget_name">Mensagens do Hermes</string>
+    <string name="workspace_widget_description">Assistentes fixados, mensagens não lidas e pendências</string>
+    <string name="workspace_widget_messages">Mensagens</string>
+    <string name="workspace_widget_new">Nova conversa</string>
+    <plurals name="workspace_widget_messages_unread">
+        <item quantity="one">Mensagens, %1$d sem ler</item>
+        <item quantity="many">Mensagens, %1$d sem ler</item>
+        <item quantity="other">Mensagens, %1$d sem ler</item>
+    </plurals>
+    <string name="workspace_widget_reason_approval">Aprovação necessária</string>
+    <string name="workspace_widget_reason_input">Aguardando resposta</string>
+    <string name="workspace_widget_reason_result">Novo resultado</string>
+    <string name="workspace_widget_reason_failed">Não concluído</string>
+    <string name="workspace_widget_item_title">%1$s · %2$s</string>
+    <string name="workspace_widget_item_cd">%1$s, %2$s</string>
+</resources>

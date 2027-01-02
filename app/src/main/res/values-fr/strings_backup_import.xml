@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_import_title">Restaurer une sauvegarde ?</string>
+    <string name="backup_import_action">Restaurer la sauvegarde</string>
+    <string name="backup_import_confirm">Choisir le ZIP et restaurer</string>
+    <string name="backup_import_status">Vérifier l’état de la restauration</string>
+    <string name="backup_import_scope">Restaurer dans le dossier de données de %2$s sur %1$s.\n\nLes fichiers correspondants écrasent les paramètres, les compétences, les souvenirs et les discussions. Les autres assistants et les dossiers de mémoire séparés inclus dans la sauvegarde sont aussi concernés. Les paramètres de l’hôte ne sont pas conservés séparément. Les canaux de messagerie et les tâches planifiées ne sont pas mis en pause automatiquement. Sauvegardez d’abord vos données.</string>
+    <string name="backup_import_expired">La destination ou les droits d’accès ont changé. Rouvrez Sauvegarde et restauration.</string>
+    <string name="backup_import_picker_unavailable">Cet appareil n’a pas pu ouvrir le sélecteur de fichiers.</string>
+    <string name="backup_import_memory">Le fichier est trop volumineux ou la mémoire est insuffisante. Libérez de la mémoire ou choisissez une sauvegarde plus petite. Rien n’a été envoyé.</string>
+    <string name="backup_import_unreadable">Impossible de lire le fichier sélectionné. Vérifiez les droits d’accès et choisissez le fichier à nouveau. Rien n’a été envoyé.</string>
+    <string name="backup_import_refused">Demande de restauration refusée. Vérifiez le fichier ZIP, la destination et les droits d’accès.</string>
+    <string name="backup_import_unconfirmed">Le résultat de la restauration est inconnu. Vérifiez la tâche d’origine avant d’envoyer à nouveau.</string>
+    <string name="backup_import_done">Sauvegarde restaurée.</string>
+    <string name="backup_import_running">Restauration en cours en arrière-plan. Vérifiez la progression plus tard.</string>
+    <string name="backup_import_failed">La restauration a échoué avec le code de sortie %1$d.</string>
+    <string name="backup_import_incomplete">Restauration incomplète ou interrompue. Vérifiez la tâche d’origine.</string>
+</resources>

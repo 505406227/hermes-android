@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="workspace_widget_name">Hermes メッセージ</string>
+    <string name="workspace_widget_description">固定した Bot、未読メッセージ、未処理の項目</string>
+    <string name="workspace_widget_messages">メッセージ</string>
+    <string name="workspace_widget_new">新しいチャット</string>
+    <plurals name="workspace_widget_messages_unread">
+        <item quantity="other">メッセージ、未読 %1$d 件</item>
+    </plurals>
+    <string name="workspace_widget_reason_approval">承認が必要</string>
+    <string name="workspace_widget_reason_input">返信待ち</string>
+    <string name="workspace_widget_reason_result">新しい結果</string>
+    <string name="workspace_widget_reason_failed">未完了</string>
+    <string name="workspace_widget_item_title">%1$s · %2$s</string>
+    <string name="workspace_widget_item_cd">%1$s、%2$s</string>
+</resources>

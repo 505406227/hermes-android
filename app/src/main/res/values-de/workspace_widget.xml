@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="workspace_widget_name">Hermes-Nachrichten</string>
+    <string name="workspace_widget_description">Angeheftete Assistenten, ungelesene Nachrichten und offene Punkte</string>
+    <string name="workspace_widget_messages">Nachrichten</string>
+    <string name="workspace_widget_new">Neuer Chat</string>
+    <plurals name="workspace_widget_messages_unread">
+        <item quantity="one">Nachrichten, %1$d ungelesen</item>
+        <item quantity="other">Nachrichten, %1$d ungelesen</item>
+    </plurals>
+    <string name="workspace_widget_reason_approval">Genehmigung nötig</string>
+    <string name="workspace_widget_reason_input">Wartet auf Antwort</string>
+    <string name="workspace_widget_reason_result">Neues Ergebnis</string>
+    <string name="workspace_widget_reason_failed">Nicht abgeschlossen</string>
+    <string name="workspace_widget_item_title">%1$s · %2$s</string>
+    <string name="workspace_widget_item_cd">%1$s, %2$s</string>
+</resources>
