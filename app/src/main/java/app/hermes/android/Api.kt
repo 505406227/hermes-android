@@ -59,6 +59,7 @@ class Api internal constructor(
     private val auth: HermesNativeAuth?,
     private val photoContext: Context? = null,
     internal val phone: PhoneAccess? = null,
+    internal val termuxEndpoint: TermuxEndpointValidation.Accepted? = null,
 ) {
     internal constructor(ctx: Context, bridge: PhoneAccess) :
         this(phoneOrigin, bridge.client, null, ctx.applicationContext, bridge)
@@ -73,11 +74,59 @@ class Api internal constructor(
         internal val defaultBaseTransport: OkHttpClient by lazy { OkHttpClient() }
 
         fun newIdempotencyKey(): String = UUID.randomUUID().toString().replace("-", "")
+
+        /**
+         * Scoped factory for connecting to a user-managed Companion Termux native Hermes Gateway.
+         *
+         * Only accepts [TermuxEndpointValidation.Accepted]; standard [Api] constructors remain
+         * strictly governed by [isAllowedDashboardOrigin]. Enforces `Proxy.NO_PROXY`,
+         * `CookieJar.NO_COOKIES`, no redirects, isolated Keystore credentials, and zero
+         * `RUN_COMMAND` usage.
+         */
+        internal fun forCompanionTermux(
+            ctx: Context,
+            endpoint: TermuxEndpointValidation.Accepted,
+            transport: OkHttpClient = defaultBaseTransport,
+        ): Api {
+            val sanitized = companionTermuxTransport(transport)
+            val appContext = ctx.applicationContext
+            return Api(
+                origin = endpoint.origin,
+                transport = sanitized,
+                auth = HermesNativeAuth.forCompanionTermux(appContext, endpoint, sanitized),
+                photoContext = appContext,
+                phone = null,
+                termuxEndpoint = endpoint,
+            )
+        }
+
+        internal fun forCompanionTermux(
+            endpoint: TermuxEndpointValidation.Accepted,
+            transport: OkHttpClient,
+            auth: HermesNativeAuth,
+            photoContext: Context? = null,
+        ): Api {
+            require(auth.matchesCompanionTermux(endpoint)) {
+                "Companion Termux Api requires HermesNativeAuth scoped to the same validated endpoint"
+            }
+            return Api(
+                origin = endpoint.origin,
+                transport = companionTermuxTransport(transport),
+                auth = auth,
+                photoContext = photoContext?.applicationContext,
+                phone = null,
+                termuxEndpoint = endpoint,
+            )
+        }
     }
+
+    internal fun storageScopeFor(account: NativeAccountIdentity): AccountStorageScope =
+        termuxEndpoint?.let { AccountStorageScope.forCompanionTermux(it, account) }
+            ?: AccountStorageScope.forAccount(origin, account)
 
     internal val services: ServiceAvailability get() = phone?.services ?: requireNotNull(auth).services
     internal val identity: NativeAccountIdentity? get() = phone?.identity ?: auth?.account
-    internal val photoAccount: String? get() = identity?.let { AccountStorageScope.forAccount(origin, it).identity }
+    internal val photoAccount: String? get() = identity?.let { storageScopeFor(it).identity }
 
     internal fun sentPhotos(): SentPhotoStore? {
         val context = photoContext ?: return null
@@ -90,12 +139,19 @@ class Api internal constructor(
 
     init {
         require((phone == null) == (auth != null) && (phone != null) == (origin == phoneOrigin))
-        require(
-            (origin == phoneOrigin || isAllowedDashboardOrigin(origin)) &&
-                origin.encodedPath == "/" &&
-                origin.query == null &&
-                origin.fragment == null,
-        )
+        val allowedOrigin =
+            if (termuxEndpoint != null) {
+                phone == null &&
+                    auth != null &&
+                    termuxEndpoint.requiresEndpointAuth &&
+                    termuxEndpoint.origin == origin
+            } else {
+                (origin == phoneOrigin || isAllowedDashboardOrigin(origin)) &&
+                    origin.encodedPath == "/" &&
+                    origin.query == null &&
+                    origin.fragment == null
+            }
+        require(allowedOrigin)
         require(origin.username.isEmpty() && origin.password.isEmpty())
     }
 
@@ -113,16 +169,30 @@ class Api internal constructor(
         )
 
     internal val nativeGateway =
-        NativeGateway(
-            origin,
-            client,
-            socketTransport = transport,
-            phone = phone,
-            services = { services },
-            accountActiveSnapshot = { phone != null || auth?.hasActiveCredentialsSnapshot == true },
-        ) {
-            identity?.let { AccountStorageScope.forAccount(origin, it).identity }
-        }.also { gateway ->
+        (
+            if (termuxEndpoint != null) {
+                NativeGateway.forCompanionTermux(
+                    endpoint = termuxEndpoint,
+                    client = client,
+                    socketTransport = transport,
+                    services = { services },
+                    accountActiveSnapshot = { auth?.hasActiveCredentialsSnapshot == true },
+                ) {
+                    identity?.let { storageScopeFor(it).identity }
+                }
+            } else {
+                NativeGateway(
+                    origin,
+                    client,
+                    socketTransport = transport,
+                    phone = phone,
+                    services = { services },
+                    accountActiveSnapshot = { phone != null || auth?.hasActiveCredentialsSnapshot == true },
+                ) {
+                    identity?.let { storageScopeFor(it).identity }
+                }
+            }
+        ).also { gateway ->
             photoContext?.let { gateway.installPhoneAccess(it.applicationContext) }
             auth?.register(gateway)
         }
@@ -136,7 +206,7 @@ class Api internal constructor(
     ): ScheduledTaskClient {
         val owner = identity
         val issued = grant?.let { runCatching { it() }.getOrNull() }
-        val account = owner?.let { AccountStorageScope.forAccount(origin, it).identity }
+        val account = owner?.let { storageScopeFor(it).identity }
         return ScheduledTaskClient(
             origin = origin,
             client = client,

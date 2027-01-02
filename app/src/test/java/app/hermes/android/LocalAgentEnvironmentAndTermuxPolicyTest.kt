@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -198,16 +199,61 @@ class LocalAgentEnvironmentAndTermuxPolicyTest {
     @Test
     fun termuxLaunchPolicyFailsClosedAndAllowsOnlyFixedLifecycleArgs() {
         val now = 1_000_000L
+        val origin = "http://127.0.0.1:8642/".toHttpUrl()
+        val otherPortOrigin = "http://127.0.0.1:9000/".toHttpUrl()
+        val otherSchemeOrigin = "https://127.0.0.1:8642/".toHttpUrl()
+        val device = "device-1"
 
         fun makeGrant(
             userId: String = "user-1",
             botScope: String = "bot-main",
+            deviceId: String = device,
+            targetOrigin: HttpUrl = origin,
             allowedActions: Set<TermuxGatewayAction> =
                 setOf(TermuxGatewayAction.START_GATEWAY, TermuxGatewayAction.CHECK_STATUS),
             expiresAtEpochMs: Long = now + 60_000L,
             userOptedIn: Boolean = true,
             revoked: Boolean = false,
-        ) = TermuxRunCommandGrant(userId, botScope, allowedActions, expiresAtEpochMs, userOptedIn, revoked)
+        ) = TermuxRunCommandGrant(
+            userId = userId,
+            botScope = botScope,
+            deviceId = deviceId,
+            targetOrigin = targetOrigin,
+            allowedActions = allowedActions,
+            expiresAtEpochMs = expiresAtEpochMs,
+            userOptedIn = userOptedIn,
+            revoked = revoked,
+        )
+
+        val defaultOptInGrant =
+            TermuxRunCommandGrant(
+                userId = "user-1",
+                botScope = "bot-main",
+                deviceId = device,
+                targetOrigin = origin,
+                allowedActions = setOf(TermuxGatewayAction.CHECK_STATUS),
+                expiresAtEpochMs = now + 60_000L,
+            )
+        assertFalse(defaultOptInGrant.userOptedIn)
+        assertEquals(
+            TermuxLaunchDecision.Denied(TermuxLaunchDenial.NOT_OPTED_IN),
+            TermuxGatewayLaunchPolicy.authorize(
+                action = TermuxGatewayAction.CHECK_STATUS,
+                grant = defaultOptInGrant,
+                userId = "user-1",
+                botScope = "bot-main",
+                deviceId = device,
+                targetOrigin = origin,
+                nowEpochMs = now,
+            ),
+        )
+
+        assertThrows(IllegalArgumentException::class.java) {
+            makeGrant(targetOrigin = "http://192.168.1.10:8642/".toHttpUrl())
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            makeGrant(targetOrigin = "http://127.0.0.1:8642/api".toHttpUrl())
+        }
 
         val validGrant = makeGrant()
 
@@ -218,6 +264,8 @@ class LocalAgentEnvironmentAndTermuxPolicyTest {
                 grant = null,
                 userId = "user-1",
                 botScope = "bot-main",
+                deviceId = device,
+                targetOrigin = origin,
                 nowEpochMs = now,
             ),
         )
@@ -228,12 +276,14 @@ class LocalAgentEnvironmentAndTermuxPolicyTest {
                 grant = makeGrant(userOptedIn = false),
                 userId = "user-1",
                 botScope = "bot-main",
+                deviceId = device,
+                targetOrigin = origin,
                 nowEpochMs = now,
             ),
         )
 
         val revokedGrant = validGrant.revoke()
-        assertFalse(revokedGrant.allows(TermuxGatewayAction.START_GATEWAY, "user-1", "bot-main", now))
+        assertFalse(revokedGrant.allows(TermuxGatewayAction.START_GATEWAY, "user-1", "bot-main", device, origin, now))
         assertEquals(
             TermuxLaunchDecision.Denied(TermuxLaunchDenial.GRANT_REVOKED),
             TermuxGatewayLaunchPolicy.authorize(
@@ -241,12 +291,23 @@ class LocalAgentEnvironmentAndTermuxPolicyTest {
                 grant = revokedGrant,
                 userId = "user-1",
                 botScope = "bot-main",
+                deviceId = device,
+                targetOrigin = origin,
                 nowEpochMs = now,
             ),
         )
 
         for (expiredAt in listOf(validGrant.expiresAtEpochMs, validGrant.expiresAtEpochMs + 1L)) {
-            assertFalse(validGrant.allows(TermuxGatewayAction.CHECK_STATUS, "user-1", "bot-main", expiredAt))
+            assertFalse(
+                validGrant.allows(
+                    TermuxGatewayAction.CHECK_STATUS,
+                    "user-1",
+                    "bot-main",
+                    device,
+                    origin,
+                    expiredAt,
+                ),
+            )
             assertEquals(
                 TermuxLaunchDecision.Denied(TermuxLaunchDenial.GRANT_EXPIRED),
                 TermuxGatewayLaunchPolicy.authorize(
@@ -254,6 +315,8 @@ class LocalAgentEnvironmentAndTermuxPolicyTest {
                     grant = validGrant,
                     userId = "user-1",
                     botScope = "bot-main",
+                    deviceId = device,
+                    targetOrigin = origin,
                     nowEpochMs = expiredAt,
                 ),
             )
@@ -261,15 +324,26 @@ class LocalAgentEnvironmentAndTermuxPolicyTest {
 
         val scopeMismatches =
             listOf(
-                Triple(validGrant, "user-2", "bot-main"),
-                Triple(validGrant, "user-1", "bot-other"),
-                Triple(validGrant, "   ", "bot-main"),
-                Triple(validGrant, "user-1", ""),
-                Triple(makeGrant(userId = ""), "", "bot-main"),
-                Triple(makeGrant(botScope = " "), "user-1", " "),
+                listOf(validGrant, "user-2", "bot-main", device, origin),
+                listOf(validGrant, "user-1", "bot-other", device, origin),
+                listOf(validGrant, "user-1", "bot-main", "device-2", origin),
+                listOf(validGrant, "user-1", "bot-main", device, otherPortOrigin),
+                listOf(validGrant, "user-1", "bot-main", device, otherSchemeOrigin),
+                listOf(validGrant, "user-1", "bot-main", device, "http://127.0.0.1:8642/api".toHttpUrl()),
+                listOf(validGrant, "   ", "bot-main", device, origin),
+                listOf(validGrant, "user-1", "", device, origin),
+                listOf(validGrant, "user-1", "bot-main", "  ", origin),
+                listOf(makeGrant(userId = ""), "", "bot-main", device, origin),
+                listOf(makeGrant(botScope = " "), "user-1", " ", device, origin),
+                listOf(makeGrant(deviceId = ""), "user-1", "bot-main", "", origin),
             )
-        for ((grant, userId, botScope) in scopeMismatches) {
-            assertFalse(grant.allows(TermuxGatewayAction.CHECK_STATUS, userId, botScope, now))
+        for (entry in scopeMismatches) {
+            val grant = entry[0] as TermuxRunCommandGrant
+            val userId = entry[1] as String
+            val botScope = entry[2] as String
+            val deviceId = entry[3] as String
+            val targetOrigin = entry[4] as HttpUrl
+            assertFalse(grant.allows(TermuxGatewayAction.CHECK_STATUS, userId, botScope, deviceId, targetOrigin, now))
             assertEquals(
                 TermuxLaunchDecision.Denied(TermuxLaunchDenial.SCOPE_MISMATCH),
                 TermuxGatewayLaunchPolicy.authorize(
@@ -277,12 +351,14 @@ class LocalAgentEnvironmentAndTermuxPolicyTest {
                     grant = grant,
                     userId = userId,
                     botScope = botScope,
+                    deviceId = deviceId,
+                    targetOrigin = targetOrigin,
                     nowEpochMs = now,
                 ),
             )
         }
 
-        assertFalse(validGrant.allows(TermuxGatewayAction.STOP_GATEWAY, "user-1", "bot-main", now))
+        assertFalse(validGrant.allows(TermuxGatewayAction.STOP_GATEWAY, "user-1", "bot-main", device, origin, now))
         assertEquals(
             TermuxLaunchDecision.Denied(TermuxLaunchDenial.ACTION_NOT_ALLOWED),
             TermuxGatewayLaunchPolicy.authorize(
@@ -290,6 +366,8 @@ class LocalAgentEnvironmentAndTermuxPolicyTest {
                 grant = validGrant,
                 userId = "user-1",
                 botScope = "bot-main",
+                deviceId = device,
+                targetOrigin = origin,
                 nowEpochMs = now,
             ),
         )
@@ -302,6 +380,8 @@ class LocalAgentEnvironmentAndTermuxPolicyTest {
                     grant = validGrant,
                     userId = "user-1",
                     botScope = "bot-main",
+                    deviceId = device,
+                    targetOrigin = origin,
                     nowEpochMs = now,
                     rawCommandOverride = override,
                 ),
@@ -313,6 +393,8 @@ class LocalAgentEnvironmentAndTermuxPolicyTest {
                     grant = null,
                     userId = "user-1",
                     botScope = "bot-main",
+                    deviceId = device,
+                    targetOrigin = origin,
                     nowEpochMs = now,
                     rawCommandOverride = override,
                 ),
@@ -322,7 +404,7 @@ class LocalAgentEnvironmentAndTermuxPolicyTest {
         val mutableSource = mutableSetOf(TermuxGatewayAction.CHECK_STATUS)
         val isolatedGrant = makeGrant(allowedActions = mutableSource)
         mutableSource.add(TermuxGatewayAction.STOP_GATEWAY)
-        assertFalse(isolatedGrant.allows(TermuxGatewayAction.STOP_GATEWAY, "user-1", "bot-main", now))
+        assertFalse(isolatedGrant.allows(TermuxGatewayAction.STOP_GATEWAY, "user-1", "bot-main", device, origin, now))
         assertThrows(UnsupportedOperationException::class.java) {
             (isolatedGrant.allowedActions as MutableSet<TermuxGatewayAction>).add(TermuxGatewayAction.STOP_GATEWAY)
         }
@@ -338,13 +420,15 @@ class LocalAgentEnvironmentAndTermuxPolicyTest {
                 TermuxGatewayAction.CHECK_STATUS to listOf("gateway", "status"),
             )
         for ((action, args) in expectedArgs) {
-            assertTrue(allActionsGrant.allows(action, "user-1", "bot-main", now))
+            assertTrue(allActionsGrant.allows(action, "user-1", "bot-main", device, origin, now))
             val decision =
                 TermuxGatewayLaunchPolicy.authorize(
                     action = action,
                     grant = allActionsGrant,
                     userId = "user-1",
                     botScope = "bot-main",
+                    deviceId = device,
+                    targetOrigin = origin,
                     nowEpochMs = now,
                 )
             assertTrue(decision is TermuxLaunchDecision.Permitted)

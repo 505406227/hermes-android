@@ -15,6 +15,16 @@ private val START_GATEWAY_ARGS: List<String> = java.util.List.of("gateway", "sta
 private val STOP_GATEWAY_ARGS: List<String> = java.util.List.of("gateway", "stop")
 private val CHECK_STATUS_ARGS: List<String> = java.util.List.of("gateway", "status")
 
+private fun isCanonicalTermuxLoopbackOrigin(origin: HttpUrl): Boolean =
+    (origin.scheme == "http" || origin.scheme == "https") &&
+        origin.host == TERMUX_LOOPBACK_HOST &&
+        origin.port in TERMUX_MIN_PORT..TERMUX_MAX_PORT &&
+        origin.encodedUsername.isEmpty() &&
+        origin.encodedPassword.isEmpty() &&
+        origin.encodedPath == "/" &&
+        origin.query == null &&
+        origin.fragment == null
+
 /**
  * Result of validating a Companion Termux native Hermes Gateway loopback endpoint.
  *
@@ -31,16 +41,7 @@ internal sealed interface TermuxEndpointValidation {
             require(requiresEndpointAuth) {
                 "Companion Termux loopback endpoints require explicit endpoint auth"
             }
-            require(
-                (origin.scheme == "http" || origin.scheme == "https") &&
-                    origin.host == TERMUX_LOOPBACK_HOST &&
-                    origin.port in TERMUX_MIN_PORT..TERMUX_MAX_PORT &&
-                    origin.encodedUsername.isEmpty() &&
-                    origin.encodedPassword.isEmpty() &&
-                    origin.encodedPath == "/" &&
-                    origin.query == null &&
-                    origin.fragment == null,
-            ) {
+            require(isCanonicalTermuxLoopbackOrigin(origin)) {
                 "Accepted Termux endpoint must be a root-path 127.0.0.1 origin with an unprivileged port"
             }
         }
@@ -171,11 +172,25 @@ internal enum class TermuxGatewayAction {
 internal class TermuxRunCommandGrant(
     val userId: String,
     val botScope: String,
+    val deviceId: String,
+    val targetOrigin: HttpUrl,
     allowedActions: Set<TermuxGatewayAction>,
     val expiresAtEpochMs: Long,
     val userOptedIn: Boolean = false,
     val revoked: Boolean = false,
 ) {
+    init {
+        require(
+            validateTermuxLoopbackEndpoint(
+                rawUrl = targetOrigin.toString(),
+                hasExplicitEndpointAuth = true,
+                authConfiguredForOrigin = true,
+            ) is TermuxEndpointValidation.Accepted,
+        ) {
+            "TermuxRunCommandGrant targetOrigin must be a canonical 127.0.0.1 unprivileged root origin"
+        }
+    }
+
     val allowedActions: Set<TermuxGatewayAction> =
         if (allowedActions.isEmpty()) {
             emptySet()
@@ -187,6 +202,8 @@ internal class TermuxRunCommandGrant(
         action: TermuxGatewayAction,
         userId: String,
         botScope: String,
+        deviceId: String,
+        targetOrigin: HttpUrl,
         nowEpochMs: Long,
     ): Boolean =
         userOptedIn &&
@@ -194,14 +211,20 @@ internal class TermuxRunCommandGrant(
             nowEpochMs < expiresAtEpochMs &&
             userId.isNotBlank() &&
             botScope.isNotBlank() &&
+            deviceId.isNotBlank() &&
+            isCanonicalTermuxLoopbackOrigin(targetOrigin) &&
             this.userId == userId &&
             this.botScope == botScope &&
+            this.deviceId == deviceId &&
+            this.targetOrigin == targetOrigin &&
             action in allowedActions
 
     fun revoke(): TermuxRunCommandGrant =
         TermuxRunCommandGrant(
             userId = userId,
             botScope = botScope,
+            deviceId = deviceId,
+            targetOrigin = targetOrigin,
             allowedActions = allowedActions,
             expiresAtEpochMs = expiresAtEpochMs,
             userOptedIn = userOptedIn,
@@ -254,6 +277,8 @@ internal object TermuxGatewayLaunchPolicy {
         grant: TermuxRunCommandGrant?,
         userId: String,
         botScope: String,
+        deviceId: String,
+        targetOrigin: HttpUrl,
         nowEpochMs: Long,
         rawCommandOverride: String? = null,
     ): TermuxLaunchDecision {
@@ -272,7 +297,15 @@ internal object TermuxGatewayLaunchPolicy {
         if (nowEpochMs >= grant.expiresAtEpochMs) {
             return TermuxLaunchDecision.Denied(TermuxLaunchDenial.GRANT_EXPIRED)
         }
-        if (userId.isBlank() || botScope.isBlank() || grant.userId != userId || grant.botScope != botScope) {
+        if (userId.isBlank() ||
+            botScope.isBlank() ||
+            deviceId.isBlank() ||
+            !isCanonicalTermuxLoopbackOrigin(targetOrigin) ||
+            grant.userId != userId ||
+            grant.botScope != botScope ||
+            grant.deviceId != deviceId ||
+            grant.targetOrigin != targetOrigin
+        ) {
             return TermuxLaunchDecision.Denied(TermuxLaunchDenial.SCOPE_MISMATCH)
         }
         if (action !in grant.allowedActions) {
