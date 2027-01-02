@@ -71,6 +71,7 @@ def _run_cli(repo: Path, *args: str, env_overrides: dict[str, str] | None = None
     env = dict(os.environ)
     env.pop("GITHUB_STEP_SUMMARY", None)
     env.pop("ROOT_BASE", None)
+    env.pop("GITHUB_ACTIONS", None)
     if env_overrides:
         env.update(env_overrides)
     return subprocess.run(
@@ -189,6 +190,30 @@ class RootLineGuardCliTest(unittest.TestCase):
         summary_text = summary_file.read_text(encoding="utf-8")
         self.assertIn("Root: 3 lines, limit: 3.", summary_text)
         self.assertIn("Root*.kt: 1 files, 1 lines, 0 failing files", summary_text)
+
+    def test_github_actions_uses_head_parent_when_root_base_unset(self):
+        _init_temp_repo(self.repo, main_activity=MINIMAL_MAIN_ACTIVITY)
+        _write_file(self.repo, check_root_size.SOURCE, GROWN_MAIN_ACTIVITY)
+        subprocess.run(["git", "add", check_root_size.SOURCE], cwd=self.repo, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-m",
+                "grow",
+            ],
+            cwd=self.repo,
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        proc = _run_cli(self.repo, env_overrides={"GITHUB_ACTIONS": "true"})
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("Root exceeds its limit by 1 lines.", proc.stderr)
 
 
 class PurePythonAnalyzerTest(unittest.TestCase):
