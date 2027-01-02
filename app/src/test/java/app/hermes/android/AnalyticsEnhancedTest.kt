@@ -223,4 +223,228 @@ class AnalyticsEnhancedTest {
         assertEquals("暂无", formatNullableUsdCost(snap.estimatedCostUsd))
         assertEquals("暂无", formatNullableUsdCost(provider.estimatedCostUsd))
     }
+
+    @Test
+    fun contextBreakdownAndStatsWireLiveMetricsToStatusBarEndToEnd() {
+        val sprint = OfflineComposerFixture().controller("acct-live")
+        val statusBar =
+            ChatStatusBarConfig()
+                .toggleVisibility(ChatStatusBarMetric.TOKENS_IO)
+                .toggleVisibility(ChatStatusBarMetric.SESSION_COST)
+                .toggleVisibility(ChatStatusBarMetric.CACHE_HIT_RATE)
+                .toggleVisibility(ChatStatusBarMetric.CONTEXT_OCCUPANCY)
+                .copy(maxPortraitSlots = 4)
+
+        val breakdown =
+            JSONObject(
+                """{"context_used":40000,"context_max":200000,"model":"claude-sonnet-4","context_estimated":true}""",
+            )
+        val stats =
+            JSONObject()
+                .put("profile", "spoofed")
+                .put("prompt_tokens", 3000)
+                .put("completion_tokens", 1000)
+                .put("cached_tokens", 1000)
+                .put("reasoning_tokens", 250)
+                .put("estimated_cost_usd", 0.18)
+                .put("settled_cost_usd", 0.12)
+                .put("cache_hit_rate", 0.42)
+                .put("tokens_per_s", 51.2)
+        val summary = projectContextBreakdownAndStats(breakdown, stats)
+        assertNotNull(summary.liveMetrics)
+        val live =
+            resolveActiveChatLiveMetrics(
+                activeChatProfile = "work",
+                primaryBot = "default",
+                activeParamState = SessionParameterState(promptCacheHitPercent = 10),
+                activeContextSummary = summary,
+                sprint = sprint,
+                includeCatalogFallback = false,
+                defaultProfileFallback = null,
+            )
+
+        assertEquals("work", live.activeProfile)
+        assertEquals("claude-sonnet-4", live.model)
+        assertEquals(3000L, live.inputTokens)
+        assertEquals(1000L, live.outputTokens)
+        assertEquals(1000L, live.cacheReadTokens)
+        assertEquals(250L, live.reasoningTokens)
+        assertEquals(0.42, live.cacheHitRate ?: -1.0, 0.0001)
+        assertEquals(0.18, live.estimatedCostUsd ?: -1.0, 0.0001)
+        assertEquals(0.12, live.actualCostUsd ?: -1.0, 0.0001)
+        assertEquals(51.2, live.tokensPerSecond ?: -1.0, 0.01)
+        assertEquals(
+            listOf(
+                ChatStatusBarMetric.CONTEXT_OCCUPANCY,
+                ChatStatusBarMetric.SESSION_COST,
+                ChatStatusBarMetric.CACHE_HIT_RATE,
+                ChatStatusBarMetric.TOKENS_IO,
+            ),
+            statusBar.liveItems(live, modelPicker = false),
+        )
+        assertEquals("入 3.0K / 出 1.0K", formatChatStatusBarChip(ChatStatusBarMetric.TOKENS_IO, live))
+        assertEquals("实结 $0.12", formatChatStatusBarChip(ChatStatusBarMetric.SESSION_COST, live))
+        assertEquals("缓存 42.0%", formatChatStatusBarChip(ChatStatusBarMetric.CACHE_HIT_RATE, live))
+        assertEquals("上下文 ≈20.0%", formatChatStatusBarChip(ChatStatusBarMetric.CONTEXT_OCCUPANCY, live))
+
+        // Estimated-only vs explicit settled zero vs cost_usd fallback
+        val estimatedOnly =
+            resolveActiveChatLiveMetrics(
+                activeChatProfile = "work",
+                primaryBot = null,
+                activeParamState = SessionParameterState(promptCacheHitPercent = 35),
+                activeContextSummary =
+                    projectContextBreakdownAndStats(
+                        breakdown = null,
+                        stats = JSONObject("""{"input_tokens":1200,"estimated_cost_usd":0.09}"""),
+                    ),
+                sprint = sprint,
+                includeCatalogFallback = false,
+                defaultProfileFallback = null,
+            )
+        assertEquals(1200L, estimatedOnly.inputTokens)
+        assertNull(estimatedOnly.outputTokens)
+        assertNull(estimatedOnly.actualCostUsd)
+        assertEquals(0.35, estimatedOnly.cacheHitRate ?: -1.0, 0.0001)
+        assertEquals("入 1.2K / 出 暂无", formatChatStatusBarChip(ChatStatusBarMetric.TOKENS_IO, estimatedOnly))
+        assertEquals("估算 $0.09", formatChatStatusBarChip(ChatStatusBarMetric.SESSION_COST, estimatedOnly))
+
+        val settledZero =
+            resolveActiveChatLiveMetrics(
+                activeChatProfile = "work",
+                primaryBot = null,
+                activeParamState = SessionParameterState(promptCacheHitPercent = 75),
+                activeContextSummary =
+                    projectContextBreakdownAndStats(
+                        breakdown = null,
+                        stats =
+                            JSONObject(
+                                """{"input_tokens":0,"output_tokens":0,"estimated_cost":0.15,""" +
+                                    """"actual_cost":0.0,"cache_hit_rate":0.0}""",
+                            ),
+                    ),
+                sprint = sprint,
+                includeCatalogFallback = false,
+                defaultProfileFallback = null,
+            )
+        assertEquals("入 0 / 出 0", formatChatStatusBarChip(ChatStatusBarMetric.TOKENS_IO, settledZero))
+        assertEquals("实结 $0.00", formatChatStatusBarChip(ChatStatusBarMetric.SESSION_COST, settledZero))
+        assertEquals("缓存 0.0%", formatChatStatusBarChip(ChatStatusBarMetric.CACHE_HIT_RATE, settledZero))
+
+        val costUsdSettled =
+            resolveActiveChatLiveMetrics(
+                activeChatProfile = "work",
+                primaryBot = null,
+                activeParamState = null,
+                activeContextSummary =
+                    projectContextBreakdownAndStats(
+                        breakdown = null,
+                        stats = JSONObject("""{"cost_usd":0.04}"""),
+                    ),
+                sprint = sprint,
+                includeCatalogFallback = false,
+                defaultProfileFallback = null,
+            )
+        assertEquals(0.04, costUsdSettled.actualCostUsd ?: -1.0, 0.0001)
+        assertNull(costUsdSettled.estimatedCostUsd)
+        assertEquals("实结 $0.04", formatChatStatusBarChip(ChatStatusBarMetric.SESSION_COST, costUsdSettled))
+    }
+
+    @Test
+    fun invalidLiveStatsStayNullAndContextOccupancyNeverMixesSources() {
+        val sprint = OfflineComposerFixture().controller("acct-guard")
+        val statusBar =
+            ChatStatusBarConfig()
+                .toggleVisibility(ChatStatusBarMetric.TOKENS_IO)
+                .toggleVisibility(ChatStatusBarMetric.SESSION_COST)
+                .toggleVisibility(ChatStatusBarMetric.CACHE_HIT_RATE)
+                .toggleVisibility(ChatStatusBarMetric.CONTEXT_OCCUPANCY)
+
+        val invalidStats =
+            JSONObject()
+                .put("input_tokens", -1)
+                .put("output_tokens", "NaN")
+                .put("reasoning_tokens", "Infinity")
+                .put("estimated_cost", -0.2)
+                .put("actual_cost", JSONObject.NULL)
+                .put("cache_hit_rate", -0.5)
+                .put("tokens_per_s", -12.0)
+        val invalidSummary = projectContextBreakdownAndStats(breakdown = null, stats = invalidStats)
+        val invalidLive =
+            resolveActiveChatLiveMetrics(
+                activeChatProfile = "work",
+                primaryBot = null,
+                activeParamState = null,
+                activeContextSummary = invalidSummary,
+                sprint = sprint,
+                includeCatalogFallback = false,
+                defaultProfileFallback = null,
+            )
+        assertNull(invalidLive.inputTokens)
+        assertNull(invalidLive.outputTokens)
+        assertNull(invalidLive.reasoningTokens)
+        assertNull(invalidLive.estimatedCostUsd)
+        assertNull(invalidLive.actualCostUsd)
+        assertNull(invalidLive.cacheHitRate)
+        assertNull(invalidLive.tokensPerSecond)
+        assertTrue(statusBar.liveItems(invalidLive, modelPicker = false).isEmpty())
+        assertEquals("Token 暂无", formatChatStatusBarChip(ChatStatusBarMetric.TOKENS_IO, invalidLive))
+        assertEquals("费用 暂无", formatChatStatusBarChip(ChatStatusBarMetric.SESSION_COST, invalidLive))
+
+        // Partial breakdown must never borrow missing context field from stats
+        val usedOnlyBreakdown =
+            resolveActiveChatLiveMetrics(
+                activeChatProfile = "work",
+                primaryBot = null,
+                activeParamState = null,
+                activeContextSummary =
+                    projectContextBreakdownAndStats(
+                        breakdown = JSONObject("""{"context_used":500}"""),
+                        stats = JSONObject("""{"context_window_tokens":2000,"input_tokens":100}"""),
+                    ),
+                sprint = sprint,
+                includeCatalogFallback = false,
+                defaultProfileFallback = null,
+            )
+        assertEquals(500L, usedOnlyBreakdown.contextUsedTokens)
+        assertNull(usedOnlyBreakdown.contextWindowTokens)
+        assertNull(usedOnlyBreakdown.contextOccupancyFraction)
+        assertEquals(100L, usedOnlyBreakdown.inputTokens)
+
+        val maxOnlyBreakdown =
+            resolveActiveChatLiveMetrics(
+                activeChatProfile = "work",
+                primaryBot = null,
+                activeParamState = null,
+                activeContextSummary =
+                    projectContextBreakdownAndStats(
+                        breakdown = JSONObject("""{"context_max":2000}"""),
+                        stats = JSONObject("""{"context_used_tokens":500}"""),
+                    ),
+                sprint = sprint,
+                includeCatalogFallback = false,
+                defaultProfileFallback = null,
+            )
+        assertNull(maxOnlyBreakdown.contextUsedTokens)
+        assertEquals(2000L, maxOnlyBreakdown.contextWindowTokens)
+        assertNull(maxOnlyBreakdown.contextOccupancyFraction)
+
+        val statsOnlyContext =
+            resolveActiveChatLiveMetrics(
+                activeChatProfile = "work",
+                primaryBot = null,
+                activeParamState = null,
+                activeContextSummary =
+                    projectContextBreakdownAndStats(
+                        breakdown = null,
+                        stats = JSONObject("""{"context_used_tokens":500,"context_window_tokens":2000}"""),
+                    ),
+                sprint = sprint,
+                includeCatalogFallback = false,
+                defaultProfileFallback = null,
+            )
+        assertNull(statsOnlyContext.contextUsedTokens)
+        assertNull(statsOnlyContext.contextWindowTokens)
+        assertNull(statsOnlyContext.contextOccupancyFraction)
+    }
 }

@@ -651,6 +651,7 @@ internal fun resolveActiveChatLiveMetrics(
         } else {
             null
         }
+    val parsedLive = activeContextSummary?.liveMetrics
     return SessionLiveMetrics(
         model =
             activeParamState?.model?.ifBlank { null }
@@ -658,12 +659,17 @@ internal fun resolveActiveChatLiveMetrics(
                 ?: fallbackModel,
         activeProfile = activeChatBotKey,
         reasoningEffort = activeParamState?.reasoningEffort,
-        cacheReadTokens = activeContextSummary?.cacheReadTokens,
-        cacheHitRate = activeParamState?.promptCacheHitPercent?.let { it / 100.0 },
+        inputTokens = parsedLive?.inputTokens,
+        outputTokens = parsedLive?.outputTokens,
+        cacheReadTokens = activeContextSummary?.cacheReadTokens ?: parsedLive?.cacheReadTokens,
+        reasoningTokens = parsedLive?.reasoningTokens,
+        cacheHitRate = parsedLive?.cacheHitRate ?: activeParamState?.promptCacheHitPercent?.let { it / 100.0 },
+        estimatedCostUsd = parsedLive?.estimatedCostUsd,
+        actualCostUsd = parsedLive?.actualCostUsd,
         contextUsedTokens = activeContextSummary?.knownUsedTokens,
         contextWindowTokens = activeContextSummary?.maxTokens?.takeIf { it > 0 },
         contextEstimated = activeContextSummary?.estimated == true,
-        tokensPerSecond = activeContextSummary?.tokensPerSecond,
+        tokensPerSecond = activeContextSummary?.tokensPerSecond ?: parsedLive?.tokensPerSecond,
     )
 }
 
