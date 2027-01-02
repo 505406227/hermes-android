@@ -108,7 +108,7 @@ internal object TestXmlResources {
 
     fun multiLocaleContext(defaultLocaleProvider: () -> HermesLocale): Context = MultiLocaleContext(defaultLocaleProvider)
 
-    private fun formatLocaleFor(locale: HermesLocale): Locale =
+    internal fun formatLocaleFor(locale: HermesLocale): Locale =
         when (locale) {
             HermesLocale.SYSTEM -> Locale.SIMPLIFIED_CHINESE
             HermesLocale.AR -> Locale.forLanguageTag("ar-u-nu-arab")

@@ -413,7 +413,7 @@ class AppLocaleTest {
                 val arity = sampleCount(zhTemplate)
                 if (arity > 0) {
                     val samples = Array(arity) { (it + 1) * 17 }
-                    val formatted = String.format(locale.pinnedResourceLocale(), text, *samples)
+                    val formatted = String.format(TestXmlResources.formatLocaleFor(locale), text, *samples)
                     assertEquals(context, formatted, TestXmlResources.getStringByName(locale, name, *samples))
                 }
             }
