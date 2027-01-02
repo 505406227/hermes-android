@@ -229,8 +229,9 @@ internal fun formatPersistedFolderDisplayLabel(
     context: Context,
     resources: Resources = context.resources,
 ): String {
-    val placeholderKind = classifySafFolderPlaceholder(treeUri)
-        ?: return storedLabel.takeIf { it.isNotBlank() } ?: formatSafFolderLabel(treeUri, resources)
+    val placeholderKind =
+        classifySafFolderPlaceholder(treeUri)
+            ?: return storedLabel.takeIf { it.isNotBlank() } ?: formatSafFolderLabel(treeUri, resources)
     val trimmed = storedLabel.trim()
     val resId =
         if (placeholderKind == SafFolderPlaceholderKind.INTERNAL_STORAGE) {
