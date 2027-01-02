@@ -497,15 +497,15 @@ class MessagingChannelsScreenDiffTest {
 
         assertEquals(
             RelayLinkPollFailureAction.Stop("登录已失效，请重新登录后再绑定"),
-            resolveRelayLinkPollFailure(ServiceReadDeferred(ServiceIssue.AUTHENTICATION)),
+            resolveRelayLinkPollFailure(ServiceReadDeferred(ServiceIssue.AUTHENTICATION, retryAtMs = null)),
         )
         assertEquals(
             RelayLinkPollFailureAction.Stop("无权查询绑定状态"),
-            resolveRelayLinkPollFailure(ServiceReadDeferred(ServiceIssue.PERMISSION)),
+            resolveRelayLinkPollFailure(ServiceReadDeferred(ServiceIssue.PERMISSION, retryAtMs = null)),
         )
         assertEquals(
             RelayLinkPollFailureAction.Stop("当前服务端不支持查询中继绑定状态"),
-            resolveRelayLinkPollFailure(ServiceReadDeferred(ServiceIssue.UNSUPPORTED)),
+            resolveRelayLinkPollFailure(ServiceReadDeferred(ServiceIssue.UNSUPPORTED, retryAtMs = null)),
         )
 
         val retry429 =
