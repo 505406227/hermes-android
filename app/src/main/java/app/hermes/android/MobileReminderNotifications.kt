@@ -103,7 +103,7 @@ internal object MobileReminderNotifications {
                 if (cold) dashboard.coldReminderRecipient(entry) else recipient(context, dashboard.account, entry)
             },
             notificationsAllowed = { notificationsAllowed(context) },
-            scheduled = { (!cold && !entry.weekly) || scheduled() },
+            scheduled = scheduled,
         )
     }
 

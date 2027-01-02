@@ -1,5 +1,11 @@
 package app.hermes.android
 
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import androidx.compose.runtime.MutableState
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -7,6 +13,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 import java.time.ZoneId
 import java.util.UUID
 import java.util.concurrent.CancellationException
@@ -1326,5 +1334,68 @@ class MobileReminderHistoryTest {
                 .item.label,
         )
         assertEquals(8, archive.changes.values.count { it == null })
+    }
+
+    @Test fun deliveryAccessForAliveNonWeeklyReminderHonorsUnscheduledTokenCheck() {
+        val tempDir = Files.createTempDirectory("hermes-reminder-access").toFile()
+        try {
+            val device = DeliveryPersistenceTest.Device(tempDir)
+            val ctx =
+                object : ContextWrapper(device) {
+                    override fun getApplicationContext(): Context = this
+
+                    override fun getFilesDir(): File = device.filesDir
+
+                    override fun getSharedPreferences(
+                        name: String,
+                        mode: Int,
+                    ): SharedPreferences = device.getSharedPreferences(name, mode)
+
+                    override fun getSystemService(name: String): Any? = null
+
+                    override fun getSystemServiceName(serviceClass: Class<*>): String? = null
+                }
+            val url = "https://hermes.invalid".toHttpUrl()
+            val client = OkHttpClient()
+            val creds =
+                object : NativeCredentialStore {
+                    override fun read(): NativeCredentials? = null
+
+                    override fun write(credentials: NativeCredentials?) = Unit
+                }
+            val api = Api(url, client, HermesNativeAuth(url, client, creds))
+            val dashboard = DashboardSessions(ctx, createApi = { _, _ -> api })
+            val delegateField =
+                DashboardSessions::class.java
+                    .getDeclaredField("account\$delegate")
+                    .apply { isAccessible = true }
+
+            @Suppress("UNCHECKED_CAST")
+            val accountState = delegateField.get(dashboard) as MutableState<DashboardAccount?>
+            accountState.value =
+                DashboardAccount(
+                    api,
+                    AccountStorageScope.beforeProviders(url, "acct-reminder"),
+                    "acct-reminder",
+                )
+
+            for (entry in listOf(alarm(weekly = false), timer)) {
+                var posted = false
+                var retracted = false
+                val access = MobileReminderNotifications.deliveryAccess(ctx, dashboard, entry) { false }
+                assertEquals(MobileReminderOutcome.Interrupted, access.unavailable())
+                assertEquals(
+                    MobileReminderOutcome.Interrupted,
+                    access.deliver(
+                        post = { posted = true },
+                        retract = { retracted = true },
+                    ),
+                )
+                assertFalse(posted)
+                assertFalse(retracted)
+            }
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

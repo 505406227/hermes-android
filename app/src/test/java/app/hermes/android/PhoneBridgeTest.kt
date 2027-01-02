@@ -29,6 +29,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -3133,4 +3134,63 @@ class PhoneBridgeTest {
                 runCurrent()
             }
         }
+
+    @Test
+    fun activeSaveLeaseHolderDrainsAtomicallyUnderConcurrentFinishAndDispose() {
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            repeat(100) { round ->
+                val completions = CopyOnWriteArrayList<Triple<String, Boolean, String?>>()
+                val holder =
+                    PhoneSaveLeaseHolder { requestId, succeeded, _, error ->
+                        completions.add(Triple(requestId, succeeded, error))
+                    }
+                val first =
+                    PhoneFileExecutionLease(
+                        allowed = true,
+                        autonomous = false,
+                        requestId = "save-first-$round",
+                        handle = null,
+                        coordinator = null,
+                    )
+                val second =
+                    PhoneFileExecutionLease(
+                        allowed = true,
+                        autonomous = false,
+                        requestId = "save-second-$round",
+                        handle = null,
+                        coordinator = null,
+                    )
+                assertTrue(holder.install(first))
+                assertTrue(holder.install(second))
+                assertEquals(1, completions.size)
+                assertEquals("save-first-$round", completions.single().first)
+                assertFalse(completions.single().second)
+                assertEquals("文件保存被新操作替代", completions.single().third)
+
+                val barrier = CyclicBarrier(2)
+                val finished =
+                    pool.submit {
+                        barrier.await(5, TimeUnit.SECONDS)
+                        holder.finishExecution(succeeded = true, failureMessage = null)
+                    }
+                val disposed =
+                    pool.submit {
+                        barrier.await(5, TimeUnit.SECONDS)
+                        holder.dispose()
+                    }
+                finished.get(5, TimeUnit.SECONDS)
+                disposed.get(5, TimeUnit.SECONDS)
+
+                assertEquals(2, completions.size)
+                val secondCompletion = completions.last()
+                assertEquals("save-second-$round", secondCompletion.first)
+                assertTrue(holder.isStillValid())
+                holder.dispose()
+                assertEquals(2, completions.size)
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
 }

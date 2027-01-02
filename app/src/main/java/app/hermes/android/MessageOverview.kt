@@ -33,7 +33,7 @@ private fun noticeKey(vararg fields: String): String {
 /** Only an identified request can produce a number. Plain desktop has no admission receipt. */
 internal fun SessionState.messageRequests(): List<MessageRequest> {
     val turn = live?.takeUnless { it.finished } ?: return emptyList()
-    if (hostedRoomKey != null || placeholderSid) return emptyList()
+    if (hostedRoomKey != null || placeholderSid || blocksPromptResponses(turn)) return emptyList()
     val profile = botProfile ?: return emptyList()
     val owner = sessionId?.takeIf(String::isNotBlank) ?: return emptyList()
     val source = resultWatch(turn)

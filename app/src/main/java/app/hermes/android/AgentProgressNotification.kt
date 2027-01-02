@@ -705,6 +705,14 @@ internal fun collectLocalAgentRunProgress(
             val location = locateSession(session) ?: return@mapNotNull null
             val profileKey = location.owner.profile
             val sessionKey = location.sessionId ?: session.sessionId ?: session.key
+            val promptBlocked = session.blocksPromptResponses(turn)
+            val now = if (promptBlocked) 0L else System.currentTimeMillis()
+            val hasOpenApproval =
+                !promptBlocked &&
+                    turn.parts.any { it is Part.Approval && it.resolved == null && !it.promptExpired(now) }
+            val hasOpenClarification =
+                !promptBlocked &&
+                    turn.parts.any { it is Part.Clarify && it.resolved == null && !it.promptExpired(now) }
             LocalSessionProgressCandidate(
                 profileKey = profileKey,
                 agentDisplayName = botLabels[profileKey] ?: profileKey,
@@ -712,8 +720,8 @@ internal fun collectLocalAgentRunProgress(
                 runKey = turn.startedAt.toString(),
                 startedAtEpochSec = turn.startedAt / 1_000L,
                 parts = turn.parts,
-                hasOpenApproval = turn.hasOpenApproval,
-                hasOpenClarification = turn.hasOpenClarification,
+                hasOpenApproval = hasOpenApproval,
+                hasOpenClarification = hasOpenClarification,
                 hostedRoomKey = session.hostedRoomKey,
                 placeholderSid = session.placeholderSid,
                 previewUnavailable = session.previewUnavailable,
@@ -1213,8 +1221,27 @@ internal class AgentProgressProjector(
         val snapshot: RelayLiveActivitySnapshot,
     )
 
+    private data class ScopedSessionKey(
+        val normalizedOrigin: String,
+        val accountId: String,
+        val profileKey: String,
+        val sessionKey: String,
+    )
+
+    private data class ObservedLocalRun(
+        val startedAtEpochSec: Long,
+        val runKey: String?,
+    )
+
+    private data class SuppressedRelayTurn(
+        val startedAtEpochSec: Long,
+        val recordedAtEpochSec: Long,
+    )
+
     private val lock = Any()
     private val latestRelayByKey = linkedMapOf<String, ScopedRelaySnapshot>()
+    private val activeLocalByKey = linkedMapOf<ScopedSessionKey, ObservedLocalRun>()
+    private val suppressedRelayByKey = linkedMapOf<ScopedSessionKey, SuppressedRelayTurn>()
 
     fun ingestRelayEnvelope(
         envelope: RelayLiveActivityEnvelope,
@@ -1253,6 +1280,8 @@ internal class AgentProgressProjector(
         synchronized(lock) {
             if (normOrigin == null && trimmedAccount == null) {
                 latestRelayByKey.clear()
+                activeLocalByKey.clear()
+                suppressedRelayByKey.clear()
                 return
             }
             val iterator = latestRelayByKey.entries.iterator()
@@ -1261,6 +1290,20 @@ internal class AgentProgressProjector(
                 val originMatch = normOrigin == null || entry.normalizedOrigin == normOrigin
                 val accountMatch = trimmedAccount == null || entry.accountId == trimmedAccount
                 if (originMatch && accountMatch) iterator.remove()
+            }
+            val localIterator = activeLocalByKey.keys.iterator()
+            while (localIterator.hasNext()) {
+                val key = localIterator.next()
+                val originMatch = normOrigin == null || key.normalizedOrigin == normOrigin
+                val accountMatch = trimmedAccount == null || key.accountId == trimmedAccount
+                if (originMatch && accountMatch) localIterator.remove()
+            }
+            val suppressedIterator = suppressedRelayByKey.keys.iterator()
+            while (suppressedIterator.hasNext()) {
+                val key = suppressedIterator.next()
+                val originMatch = normOrigin == null || key.normalizedOrigin == normOrigin
+                val accountMatch = trimmedAccount == null || key.accountId == trimmedAccount
+                if (originMatch && accountMatch) suppressedIterator.remove()
             }
         }
     }
@@ -1282,25 +1325,42 @@ internal class AgentProgressProjector(
         locale: HermesLocale = HermesLocale.ZH_CN,
     ): AgentProgressNotificationSpec? {
         val normOrigin = activeServerOrigin?.let(::normalizeProgressOrigin)
+        val normAccount = activeAccountId?.trim()
         val entriesByKey = linkedMapOf<String, AgentProgressEntry>()
         val explicitlyIdleLocalKeys = mutableSetOf<String>()
+        val currentActiveLocalRuns = linkedMapOf<ScopedSessionKey, ObservedLocalRun>()
+        val newlyObservedIdle = linkedMapOf<ScopedSessionKey, Long>()
 
         // 1. Local active runs win over relay snapshots for identical (profileKey, sessionKey);
-        // explicitly idle local runs suppress stale relay snapshots until TTL expiry.
+        // explicitly idle or retired local runs suppress stale relay snapshots for the same or
+        // earlier turn until TTL expiry without blocking genuinely newer turns.
         localRuns
             .filter { run ->
                 (allowedProfiles == null || run.profileKey in allowedProfiles) &&
                     (normOrigin == null || normalizeProgressOrigin(run.serverOrigin) == normOrigin) &&
-                    (activeAccountId == null || run.accountId == activeAccountId)
+                    (normAccount == null || run.accountId.trim() == normAccount)
             }.forEach { run ->
                 val key = "${run.profileKey}\u0000${run.sessionKey}"
+                val scopedKey =
+                    ScopedSessionKey(
+                        normalizedOrigin = normalizeOrigin(run.serverOrigin),
+                        accountId = run.accountId.trim(),
+                        profileKey = run.profileKey,
+                        sessionKey = run.sessionKey,
+                    )
+                val safeStartedAt = run.startedAtEpochSec.coerceAtLeast(0L)
                 val isWaiting =
                     run.attentionNeeded ||
                         run.attentionKind != AgentAttentionKind.NONE ||
                         run.stage == AgentLiveStage.WAITING
                 if (!run.stage.isActive && !isWaiting) {
                     explicitlyIdleLocalKeys += key
+                    currentActiveLocalRuns.remove(scopedKey)
+                    val prevIdle = newlyObservedIdle[scopedKey] ?: 0L
+                    newlyObservedIdle[scopedKey] = maxOf(prevIdle, safeStartedAt)
                 } else {
+                    newlyObservedIdle.remove(scopedKey)
+                    currentActiveLocalRuns[scopedKey] = ObservedLocalRun(safeStartedAt, run.runKey)
                     val resolvedKind =
                         when {
                             run.attentionKind != AgentAttentionKind.NONE -> run.attentionKind
@@ -1322,7 +1382,7 @@ internal class AgentProgressProjector(
                             serverOrigin = run.serverOrigin,
                             accountId = run.accountId,
                             runKey = run.runKey?.trim()?.takeIf(String::isNotEmpty),
-                            startedAtEpochSec = run.startedAtEpochSec.coerceAtLeast(0L),
+                            startedAtEpochSec = safeStartedAt,
                             attentionKind = resolvedKind,
                         )
                 }
@@ -1332,10 +1392,59 @@ internal class AgentProgressProjector(
         val liveRelay =
             synchronized(lock) {
                 pruneExpiredLocked(nowEpochSec)
-                latestRelayByKey.values.filter { scoped ->
-                    (normOrigin == null || scoped.normalizedOrigin == normOrigin) &&
-                        (activeAccountId == null || scoped.accountId == activeAccountId.trim())
+                val activeIterator = activeLocalByKey.entries.iterator()
+                while (activeIterator.hasNext()) {
+                    val (scopedKey, observed) = activeIterator.next()
+                    val inScope =
+                        (allowedProfiles == null || scopedKey.profileKey in allowedProfiles) &&
+                            (normOrigin == null || scopedKey.normalizedOrigin == normOrigin) &&
+                            (normAccount == null || scopedKey.accountId == normAccount)
+                    if (inScope && scopedKey !in currentActiveLocalRuns) {
+                        activeIterator.remove()
+                        recordSuppressedRelayLocked(scopedKey, observed.startedAtEpochSec, nowEpochSec)
+                    }
                 }
+                for ((scopedKey, startedAtEpochSec) in newlyObservedIdle) {
+                    val prevObserved = activeLocalByKey.remove(scopedKey)
+                    val effectiveStartedAt = maxOf(prevObserved?.startedAtEpochSec ?: 0L, startedAtEpochSec)
+                    recordSuppressedRelayLocked(scopedKey, effectiveStartedAt, nowEpochSec)
+                }
+                for ((scopedKey, observed) in currentActiveLocalRuns) {
+                    val prevObserved = activeLocalByKey.remove(scopedKey)
+                    val effectiveStartedAt =
+                        if (observed.startedAtEpochSec > 0L) {
+                            observed.startedAtEpochSec
+                        } else if (prevObserved != null && prevObserved.runKey == observed.runKey) {
+                            prevObserved.startedAtEpochSec
+                        } else {
+                            0L
+                        }
+                    activeLocalByKey[scopedKey] = ObservedLocalRun(effectiveStartedAt, observed.runKey)
+                }
+                trimLocked(activeLocalByKey, MAX_TRACKED_LOCAL_KEYS)
+                latestRelayByKey.values
+                    .filter { scoped ->
+                        (normOrigin == null || scoped.normalizedOrigin == normOrigin) &&
+                            (normAccount == null || scoped.accountId == normAccount)
+                    }.map { scoped ->
+                        scoped.copy(
+                            snapshot =
+                                scoped.snapshot.copy(
+                                    agents =
+                                        scoped.snapshot.agents.filterNot { agent ->
+                                            val relayKey =
+                                                ScopedSessionKey(
+                                                    normalizedOrigin = scoped.normalizedOrigin,
+                                                    accountId = scoped.accountId,
+                                                    profileKey = agent.profileKey,
+                                                    sessionKey = agent.sessionKey,
+                                                )
+                                            val suppressed = suppressedRelayByKey[relayKey] ?: return@filterNot false
+                                            agent.startedAtEpochSec <= suppressed.startedAtEpochSec
+                                        },
+                                ),
+                        )
+                    }
             }
         for (scoped in liveRelay) {
             for (agent in scoped.snapshot.agents) {
@@ -1455,6 +1564,29 @@ internal class AgentProgressProjector(
         )
     }
 
+    private fun recordSuppressedRelayLocked(
+        key: ScopedSessionKey,
+        startedAtEpochSec: Long,
+        nowEpochSec: Long,
+    ) {
+        val safeStartedAt = startedAtEpochSec.coerceAtLeast(0L)
+        val previous = suppressedRelayByKey.remove(key)
+        val mergedStartedAt = maxOf(previous?.startedAtEpochSec ?: 0L, safeStartedAt)
+        suppressedRelayByKey[key] = SuppressedRelayTurn(mergedStartedAt, nowEpochSec)
+        trimLocked(suppressedRelayByKey, MAX_SUPPRESSED_RELAY_KEYS)
+    }
+
+    private fun <K, V> trimLocked(
+        map: LinkedHashMap<K, V>,
+        maxEntries: Int,
+    ) {
+        val iterator = map.entries.iterator()
+        while (map.size > maxEntries && iterator.hasNext()) {
+            iterator.next()
+            iterator.remove()
+        }
+    }
+
     private fun pruneExpiredLocked(nowEpochSec: Long) {
         val iterator = latestRelayByKey.entries.iterator()
         while (iterator.hasNext()) {
@@ -1466,9 +1598,19 @@ internal class AgentProgressProjector(
                 iterator.remove()
             }
         }
+        val suppressedIterator = suppressedRelayByKey.entries.iterator()
+        while (suppressedIterator.hasNext()) {
+            val recordedAt = suppressedIterator.next().value.recordedAtEpochSec
+            if (nowEpochSec >= recordedAt && nowEpochSec - recordedAt >= SUPPRESSED_RELAY_TTL_SEC) {
+                suppressedIterator.remove()
+            }
+        }
     }
 
     companion object {
+        private const val MAX_TRACKED_LOCAL_KEYS = 256
+        private const val MAX_SUPPRESSED_RELAY_KEYS = 512
+        private const val SUPPRESSED_RELAY_TTL_SEC = 3_600L
         private const val COLOR_STAGE_THINKING = 0xFF2768AA.toInt()
         private const val COLOR_STAGE_TOOL = 0xFFC04D26.toInt()
         private const val COLOR_STAGE_WRITING = 0xFF1F7A54.toInt()

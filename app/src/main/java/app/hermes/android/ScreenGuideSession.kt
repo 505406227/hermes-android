@@ -1661,41 +1661,53 @@ internal class ScreenGuideSession(
             return restricted()
         }
         val repetitions = amount.coerceAtMost(5)
-        return executeFallbackSwipeScroll(
-            initialFrame = frame,
-            step = step,
-            repetitions = repetitions,
-            viewportBox = box,
-            clampedFrom = amount.takeIf { it > repetitions },
-            isPaused = { paused },
-            isLive = ::live,
-            isPermitted = { service.permitsControl(this, step, frame.packageName, frame.window) },
-            checkSafety = {
-                val liveSafety = service.viewportSafety(this)
-                liveSafety != null &&
-                    liveSafety.visible.contains(fx, fy) &&
-                    liveSafety.visible.contains(tx, ty) &&
-                    !covered(swipeBox.rect()) &&
-                    liveSafety.redactedBoxes.none { it.intersects(swipeBox) } &&
-                    liveSafety.exemptSystemEdgeBoxes.none { it.intersects(swipeBox) }
-            },
-            readFrame = { reader.read() },
-            dispatchSwipe = {
-                dispatchAndAwait(
-                    guideSwipeGesture(fx, fy, tx, ty),
-                    packageName = frame.packageName,
-                    bounds = swipeBox.toTouchYieldBounds(),
-                    windowId = frame.window,
-                )
-            },
-            settle = { delay(120L) },
-            pausedError = ::pausedError,
-            restrictedError = ::restricted,
-            unknownError = ::unknown,
-            acceptedResult = ::accepted,
-            nowUptimeMs = SystemClock::uptimeMillis,
-            readScrollEvents = service::scrollEventsSince,
-        )
+        var lastOutcome: GestureDispatchOutcome? = null
+        val result =
+            executeFallbackSwipeScroll(
+                initialFrame = frame,
+                step = step,
+                repetitions = repetitions,
+                viewportBox = box,
+                clampedFrom = amount.takeIf { it > repetitions },
+                isPaused = { paused },
+                isLive = ::live,
+                isPermitted = { service.permitsControl(this, step, frame.packageName, frame.window) },
+                checkSafety = {
+                    val liveSafety = service.viewportSafety(this)
+                    liveSafety != null &&
+                        liveSafety.visible.contains(fx, fy) &&
+                        liveSafety.visible.contains(tx, ty) &&
+                        !covered(swipeBox.rect()) &&
+                        liveSafety.redactedBoxes.none { it.intersects(swipeBox) } &&
+                        liveSafety.exemptSystemEdgeBoxes.none { it.intersects(swipeBox) }
+                },
+                readFrame = { reader.read() },
+                dispatchSwipe = {
+                    val outcome =
+                        dispatchAndAwait(
+                            guideSwipeGesture(fx, fy, tx, ty),
+                            packageName = frame.packageName,
+                            bounds = swipeBox.toTouchYieldBounds(),
+                            windowId = frame.window,
+                        )
+                    lastOutcome = outcome
+                    outcome == GestureDispatchOutcome.Completed
+                },
+                settle = { delay(120L) },
+                pausedError = ::pausedError,
+                restrictedError = ::restricted,
+                unknownError = {
+                    singleStepGestureResult(lastOutcome ?: GestureDispatchOutcome.NotDispatched)
+                },
+                acceptedResult = ::accepted,
+                nowUptimeMs = SystemClock::uptimeMillis,
+                readScrollEvents = service::scrollEventsSince,
+            )
+        return if (lastOutcome == GestureDispatchOutcome.DispatchedOutcomeUnknown) {
+            ensureUncertainGestureMetadata(result)
+        } else {
+            result
+        }
     }
 
     private fun sweepBox(
@@ -1730,6 +1742,34 @@ internal class ScreenGuideSession(
         return if (ok) accepted() else pausedOr(::unknown)
     }
 
+    private fun notDispatched(): JSONObject =
+        if (!live() || commandDeadline?.remainingMs() == 0L) {
+            restricted().put("input_submitted", false)
+        } else {
+            computerFailure(
+                "gesture_not_dispatched",
+                "Android did not accept the gesture; no input was dispatched.",
+            ).put("input_submitted", false)
+        }
+
+    private fun dispatchedOutcomeUnknown(): JSONObject =
+        computerFailure(
+            "timeout_outcome_unknown",
+            "Gesture was dispatched to Android, but the outcome is unknown or unverified.",
+        ).put("input_submitted", true)
+            .put("effect", "unverifiable")
+            .put("verified", false)
+
+    private fun singleStepGestureResult(outcome: GestureDispatchOutcome): JSONObject =
+        resolveSingleStepGestureResult(
+            outcome = outcome,
+            paused = paused,
+            pausedError = ::pausedError,
+            notDispatchedError = ::notDispatched,
+            unknownError = ::dispatchedOutcomeUnknown,
+            acceptedResult = ::accepted,
+        )
+
     private suspend fun dispatchAndAwait(
         gesture: GestureDescription,
         timeoutMs: Long = 1800L,
@@ -1737,78 +1777,39 @@ internal class ScreenGuideSession(
         bounds: TouchYieldBounds? = null,
         outsidePlan: GestureOutsidePlan? = null,
         windowId: Int? = null,
-    ): Boolean {
-        if (paused || closed) return false
+    ): GestureDispatchOutcome {
+        if (paused || closed) return GestureDispatchOutcome.NotDispatched
         val plan = outsidePlan ?: gesture.toOutsidePlan()
         val token = service.touchYield.beginAction(ScreenActionKind.Gesture, packageName, bounds, plan, windowId = windowId)
-        val settled = AtomicBoolean(false)
-        var registeredWaiter: (() -> Unit)? = null
-
-        fun settle(cancelled: Boolean): Boolean {
-            if (!settled.compareAndSet(false, true)) return false
-            if (cancelled) service.touchYield.cancelAction(token) else service.touchYield.finishAction(token)
-            return true
-        }
-        return try {
-            withTimeoutOrNull(timeoutMs) {
-                suspendCancellableCoroutine { cont ->
-                    val contResumed = AtomicBoolean(false)
-
-                    fun tryResume(value: Boolean) {
-                        if (contResumed.compareAndSet(false, true) && cont.isActive) {
-                            cont.resume(value)
+        return dispatchGestureWithOutcome(
+            timeoutMs = timeoutMs,
+            isPausedOrClosed = { paused || closed },
+            beginInput = ::beginInput,
+            finishAction = { service.touchYield.finishAction(token) },
+            cancelAction = { service.touchYield.cancelAction(token) },
+            registerPauseWaiter = { waiter -> synchronized(pauseWaiters) { pauseWaiters.add(waiter) } },
+            unregisterPauseWaiter = { waiter -> synchronized(pauseWaiters) { pauseWaiters.remove(waiter) } },
+            dispatch = { onCompleted, onCancelled ->
+                service.dispatchGesture(
+                    gesture,
+                    object : AccessibilityService.GestureResultCallback() {
+                        override fun onCompleted(gestureDescription: GestureDescription?) {
+                            onCompleted()
                         }
-                    }
 
-                    val waiter: () -> Unit = {
-                        settle(cancelled = true)
-                        tryResume(false)
-                    }
-                    registeredWaiter = waiter
-                    synchronized(pauseWaiters) { pauseWaiters.add(waiter) }
-                    cont.invokeOnCancellation {
-                        synchronized(pauseWaiters) { pauseWaiters.remove(waiter) }
-                        settle(cancelled = true)
-                    }
-                    if (paused || closed || !beginInput()) {
-                        synchronized(pauseWaiters) { pauseWaiters.remove(waiter) }
-                        waiter()
-                        return@suspendCancellableCoroutine
-                    }
-                    val ok =
-                        service.dispatchGesture(
-                            gesture,
-                            object : AccessibilityService.GestureResultCallback() {
-                                override fun onCompleted(gestureDescription: GestureDescription?) {
-                                    if (paused || closed) {
-                                        settle(cancelled = true)
-                                        tryResume(false)
-                                        return
-                                    }
-                                    val didSettle = settle(cancelled = false)
-                                    tryResume(didSettle && !paused && !closed)
-                                }
-
-                                override fun onCancelled(gestureDescription: GestureDescription?) {
-                                    val didSettle = settle(cancelled = true)
-                                    if (shouldForwardGestureCancelled(didSettle, paused, closed)) {
-                                        service.touchYield.onGestureCancelled()
-                                    }
-                                    tryResume(false)
-                                }
-                            },
-                            null,
-                        )
-                    if (!ok) {
-                        settle(cancelled = true)
-                        tryResume(false)
-                    }
+                        override fun onCancelled(gestureDescription: GestureDescription?) {
+                            onCancelled()
+                        }
+                    },
+                    null,
+                )
+            },
+            onGestureCancelled = { didSettle ->
+                if (shouldForwardGestureCancelled(didSettle, paused, closed)) {
+                    service.touchYield.onGestureCancelled()
                 }
-            } ?: false
-        } finally {
-            registeredWaiter?.let { waiter -> synchronized(pauseWaiters) { pauseWaiters.remove(waiter) } }
-            settle(cancelled = true)
-        }
+            },
+        )
     }
 
     private fun isSafeGestureElement(element: PhoneElement): Boolean =
@@ -2187,7 +2188,7 @@ internal class ScreenGuideSession(
             return pausedOr(::stale)
         }
         currentCoroutineContext().ensureActive()
-        val ok =
+        val outcome =
             dispatchAndAwait(
                 guideLongPressGesture(px, py, 650L),
                 timeoutMs = 1500L,
@@ -2195,7 +2196,7 @@ internal class ScreenGuideSession(
                 bounds = area.toTouchYieldBounds(),
                 windowId = liveFrame.window,
             )
-        return if (ok) accepted() else pausedOr(::unknown)
+        return singleStepGestureResult(outcome)
     }
 
     private suspend fun doubleClick(
@@ -2248,7 +2249,7 @@ internal class ScreenGuideSession(
             return pausedOr(::stale)
         }
         currentCoroutineContext().ensureActive()
-        val ok =
+        val outcome =
             dispatchAndAwait(
                 guideDoubleTapGesture(px, py),
                 timeoutMs = 1200L,
@@ -2256,7 +2257,7 @@ internal class ScreenGuideSession(
                 bounds = area.toTouchYieldBounds(),
                 windowId = liveFrame.window,
             )
-        return if (ok) accepted() else pausedOr(::unknown)
+        return singleStepGestureResult(outcome)
     }
 
     private suspend fun drag(
@@ -2376,7 +2377,7 @@ internal class ScreenGuideSession(
         currentCoroutineContext().ensureActive()
         val dragBounds = dragSweep.toTouchYieldBounds()
         val (holdGesture, holdStroke) = guideDragStartGesture(fx, fy)
-        val holdOk =
+        val holdOutcome =
             dispatchAndAwait(
                 holdGesture,
                 timeoutMs = 1200L,
@@ -2385,10 +2386,13 @@ internal class ScreenGuideSession(
                 outsidePlan = holdGesture.toOutsidePlan(),
                 windowId = frame.window,
             )
-        if (!holdOk || paused || closed || !live()) return pausedOr(::unknown)
+        if (holdOutcome != GestureDispatchOutcome.Completed) return singleStepGestureResult(holdOutcome)
+        if (paused || closed || !live()) {
+            return singleStepGestureResult(GestureDispatchOutcome.DispatchedOutcomeUnknown)
+        }
         currentCoroutineContext().ensureActive()
         val moveGesture = guideDragContinueGesture(holdStroke, fx, fy, tx, ty)
-        val ok =
+        val moveOutcome =
             dispatchAndAwait(
                 moveGesture,
                 timeoutMs = 2000L,
@@ -2397,7 +2401,13 @@ internal class ScreenGuideSession(
                 outsidePlan = GestureOutsidePlan(expectedDownCount = 0, maxDownStartDelayMs = 0L),
                 windowId = frame.window,
             )
-        return if (ok) accepted() else pausedOr(::unknown)
+        val effectiveMoveOutcome =
+            if (moveOutcome == GestureDispatchOutcome.NotDispatched) {
+                GestureDispatchOutcome.DispatchedOutcomeUnknown
+            } else {
+                moveOutcome
+            }
+        return singleStepGestureResult(effectiveMoveOutcome)
     }
 
     private fun applyTracked(
@@ -2604,7 +2614,7 @@ internal class ScreenGuideSession(
             return pausedOr(::stale)
         }
         currentCoroutineContext().ensureActive()
-        val ok =
+        val outcome =
             dispatchAndAwait(
                 guideTapGesture(px, py),
                 timeoutMs = 1200L,
@@ -2612,6 +2622,164 @@ internal class ScreenGuideSession(
                 bounds = areaBox.toTouchYieldBounds(),
                 windowId = frame.window,
             )
-        return if (ok) accepted() else pausedOr(::unknown)
+        return singleStepGestureResult(outcome)
     }
 }
+
+internal enum class GestureDispatchOutcome {
+    Completed,
+    NotDispatched,
+    DispatchedOutcomeUnknown,
+}
+
+internal suspend fun dispatchGestureWithOutcome(
+    timeoutMs: Long,
+    isPausedOrClosed: () -> Boolean,
+    beginInput: () -> Boolean,
+    finishAction: () -> Unit = {},
+    cancelAction: () -> Unit = {},
+    registerPauseWaiter: (waiter: () -> Unit) -> Unit,
+    unregisterPauseWaiter: (waiter: () -> Unit) -> Unit,
+    dispatch: (
+        onCompleted: () -> Unit,
+        onCancelled: () -> Unit,
+    ) -> Boolean,
+    onGestureCancelled: (didSettle: Boolean) -> Unit = {},
+): GestureDispatchOutcome {
+    if (isPausedOrClosed()) return GestureDispatchOutcome.NotDispatched
+    val settled = AtomicBoolean(false)
+    val dispatchAttempted = AtomicBoolean(false)
+    val dispatchRejected = AtomicBoolean(false)
+    val dispatched = AtomicBoolean(false)
+    val callbackInvoked = AtomicBoolean(false)
+    var registeredWaiter: (() -> Unit)? = null
+
+    fun settle(cancelled: Boolean): Boolean {
+        if (!settled.compareAndSet(false, true)) return false
+        if (cancelled) cancelAction() else finishAction()
+        return true
+    }
+
+    fun outcomeOnAbort(): GestureDispatchOutcome =
+        if (dispatched.get() || callbackInvoked.get() || (dispatchAttempted.get() && !dispatchRejected.get())) {
+            GestureDispatchOutcome.DispatchedOutcomeUnknown
+        } else {
+            GestureDispatchOutcome.NotDispatched
+        }
+
+    return try {
+        withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine { cont ->
+                val contResumed = AtomicBoolean(false)
+
+                fun tryResume(value: GestureDispatchOutcome) {
+                    if (contResumed.compareAndSet(false, true) && cont.isActive) {
+                        cont.resume(value)
+                    }
+                }
+
+                val waiter: () -> Unit = {
+                    settle(cancelled = true)
+                    tryResume(outcomeOnAbort())
+                }
+                registeredWaiter = waiter
+                registerPauseWaiter(waiter)
+                cont.invokeOnCancellation {
+                    unregisterPauseWaiter(waiter)
+                    settle(cancelled = true)
+                }
+                if (isPausedOrClosed() || !beginInput()) {
+                    unregisterPauseWaiter(waiter)
+                    waiter()
+                    return@suspendCancellableCoroutine
+                }
+                dispatchAttempted.set(true)
+                if (isPausedOrClosed() || settled.get()) {
+                    dispatchRejected.set(true)
+                    unregisterPauseWaiter(waiter)
+                    settle(cancelled = true)
+                    tryResume(GestureDispatchOutcome.NotDispatched)
+                    return@suspendCancellableCoroutine
+                }
+                val ok =
+                    dispatch(
+                        {
+                            callbackInvoked.set(true)
+                            if (isPausedOrClosed()) {
+                                settle(cancelled = true)
+                                tryResume(GestureDispatchOutcome.DispatchedOutcomeUnknown)
+                                return@dispatch
+                            }
+                            val didSettle = settle(cancelled = false)
+                            tryResume(
+                                if (didSettle && !isPausedOrClosed()) {
+                                    GestureDispatchOutcome.Completed
+                                } else {
+                                    GestureDispatchOutcome.DispatchedOutcomeUnknown
+                                },
+                            )
+                        },
+                        {
+                            callbackInvoked.set(true)
+                            val didSettle = settle(cancelled = true)
+                            onGestureCancelled(didSettle)
+                            tryResume(GestureDispatchOutcome.DispatchedOutcomeUnknown)
+                        },
+                    )
+                if (!ok) {
+                    if (!callbackInvoked.get()) {
+                        dispatchRejected.set(true)
+                        settle(cancelled = true)
+                        tryResume(GestureDispatchOutcome.NotDispatched)
+                    } else {
+                        settle(cancelled = true)
+                        tryResume(GestureDispatchOutcome.DispatchedOutcomeUnknown)
+                    }
+                } else {
+                    dispatched.set(true)
+                    if (isPausedOrClosed()) {
+                        settle(cancelled = true)
+                        tryResume(GestureDispatchOutcome.DispatchedOutcomeUnknown)
+                    }
+                }
+            }
+        } ?: outcomeOnAbort()
+    } finally {
+        registeredWaiter?.let(unregisterPauseWaiter)
+        settle(cancelled = true)
+    }
+}
+
+internal fun ensureUncertainGestureMetadata(result: JSONObject): JSONObject =
+    result.apply {
+        put("input_submitted", true)
+        put("effect", "unverifiable")
+        put("verified", false)
+        if (optString("code") == "paused_by_user") {
+            put("input_code", "timeout_outcome_unknown")
+        }
+    }
+
+internal fun resolveSingleStepGestureResult(
+    outcome: GestureDispatchOutcome,
+    paused: Boolean,
+    pausedError: () -> JSONObject,
+    notDispatchedError: () -> JSONObject,
+    unknownError: () -> JSONObject,
+    acceptedResult: () -> JSONObject,
+): JSONObject =
+    when (outcome) {
+        GestureDispatchOutcome.Completed -> acceptedResult()
+        GestureDispatchOutcome.NotDispatched ->
+            if (paused) {
+                pausedError().put("input_submitted", false)
+            } else {
+                notDispatchedError().put("input_submitted", false)
+            }
+        GestureDispatchOutcome.DispatchedOutcomeUnknown ->
+            if (paused) {
+                ensureUncertainGestureMetadata(pausedError())
+            } else {
+                ensureUncertainGestureMetadata(unknownError())
+            }
+    }

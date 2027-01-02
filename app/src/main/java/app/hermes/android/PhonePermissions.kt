@@ -987,7 +987,7 @@ internal object PhonePermissions {
             when (
                 val decision =
                     evaluatePhoneFileAccess(
-                        folderRoot = folder.uri.toString(),
+                        folderRoot = policyContext.rootOverride ?: folder.uri.toString(),
                         folderEditable = folder.edit,
                         access = access,
                         policyContext = policyContext,
@@ -1123,8 +1123,8 @@ internal object PhonePermissions {
                 promptHandle?.let {
                     policyContext?.coordinator?.completeFailed(
                         it,
-                        "文件访问确认已取消或超时",
-                        MobileExecutionStatus.TIMED_OUT,
+                        "文件访问确认已取消",
+                        MobileExecutionStatus.CANCELLED_BY_USER,
                         policyContext.nowWallMs(),
                     )
                 }
@@ -1163,7 +1163,7 @@ internal object PhonePermissions {
             when (
                 val decision =
                     evaluatePhoneFileSave(
-                        folderRoot = folder.uri.toString(),
+                        folderRoot = policyContext.rootOverride ?: folder.uri.toString(),
                         folderEditable = folder.edit,
                         write = write,
                         policyContext = policyContext,
@@ -1295,8 +1295,8 @@ internal object PhonePermissions {
                 promptHandle?.let {
                     policyContext?.coordinator?.completeFailed(
                         it,
-                        "文件保存确认已取消或超时",
-                        MobileExecutionStatus.TIMED_OUT,
+                        "文件保存确认已取消",
+                        MobileExecutionStatus.CANCELLED_BY_USER,
                         policyContext.nowWallMs(),
                     )
                 }
@@ -1326,13 +1326,18 @@ internal object PhonePermissions {
         if (roots.isEmpty()) return deniedLease(requestId, null, null, PHONE_OUTCOME_INVALID_CODE, PHONE_OUTCOME_INVALID_REASON)
         // Pure preflight across all mounted roots: fail closed on DENY and batch prompts into a single decision.
         val needsPrompt = mutableListOf<Triple<PhoneMountedRoot, PhoneFilePolicyContext, MobileGrantDecision.RequireConfirmation>>()
+        val resolvedRootUris = ArrayList<String>(roots.size)
+        var firstPromptRequest: MobileActionAccessRequest? = null
         var fallbackWithoutPolicy = false
         for ((idx, mount) in roots.withIndex()) {
             val policyContext = policyProvider?.invoke(mount.folder)
             if (policyContext == null) {
+                resolvedRootUris.add(mount.folder.uri.toString())
                 fallbackWithoutPolicy = true
                 continue
             }
+            val rootUri = policyContext.rootOverride ?: mount.folder.uri.toString()
+            resolvedRootUris.add(rootUri)
             val mountAccess = if (mount.folder.edit) access else access.withWritable(false)
             val operation =
                 phoneToolOperation(mountAccess.tool, targetExists = null)
@@ -1349,7 +1354,7 @@ internal object PhonePermissions {
                     nowWallMs = policyContext.nowWallMs(),
                     taskId = effectiveTaskId,
                     sessionId = effectiveSessionId,
-                    requestedFileRoot = policyContext.rootOverride ?: mount.folder.uri.toString(),
+                    requestedFileRoot = rootUri,
                     requestedFileCount = 1,
                     inForeground = policyContext.inForeground(),
                     screenUnlocked = policyContext.screenUnlocked(),
@@ -1357,13 +1362,18 @@ internal object PhonePermissions {
                 )
             when (val preDecision = policyContext.policyEngine.evaluate(preflightReq)) {
                 is MobileGrantDecision.Deny -> return deniedLease(requestId, null, policyContext)
-                is MobileGrantDecision.RequireConfirmation -> needsPrompt.add(Triple(mount, policyContext, preDecision))
+                is MobileGrantDecision.RequireConfirmation -> {
+                    if (firstPromptRequest == null) {
+                        firstPromptRequest = preflightReq.copy(requestId = requestId)
+                    }
+                    needsPrompt.add(Triple(mount, policyContext, preDecision))
+                }
                 is MobileGrantDecision.AllowAutonomous -> Unit
             }
         }
+        val rootPairs = roots.mapIndexed { idx, mount -> resolvedRootUris[idx] to mount.folder.edit }
         var approvedOnce = false
         if (needsPrompt.isNotEmpty() || fallbackWithoutPolicy) {
-            val rootPairs = roots.map { it.folder.uri.toString() to it.folder.edit }
             val allTargetRoots = rootPairs.mapTo(linkedSetOf()) { it.first }
             val safePersistOps = resolveMultiRootPersistOps(rootPairs, access)
             val firstPromptCtx = needsPrompt.firstOrNull()?.second
@@ -1394,64 +1404,186 @@ internal object PhonePermissions {
                     "terminal" -> "允许在这些文件夹中运行命令吗？"
                     else -> "允许操作这些文件夹吗？"
                 }
-            val promptResult =
-                request(
-                    Choice(
-                        folder = roots.first().folder,
-                        title = title,
-                        detail = access.detail,
-                        deadline = deadline,
-                        whole = access.tool == "search_files",
-                        writing = false,
-                        allowScreenLocked = firstPromptInfo?.grant?.allowScreenLocked == true,
-                        reasonNote = firstPromptInfo?.detail,
-                        canPersistSession = canPersistSession,
-                        canPersistPersistent = canPersistPersistent,
-                        rootSummary = rootSummaryText,
-                    ),
+            val choice =
+                Choice(
+                    folder = roots.first().folder,
+                    title = title,
+                    detail = access.detail,
+                    deadline = deadline,
+                    whole = access.tool == "search_files",
+                    writing = false,
+                    allowScreenLocked = firstPromptInfo?.grant?.allowScreenLocked == true,
+                    reasonNote = firstPromptInfo?.detail,
+                    canPersistSession = canPersistSession,
+                    canPersistPersistent = canPersistPersistent,
+                    rootSummary = rootSummaryText,
                 )
+            val promptHandle =
+                if (firstPromptCtx != null && firstPromptInfo != null && firstPromptRequest != null) {
+                    firstPromptCtx.coordinator.begin(
+                        request = firstPromptRequest,
+                        grant = firstPromptInfo.grant,
+                        autonomous = false,
+                        scopeSummary = rootSummaryText,
+                        initialStatus = MobileExecutionStatus.AWAITING_CONFIRMATION,
+                        onCancel = {
+                            activeLeases.remove(requestId)
+                            choice.decision.complete(PhonePromptResult.Unavailable)
+                            firstPromptCtx.onCancelActive?.invoke(requestId)
+                            onRevoked()
+                        },
+                    ) ?: return deniedLease(
+                        requestId,
+                        null,
+                        firstPromptCtx,
+                        PHONE_OUTCOME_INVALID_CODE,
+                        PHONE_OUTCOME_INVALID_REASON,
+                    )
+                } else {
+                    null
+                }
+            val promptResult =
+                try {
+                    request(choice)
+                } catch (cancelled: CancellationException) {
+                    activeLeases.remove(requestId)
+                    promptHandle?.let {
+                        firstPromptCtx?.coordinator?.completeFailed(
+                            it,
+                            "文件访问确认已取消",
+                            MobileExecutionStatus.CANCELLED_BY_USER,
+                            firstPromptCtx.nowWallMs(),
+                        )
+                    }
+                    throw cancelled
+                }
             val choiceResult =
                 when (promptResult) {
-                    PhonePromptResult.TimedOut ->
+                    PhonePromptResult.TimedOut -> {
+                        promptHandle?.let {
+                            firstPromptCtx?.coordinator?.completeFailed(
+                                it,
+                                "文件访问确认已超时",
+                                MobileExecutionStatus.TIMED_OUT,
+                                firstPromptCtx.nowWallMs(),
+                            )
+                        }
                         return deniedLease(
                             requestId,
-                            null,
+                            promptHandle,
                             firstPromptCtx,
                             PHONE_OUTCOME_EXPIRED_CODE,
                             PHONE_OUTCOME_APPROVAL_TIMEOUT_REASON,
                         )
-                    PhonePromptResult.Unavailable ->
+                    }
+                    PhonePromptResult.Unavailable -> {
+                        promptHandle?.let {
+                            firstPromptCtx?.coordinator?.completeFailed(
+                                it,
+                                "文件访问确认已取消或失效",
+                                MobileExecutionStatus.CANCELLED_BY_REVOCATION,
+                                firstPromptCtx.nowWallMs(),
+                            )
+                        }
                         return deniedLease(
                             requestId,
-                            null,
+                            promptHandle,
                             firstPromptCtx,
                             PHONE_OUTCOME_INVALID_CODE,
                             PHONE_OUTCOME_INVALID_REASON,
                         )
+                    }
                     is PhonePromptResult.Decided -> promptResult.decision
                 }
             if (choiceResult == PhonePromptDecision.DENY) {
-                return deniedLease(requestId, null, firstPromptCtx)
+                promptHandle?.let {
+                    firstPromptCtx?.coordinator?.completeFailed(
+                        it,
+                        "未获得本次文件操作确认",
+                        MobileExecutionStatus.DENIED,
+                        firstPromptCtx.nowWallMs(),
+                    )
+                }
+                return deniedLease(requestId, promptHandle, firstPromptCtx)
+            }
+            if (firstPromptCtx != null) {
+                val nowWall = firstPromptCtx.nowWallMs()
+                val handleInvalid =
+                    promptHandle != null &&
+                        !firstPromptCtx.coordinator.isHandleValid(promptHandle, nowWall)
+                val explicitlyDenied =
+                    needsPrompt.any { (_, ctx, _) ->
+                        isCapabilityExplicitlyDenied(ctx.store, ctx.subject, MobileCapability.FILES, ctx.nowWallMs())
+                    }
+                if (handleInvalid || explicitlyDenied) {
+                    promptHandle?.let {
+                        firstPromptCtx.coordinator.completeFailed(
+                            it,
+                            "文件访问授权已变更或已撤销",
+                            MobileExecutionStatus.CANCELLED_BY_REVOCATION,
+                            nowWall,
+                        )
+                    }
+                    return deniedLease(
+                        requestId,
+                        promptHandle,
+                        firstPromptCtx,
+                        PHONE_OUTCOME_INVALID_CODE,
+                        PHONE_OUTCOME_INVALID_REASON,
+                    )
+                }
             }
             when (choiceResult) {
                 PhonePromptDecision.ALLOW_PERSISTENT, PhonePromptDecision.ALLOW_SESSION -> {
                     if (firstPromptCtx != null) {
                         val saved =
-                            persistFilesGrantForRoots(
-                                policyContext = firstPromptCtx,
-                                targetRoots = allTargetRoots,
-                                allEditable = roots.all { it.folder.edit },
-                                decision = choiceResult,
-                                sessionId = resolvedSession,
-                                approvedOperations = safePersistOps,
-                            )
+                            try {
+                                persistFilesGrantForRoots(
+                                    policyContext = firstPromptCtx,
+                                    targetRoots = allTargetRoots,
+                                    allEditable = roots.all { it.folder.edit },
+                                    decision = choiceResult,
+                                    sessionId = resolvedSession,
+                                    approvedOperations = safePersistOps,
+                                )
+                            } catch (error: Throwable) {
+                                promptHandle?.let {
+                                    firstPromptCtx.coordinator.completeFailed(
+                                        it,
+                                        "未能保存文件访问授权",
+                                        if (error is CancellationException) {
+                                            MobileExecutionStatus.CANCELLED_BY_USER
+                                        } else {
+                                            MobileExecutionStatus.FAILED
+                                        },
+                                        firstPromptCtx.nowWallMs(),
+                                    )
+                                }
+                                throw error
+                            }
                         if (saved == null) {
+                            promptHandle?.let {
+                                firstPromptCtx.coordinator.completeFailed(
+                                    it,
+                                    "未能保存文件访问授权",
+                                    MobileExecutionStatus.FAILED,
+                                    firstPromptCtx.nowWallMs(),
+                                )
+                            }
                             return deniedLease(
                                 requestId,
-                                null,
+                                promptHandle,
                                 firstPromptCtx,
                                 PHONE_OUTCOME_INVALID_CODE,
                                 PHONE_OUTCOME_INVALID_REASON,
+                            )
+                        }
+                        val modeLabel = if (choiceResult == PhonePromptDecision.ALLOW_PERSISTENT) "持续允许" else "本会话允许"
+                        promptHandle?.let {
+                            firstPromptCtx.coordinator.completeSucceeded(
+                                it,
+                                "已升级为$modeLabel",
+                                firstPromptCtx.nowWallMs(),
                             )
                         }
                     } else if (choiceResult == PhonePromptDecision.ALLOW_SESSION && resolvedSession != null) {
@@ -1463,12 +1595,21 @@ internal object PhonePermissions {
                         }
                     }
                 }
-                PhonePromptDecision.ALLOW_ONCE -> approvedOnce = true
-                PhonePromptDecision.DENY -> return deniedLease(requestId, null, firstPromptCtx)
+                PhonePromptDecision.ALLOW_ONCE -> {
+                    approvedOnce = true
+                    promptHandle?.let {
+                        firstPromptCtx?.coordinator?.completeSucceeded(
+                            it,
+                            "已获本次确认",
+                            firstPromptCtx.nowWallMs(),
+                        )
+                    }
+                }
+                PhonePromptDecision.DENY -> return deniedLease(requestId, promptHandle, firstPromptCtx)
             }
         }
         return executeMultiRootAcquisition(
-            roots = roots.map { it.folder.uri.toString() to it.folder.edit },
+            roots = rootPairs,
             requestId = requestId,
             activeLeases = activeLeases,
             onRevoked = onRevoked,

@@ -1,9 +1,19 @@
 package app.hermes.android
 
+import android.content.SharedPreferences
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestDispatcher
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -11,7 +21,12 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class BotAvatarBookTest {
     @get:Rule
@@ -141,4 +156,291 @@ class BotAvatarBookTest {
                 assertTrue(dir.list().isNullOrEmpty())
             }
         }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun constructionWithPreloadScopeDefersPrefsAndDirectoryAccess() =
+        runTest {
+            val dir = temporary.newFolder()
+            val prefsCalls = AtomicInteger(0)
+            val dirCalls = AtomicInteger(0)
+            val getAllCalls = AtomicInteger(0)
+            val backing = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+            val stillName = "${UUID.randomUUID()}.png"
+            val expected = AvatarSettings(still = stillName, playback = AvatarPlayback.Always)
+            backing.edit().putString("gallery.bot", expected.encode()).commit()
+            val counting = CountingPrefs(backing, getAllCalls)
+            val preloadDispatcher = StandardTestDispatcher()
+            val ioDispatcher = StandardTestDispatcher()
+            val preloadScope = CoroutineScope(SupervisorJob() + preloadDispatcher)
+            try {
+                val book =
+                    BotAvatarBook(
+                        prefsProvider = {
+                            prefsCalls.incrementAndGet()
+                            counting
+                        },
+                        directoryProvider = {
+                            dirCalls.incrementAndGet()
+                            dir
+                        },
+                        preloadScope = preloadScope,
+                        ioDispatcher = ioDispatcher,
+                    )
+                assertEquals(0, prefsCalls.get())
+                assertEquals(0, dirCalls.get())
+                assertEquals(0, getAllCalls.get())
+
+                preloadDispatcher.scheduler.runCurrent()
+                assertEquals(0, prefsCalls.get())
+                assertEquals(0, dirCalls.get())
+                assertEquals(0, getAllCalls.get())
+
+                ioDispatcher.scheduler.runCurrent()
+                assertEquals(1, prefsCalls.get())
+                assertEquals(0, dirCalls.get())
+                assertEquals(1, getAllCalls.get())
+                assertEquals(AvatarSettings(), book.choice("bot"))
+
+                preloadDispatcher.scheduler.runCurrent()
+                assertEquals(expected, book.choice("bot"))
+                book.close()
+            } finally {
+                preloadScope.cancel()
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun updateWhilePreloadPausedWaitsAndPreservesFieldsAndLatePreloadNeverOverwrites() =
+        runTest {
+            val dir = temporary.newFolder()
+            val existingBot = "${UUID.randomUUID()}.png"
+            val existingOther = "${UUID.randomUUID()}.png"
+            File(dir, existingBot).writeText("bot")
+            File(dir, existingOther).writeText("other")
+            val initialBot = AvatarSettings(still = existingBot, playback = AvatarPlayback.Working)
+            val initialOther = AvatarSettings(still = existingOther, playback = AvatarPlayback.Static)
+            val backing = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+            backing
+                .edit()
+                .putString("gallery.bot", initialBot.encode())
+                .putString("gallery.other", initialOther.encode())
+                .commit()
+
+            val preloadDispatcher = StandardTestDispatcher()
+            val ioDispatcher = StandardTestDispatcher()
+            val preloadScope = CoroutineScope(SupervisorJob() + preloadDispatcher)
+            val callerScope = CoroutineScope(SupervisorJob() + preloadDispatcher)
+            try {
+                val book =
+                    BotAvatarBook(
+                        prefsProvider = { backing },
+                        directoryProvider = { dir },
+                        preloadScope = preloadScope,
+                        ioDispatcher = ioDispatcher,
+                    )
+                val save =
+                    callerScope.async {
+                        book.update("bot") { old -> old.copy(playback = AvatarPlayback.Always) }
+                    }
+                preloadDispatcher.scheduler.runCurrent()
+                assertFalse(save.isCompleted)
+
+                drainSchedulers(preloadDispatcher, ioDispatcher) { save.isCompleted }
+                assertTrue(save.isCompleted)
+                save.await()
+
+                val updatedBot = initialBot.copy(playback = AvatarPlayback.Always)
+                assertEquals(updatedBot, book.choice("bot"))
+                assertEquals(updatedBot, BotAvatarBook(backing, dir).choice("bot"))
+
+                // Late preload snapshots must never overwrite a newer save or resurrect a deleted profile.
+                book.publishEntries(mapOf("bot" to initialBot), isActive = true)
+                assertEquals(updatedBot, book.choice("bot"))
+
+                val delete = callerScope.async { book.update("other") { AvatarSettings() } }
+                drainSchedulers(preloadDispatcher, ioDispatcher) { delete.isCompleted }
+                assertTrue(delete.isCompleted)
+                delete.await()
+                assertEquals(AvatarSettings(), book.choice("other"))
+
+                book.publishEntries(mapOf("other" to initialOther), isActive = true)
+                assertEquals(AvatarSettings(), book.choice("other"))
+                book.close()
+            } finally {
+                callerScope.cancel()
+                preloadScope.cancel()
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun loadFailureDuringPreloadRetriesOnceInUpdateAndPreservesExistingFields() =
+        runTest {
+            val dir = temporary.newFolder()
+            val existing = "${UUID.randomUUID()}.png"
+            File(dir, existing).writeText("existing")
+            val initial = AvatarSettings(still = existing, playback = AvatarPlayback.Static)
+            val backing = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+            backing.edit().putString("gallery.bot", initial.encode()).commit()
+            val prefsCalls = AtomicInteger(0)
+            val getAllCalls = AtomicInteger(0)
+            val counting = CountingPrefs(backing, getAllCalls)
+            val preloadDispatcher = StandardTestDispatcher()
+            val ioDispatcher = StandardTestDispatcher()
+            val preloadScope = CoroutineScope(SupervisorJob() + preloadDispatcher)
+            val callerScope = CoroutineScope(SupervisorJob() + preloadDispatcher)
+            try {
+                val book =
+                    BotAvatarBook(
+                        prefsProvider = {
+                            if (prefsCalls.incrementAndGet() == 1) error("transient read failure")
+                            counting
+                        },
+                        directoryProvider = { dir },
+                        preloadScope = preloadScope,
+                        ioDispatcher = ioDispatcher,
+                    )
+                drainSchedulers(preloadDispatcher, ioDispatcher)
+                assertEquals(1, prefsCalls.get())
+                assertEquals(0, getAllCalls.get())
+                assertEquals(AvatarSettings(), book.choice("bot"))
+
+                val save = callerScope.async { book.update("bot") { old -> old.copy(playback = AvatarPlayback.Always) } }
+                drainSchedulers(preloadDispatcher, ioDispatcher) { save.isCompleted }
+                save.await()
+
+                assertEquals(2, prefsCalls.get())
+                assertEquals(1, getAllCalls.get())
+                assertEquals(initial.copy(playback = AvatarPlayback.Always), book.choice("bot"))
+                book.close()
+            } finally {
+                callerScope.cancel()
+                preloadScope.cancel()
+            }
+        }
+
+    @Test
+    fun closeOrScopeCancelMidPreloadDiscardsLateResultsAndFailsClosedWithoutTouchingDisk() =
+        runBlocking {
+            for (useClose in listOf(false, true)) {
+                val dir = temporary.newFolder()
+                val existing = "${UUID.randomUUID()}.png"
+                File(dir, existing).writeText("existing")
+                val initial = AvatarSettings(still = existing, playback = AvatarPlayback.Working)
+                val backing = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+                backing.edit().putString("gallery.bot", initial.encode()).commit()
+
+                val preloadEntered = CountDownLatch(1)
+                val releasePreload = CountDownLatch(1)
+                val updateEntered = CountDownLatch(1)
+                val dirCalls = AtomicInteger(0)
+                val executor = Executors.newSingleThreadExecutor()
+                val ioDispatcher = executor.asCoroutineDispatcher()
+                val preloadScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                try {
+                    val gated =
+                        CountingPrefs(backing, AtomicInteger(0)) {
+                            preloadEntered.countDown()
+                            releasePreload.await(5, TimeUnit.SECONDS)
+                        }
+                    val book =
+                        BotAvatarBook(
+                            prefsProvider = { gated },
+                            directoryProvider = {
+                                dirCalls.incrementAndGet()
+                                dir
+                            },
+                            preloadScope = preloadScope,
+                            ioDispatcher = ioDispatcher,
+                        )
+                    assertTrue(preloadEntered.await(5, TimeUnit.SECONDS))
+
+                    val inFlight =
+                        async(Dispatchers.Default) {
+                            runCatching {
+                                book.update(
+                                    "bot",
+                                    permitted = {
+                                        updateEntered.countDown()
+                                        true
+                                    },
+                                ) { old ->
+                                    val file = create("png").apply { writeText("new") }
+                                    old.copy(still = file.name, playback = AvatarPlayback.Always)
+                                }
+                            }
+                        }
+                    assertTrue(updateEntered.await(5, TimeUnit.SECONDS))
+                    if (useClose) book.close() else preloadScope.cancel()
+                    releasePreload.countDown()
+
+                    val outcome = inFlight.await()
+                    assertTrue("Expected failure when useClose=$useClose", outcome.isFailure)
+                    assertEquals(AvatarSettings(), book.choice("bot"))
+                    assertEquals(0, dirCalls.get())
+                    assertEquals(initial.encode(), backing.getString("gallery.bot", null))
+                    assertEquals(setOf(existing), dir.list().orEmpty().toSet())
+                } finally {
+                    releasePreload.countDown()
+                    preloadScope.cancel()
+                    executor.shutdown()
+                    executor.awaitTermination(5, TimeUnit.SECONDS)
+                }
+            }
+        }
+
+    @Test
+    fun closeDuringCommitRollsBackDiskAndDeletesNewFile() =
+        runBlocking {
+            val dir = temporary.newFolder()
+            val closeDuringCommit = AtomicBoolean(false)
+            lateinit var book: BotAvatarBook
+            val prefs =
+                ChatReadingPositionStoreTest.InMemoryReadingPrefs {
+                    if (closeDuringCommit.get()) book.close()
+                    true
+                }
+            book = BotAvatarBook(prefs, dir)
+            book.update("bot") { it.copy(still = create("png").apply { writeText("first") }.name) }
+            val before = book.choice("bot")
+
+            closeDuringCommit.set(true)
+            val result =
+                runCatching {
+                    book.update("bot") {
+                        it.copy(still = create("png").apply { writeText("second") }.name)
+                    }
+                }
+            assertTrue(result.isFailure)
+            assertEquals(AvatarSettings(), book.choice("bot"))
+            assertEquals(before, BotAvatarBook(prefs, dir).choice("bot"))
+            assertEquals(before.files, dir.list().orEmpty().toSet())
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun drainSchedulers(
+        first: TestDispatcher,
+        second: TestDispatcher,
+        done: () -> Boolean = { false },
+    ) {
+        repeat(64) {
+            first.scheduler.runCurrent()
+            second.scheduler.runCurrent()
+            if (done()) return
+        }
+    }
+
+    private class CountingPrefs(
+        private val delegate: SharedPreferences,
+        private val getAllCalls: AtomicInteger,
+        private val onGetAll: () -> Unit = {},
+    ) : SharedPreferences by delegate {
+        override fun getAll(): MutableMap<String, *> {
+            getAllCalls.incrementAndGet()
+            onGetAll()
+            return delegate.all
+        }
+    }
 }

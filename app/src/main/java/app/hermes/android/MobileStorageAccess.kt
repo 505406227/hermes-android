@@ -247,24 +247,30 @@ internal class MultiFolderStorageManager(
 
     fun downgradeFolderToReadOnly(folderId: String): PersistedFolderGrant? =
         synchronized(lock) {
-            val all = loadAll().toMutableList()
+            val (parsed, unparsed) = loadLedgerStrict()
+            val all = parsed.toMutableList()
             val idx = all.indexOfFirst { it.id == folderId }
             if (idx < 0) return@synchronized null
             val target = all[idx]
             val updated = target.copy(writable = false, revision = UUID.randomUUID().toString())
             all[idx] = updated
-            check(saveAll(all)) { "Failed to persist downgraded grant" }
-            releaseUnusedPermission(all, target.treeUri)
+            check(saveAll(all, unparsed)) { "Failed to persist downgraded grant" }
+            if (canSafelyRelease(unparsed, target.treeUri)) {
+                releaseUnusedPermission(all, target.treeUri)
+            }
             updated
         }
 
     fun revokeFolder(folderId: String): Boolean =
         synchronized(lock) {
-            val all = loadAll().toMutableList()
+            val (parsed, unparsed) = loadLedgerStrict()
+            val all = parsed.toMutableList()
             val removed = all.firstOrNull { it.id == folderId } ?: return@synchronized false
             all.removeAll { it.id == folderId }
-            check(saveAll(all)) { "Failed to persist folder revocation" }
-            releaseUnusedPermission(all, removed.treeUri)
+            check(saveAll(all, unparsed)) { "Failed to persist folder revocation" }
+            if (canSafelyRelease(unparsed, removed.treeUri)) {
+                releaseUnusedPermission(all, removed.treeUri)
+            }
             true
         }
 
@@ -317,7 +323,8 @@ internal class MultiFolderStorageManager(
     ): StorageReconciliationReport =
         synchronized(lock) {
             val liveByUri = backend.persistedUriPermissions().associateBy { it.uri }
-            val all = loadAll().toMutableList()
+            val (parsed, unparsed) = loadLedgerStrict()
+            val all = parsed.toMutableList()
             val active = mutableListOf<PersistedFolderGrant>()
             val revoked = mutableListOf<PersistedFolderGrant>()
             val downgraded = mutableListOf<PersistedFolderGrant>()
@@ -345,7 +352,7 @@ internal class MultiFolderStorageManager(
                 }
             }
             if (changed) {
-                saveAll(all)
+                saveAll(all, unparsed)
             }
             StorageReconciliationReport(
                 activeFolders = active,
@@ -417,16 +424,49 @@ internal class MultiFolderStorageManager(
         }
     }
 
-    private fun loadAll(): List<PersistedFolderGrant> = runCatching { loadAllStrict() }.getOrDefault(emptyList())
+    private fun canSafelyRelease(
+        unparsed: List<Any>,
+        treeUri: String,
+    ): Boolean =
+        unparsed.all { element ->
+            val obj = element as? JSONObject ?: return@all false
+            val candidateUri = obj.opt("tree_uri") as? String ?: return@all false
+            candidateUri.isNotBlank() && candidateUri != treeUri
+        }
+
+    private fun loadAll(): List<PersistedFolderGrant> = runCatching { loadLedgerStrict().first }.getOrDefault(emptyList())
 
     private fun loadAllStrict(): List<PersistedFolderGrant> {
-        val raw = backend.loadRawJson()?.takeIf { it.isNotBlank() } ?: return emptyList()
-        val array = JSONArray(raw)
-        return List(array.length()) { idx -> PersistedFolderGrant.fromJson(array.getJSONObject(idx)) }
+        val (parsed, unparsed) = loadLedgerStrict()
+        check(unparsed.isEmpty()) { "文件夹授权记录包含无法识别的条目，原记录已保留。" }
+        return parsed
     }
 
-    private fun saveAll(items: List<PersistedFolderGrant>): Boolean {
-        val array = JSONArray(items.map { it.toJson() })
+    private fun loadLedgerStrict(): Pair<List<PersistedFolderGrant>, List<Any>> {
+        val raw = backend.loadRawJson()?.takeIf { it.isNotBlank() } ?: return emptyList<PersistedFolderGrant>() to emptyList()
+        val array = JSONArray(raw)
+        val parsed = mutableListOf<PersistedFolderGrant>()
+        val unparsed = mutableListOf<Any>()
+        for (idx in 0 until array.length()) {
+            val element = array.opt(idx) ?: JSONObject.NULL
+            val obj = element as? JSONObject
+            val grant = obj?.let { runCatching { PersistedFolderGrant.fromJson(it) }.getOrNull() }
+            if (grant != null) {
+                parsed += grant
+            } else {
+                unparsed += element
+            }
+        }
+        return parsed to unparsed
+    }
+
+    private fun saveAll(
+        items: List<PersistedFolderGrant>,
+        unparsed: List<Any> = emptyList(),
+    ): Boolean {
+        val array = JSONArray()
+        items.forEach { array.put(it.toJson()) }
+        unparsed.forEach { array.put(it) }
         return backend.saveRawJson(array.toString())
     }
 }
@@ -543,7 +583,12 @@ internal class AndroidStorageGrantBackend(
     private val prefs = app.getSharedPreferences("mobile_multi_folder_grants", Context.MODE_PRIVATE)
     private val resolver = app.contentResolver
 
-    override fun loadRawJson(): String? = prefs.getString(KEY_GRANTS, null)
+    override fun loadRawJson(): String? =
+        try {
+            prefs.getString(KEY_GRANTS, null)
+        } catch (_: ClassCastException) {
+            throw IllegalStateException("文件夹授权记录格式异常，原记录已保留。")
+        }
 
     override fun saveRawJson(serialized: String): Boolean = prefs.commitOrRestore(mapOf(KEY_GRANTS to serialized))
 

@@ -38,6 +38,10 @@ internal class AvatarThumbnails(
         images.remove(name)
     }
 
+    fun clear() {
+        images.evictAll()
+    }
+
     fun cached(name: String): Bitmap? = images.get(name)
 
     suspend fun read(name: String): Bitmap? =

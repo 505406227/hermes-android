@@ -2,13 +2,17 @@ package app.hermes.android
 
 import android.content.Context
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal class RelayOffer(
     val account: DashboardAccount,
@@ -325,11 +329,21 @@ internal object PushRelayCoordinator {
     fun bind(
         context: Context,
         account: DashboardAccount,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        storeProvider: (Context) -> PushRelayStore = ::PushRelayStore,
+        retainNotifications: (Context, Set<String>) -> Unit = RelayNotifications::retain,
+        armJobs: (Context) -> Boolean = RelayJobs::arm,
+        requestJobs: (Context) -> Unit = { RelayJobs.request(it) },
+        isAccountActive: () -> Boolean = {
+            val current = DashboardSessions.currentAccount()
+            (current == null || current === account) && account.signedInForReminders()
+        },
     ) {
         val app = context.applicationContext
-        val store = PushRelayStore(app)
+        val detached = AtomicBoolean(false)
 
         fun narrow(allowed: Set<String>) {
+            val store = storeProvider(app)
             for (entry in store.all()) {
                 if (entry.belongsTo(account) && entry.stage != RelayStage.Retiring && entry.profile !in allowed) {
                     retire(app, entry)
@@ -339,21 +353,36 @@ internal object PushRelayCoordinator {
 
         val detach = account.api.nativeGateway.observeRestrictions(::narrow)
         account.attachView {
+            detached.set(true)
             detach()
             narrow(emptySet())
-            RelayNotifications.retain(app, emptySet())
+            retainNotifications(app, emptySet())
         }
-        val records = store.all()
-        if (records.isNotEmpty()) {
-            val tokens =
-                records
-                    .filter { it.belongsTo(account) && it.stage == RelayStage.Active && store.current(it) }
-                    .flatMap { store.items(it.device) }
-                    .filter { !it.read && it.attempt != null && it.until > now() }
-                    .mapNotNullTo(mutableSetOf()) { it.token }
-            RelayNotifications.retain(app, tokens)
-            RelayJobs.arm(app)
-            if (records.any { it.stage != RelayStage.Active }) RelayJobs.request(app)
+
+        fun stillActive() = !detached.get() && isAccountActive()
+
+        CoroutineScope(ioDispatcher).launch {
+            try {
+                if (!stillActive()) return@launch
+                val store = storeProvider(app)
+                val records = store.all()
+                if (records.isEmpty() || !stillActive()) return@launch
+                val tokens =
+                    records
+                        .filter { it.belongsTo(account) && it.stage == RelayStage.Active && store.current(it) }
+                        .flatMap { store.items(it.device) }
+                        .filter { !it.read && it.attempt != null && it.until > now() }
+                        .mapNotNullTo(mutableSetOf()) { it.token }
+                if (!stillActive()) return@launch
+                retainNotifications(app, tokens)
+                if (!stillActive()) return@launch
+                armJobs(app)
+                if (stillActive() && records.any { it.stage != RelayStage.Active }) requestJobs(app)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Fail-closed if relay storage or scheduling is unavailable off the UI thread.
+            }
         }
     }
 

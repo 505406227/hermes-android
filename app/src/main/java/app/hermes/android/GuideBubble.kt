@@ -31,6 +31,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
@@ -122,6 +123,13 @@ internal data class BubblePresentation(
     val pausedControl: BubblePhoneControlPaused? = null,
     val promptBusy: Boolean = false,
 )
+
+internal fun shouldBlockBubbleStandby(presentation: BubblePresentation): Boolean =
+    presentation.directApproval != null ||
+        presentation.directClarify != null ||
+        presentation.state == HermesBubbleState.Approval ||
+        presentation.state == HermesBubbleState.Clarify ||
+        presentation.pausedControl != null
 
 /**
  * V3 ultra-minimal pure matte floating session bubble:
@@ -283,10 +291,10 @@ internal class GuideBubble(
             }
         }
 
-    private val tuck = Runnable { if (!reduceMotion && !touching && !inlineEditing && !isPromptActive()) displayHandle(true) }
+    private val tuck = Runnable { if (!reduceMotion && !touching && !inlineEditing && !blocksStandby()) displayHandle(true) }
     private val dim =
         Runnable {
-            if (!reduceMotion && !touching && !inlineEditing && !isPromptActive()) {
+            if (!reduceMotion && !touching && !inlineEditing && !blocksStandby()) {
                 root
                     .animate()
                     .alpha(BubbleTimers.DimmedAlpha)
@@ -304,7 +312,7 @@ internal class GuideBubble(
     private val scrollExtend =
         Runnable {
             pendingScrollExtend = false
-            if (!reduceMotion && !tucked && !inlineEditing && !isPromptActive() && window.attached) {
+            if (!reduceMotion && !tucked && !inlineEditing && !blocksStandby() && window.attached) {
                 scheduleStandby(extended = true)
             }
         }
@@ -380,6 +388,8 @@ internal class GuideBubble(
             snapshot.directClarify != null ||
             snapshot.state == HermesBubbleState.Approval ||
             snapshot.state == HermesBubbleState.Clarify
+
+    private fun blocksStandby(): Boolean = shouldBlockBubbleStandby(snapshot)
 
     @SuppressLint("ClickableViewAccessibility")
     private fun buildHierarchy() {
@@ -749,7 +759,7 @@ internal class GuideBubble(
         }
         bodyScroll.setOnScrollChangeListener { _, _, _, _, _ ->
             updateScrollFadeVisibility()
-            if (!tucked && !inlineEditing && !isPromptActive() && !reduceMotion && !pendingScrollExtend) {
+            if (!tucked && !inlineEditing && !blocksStandby() && !reduceMotion && !pendingScrollExtend) {
                 pendingScrollExtend = true
                 root.postDelayed(scrollExtend, BubbleTimers.ScrollExtendDebounceMs)
             }
@@ -923,7 +933,7 @@ internal class GuideBubble(
                 if (maxTextLinePx >= innerCapPx) break
             }
         }
-        val paused = snapshot.pausedControl.takeIf { !cue && !inlineEditing }
+        val paused = snapshot.pausedControl.takeIf { !inlineEditing }
         val showPausedActions = paused != null && paused.allowDirectControls
         val noticeTextForWidth = snapshot.statusNotice?.takeIf { !inlineEditing && it.isNotBlank() }
         val noticeWidthPx =
@@ -968,6 +978,8 @@ internal class GuideBubble(
                     maxOf(
                         (spec.targetWidth(measureState, hostWidthDp, lengthForWidth).value * metrics.density).roundToInt(),
                         naturalWidthPx,
+                        noticeWidthPx,
+                        pausedControlsWidthPx,
                     ).coerceAtMost(maxAllowedWidthPx)
                 else ->
                     maxOf(naturalWidthPx, noticeWidthPx, pausedControlsWidthPx)
@@ -1115,7 +1127,7 @@ internal class GuideBubble(
             // If unsuppressing still leaves < promptMinVisiblePx or overflows approval summary, keep suppressed.
             if (!promptSummarySuppressed && cue && (bodyBudgetPx < promptMinVisiblePx || measureBodyOverflow(bodyBudgetPx))) {
                 promptSummarySuppressed = true
-                rebuildDirectActionsIfNeeded(scheme, cue)
+                rebuildDirectActionsIfNeeded(scheme, showActions)
                 if (directActions.visibility == View.VISIBLE) {
                     directActions.measure(widthExact, heightUnspecified)
                     actionsH = directActions.measuredHeight
@@ -1205,7 +1217,7 @@ internal class GuideBubble(
         }
         val approval = snapshot.directApproval
         val clarify = snapshot.directClarify
-        val paused = snapshot.pausedControl
+        val paused = snapshot.pausedControl.takeIf { !inlineEditing }
         val cue = snapshot.state == HermesBubbleState.Approval || snapshot.state == HermesBubbleState.Clarify
         val colorSig =
             "${scheme.primary.toArgb()}:${scheme.onPrimary.toArgb()}:" +
@@ -1213,21 +1225,27 @@ internal class GuideBubble(
                 "${scheme.onSurface.toArgb()}:${scheme.outlineVariant.toArgb()}"
         val busy = snapshot.promptBusy
         val suppressed = promptSummarySuppressed
+        val pausedSig =
+            if (paused != null && paused.allowDirectControls) {
+                "p:${paused.actionId}:${paused.resumeLabel.length}:${paused.resumeLabel}:" +
+                    "${paused.stopLabel.length}:${paused.stopLabel}"
+            } else {
+                "p:none"
+            }
         val key =
             when {
                 approval != null ->
-                    "a:$colorSig:$busy:$suppressed:${approval.locale.bcp47Tag}:${approval.requestId.length}:${approval.requestId}:" +
+                    "a:$colorSig:$busy:$suppressed:$pausedSig:${approval.locale.bcp47Tag}:" +
+                        "${approval.requestId.length}:${approval.requestId}:" +
                         "${approval.canApproveInline}:${approval.allowChoice}:${approval.canDenyInline}:${approval.isEditPreview}"
                 clarify != null -> {
                     val encodedRaw = clarify.rawOptions.joinToString(",") { "${it.length}:$it" }
                     val encodedDisplay = clarify.options.joinToString(",") { "${it.length}:$it" }
-                    "c:$colorSig:$busy:$suppressed:${clarify.requestId.length}:${clarify.requestId}:" +
+                    "c:$colorSig:$busy:$suppressed:$pausedSig:${clarify.requestId.length}:${clarify.requestId}:" +
                         "${clarify.questionId.length}:${clarify.questionId}:${clarify.rawOptions.size}:$encodedRaw|$encodedDisplay"
                 }
-                !cue && paused != null && paused.allowDirectControls ->
-                    "p:$colorSig:${paused.actionId}:" +
-                        "${paused.resumeLabel.length}:${paused.resumeLabel}:${paused.stopLabel.length}:${paused.stopLabel}"
-                else -> "fallback:$colorSig:${snapshot.state}"
+                !cue && paused != null && paused.allowDirectControls -> "$pausedSig:$colorSig"
+                else -> "fallback:$colorSig:${snapshot.state}:$pausedSig"
             }
         if (renderedActionKey == key) return
         renderedActionKey = key
@@ -1462,88 +1480,7 @@ internal class GuideBubble(
                     ),
                 )
             }
-            !cue && paused != null && paused.allowDirectControls -> {
-                val boundActionId = paused.actionId
-                val row =
-                    LinearLayout(context).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                    }
-                val stopBtn =
-                    TextView(context).apply {
-                        text = paused.stopLabel
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                        typeface = Typeface.create(typeface, Typeface.BOLD)
-                        gravity = Gravity.CENTER
-                        maxLines = 1
-                        ellipsize = android.text.TextUtils.TruncateAt.END
-                        minHeight = dp(48)
-                        setPadding(dp(12), dp(8), dp(12), dp(8))
-                        setTextColor(scheme.onSurface.toArgb())
-                        background =
-                            pillBackground(
-                                fillArgb = scheme.surfaceContainerHigh.toArgb(),
-                                strokeArgb = scheme.outlineVariant.toArgb(),
-                                strokeWidthPx = dp(1),
-                                rippleArgb = withAlpha(scheme.onSurface.toArgb(), 0.14f),
-                            )
-                        isClickable = true
-                        isFocusable = true
-                        filterTouchesWhenObscured = true
-                        contentDescription = paused.stopLabel
-                        val stopObscurity = wirePartialObscurityGuard(this)
-                        setOnClickListener {
-                            if (consumeObscuredClick(stopObscurity)) {
-                                (openSession ?: write).invoke()
-                            } else {
-                                onStopPhoneControl?.invoke(boundActionId)
-                            }
-                        }
-                    }
-                val resumeBtn =
-                    TextView(context).apply {
-                        text = paused.resumeLabel
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                        typeface = Typeface.create(typeface, Typeface.BOLD)
-                        gravity = Gravity.CENTER
-                        maxLines = 1
-                        ellipsize = android.text.TextUtils.TruncateAt.END
-                        minHeight = dp(48)
-                        setPadding(dp(12), dp(8), dp(12), dp(8))
-                        setTextColor(scheme.onPrimary.toArgb())
-                        background =
-                            pillBackground(
-                                fillArgb = scheme.primary.toArgb(),
-                                rippleArgb = withAlpha(scheme.onPrimary.toArgb(), 0.2f),
-                            )
-                        isClickable = true
-                        isFocusable = true
-                        filterTouchesWhenObscured = true
-                        contentDescription = paused.resumeLabel
-                        val resumeObscurity = wirePartialObscurityGuard(this)
-                        setOnClickListener {
-                            if (consumeObscuredClick(resumeObscurity)) {
-                                (openSession ?: write).invoke()
-                            } else {
-                                onResumePhoneControl?.invoke(boundActionId)
-                            }
-                        }
-                    }
-                row.addView(stopBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                row.addView(
-                    resumeBtn,
-                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                        marginStart = dp(8)
-                    },
-                )
-                directActions.addView(
-                    row,
-                    LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ),
-                )
-            }
+            !cue && paused != null && paused.allowDirectControls -> Unit
             else -> {
                 val isEditFallback = approval?.isEditPreview == true
                 val fallbackBtn =
@@ -1575,6 +1512,98 @@ internal class GuideBubble(
                 )
             }
         }
+        if (paused != null && paused.allowDirectControls) {
+            directActions.addView(
+                buildPausedControlsRow(scheme, paused),
+                LinearLayout
+                    .LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply {
+                        if (directActions.childCount > 0) topMargin = dp(8)
+                    },
+            )
+        }
+    }
+
+    private fun buildPausedControlsRow(
+        scheme: ColorScheme,
+        paused: BubblePhoneControlPaused,
+    ): LinearLayout {
+        val boundActionId = paused.actionId
+        val row =
+            LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+        val stopBtn =
+            TextView(context).apply {
+                text = paused.stopLabel
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                typeface = Typeface.create(typeface, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                minHeight = dp(48)
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                setTextColor(scheme.onSurface.toArgb())
+                background =
+                    pillBackground(
+                        fillArgb = scheme.surfaceContainerHigh.toArgb(),
+                        strokeArgb = scheme.outlineVariant.toArgb(),
+                        strokeWidthPx = dp(1),
+                        rippleArgb = withAlpha(scheme.onSurface.toArgb(), 0.14f),
+                    )
+                isClickable = true
+                isFocusable = true
+                filterTouchesWhenObscured = true
+                contentDescription = paused.stopLabel
+                val stopObscurity = wirePartialObscurityGuard(this)
+                setOnClickListener {
+                    if (consumeObscuredClick(stopObscurity)) {
+                        (openSession ?: write).invoke()
+                    } else {
+                        onStopPhoneControl?.invoke(boundActionId)
+                    }
+                }
+            }
+        val resumeBtn =
+            TextView(context).apply {
+                text = paused.resumeLabel
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                typeface = Typeface.create(typeface, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                minHeight = dp(48)
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                setTextColor(scheme.onPrimary.toArgb())
+                background =
+                    pillBackground(
+                        fillArgb = scheme.primary.toArgb(),
+                        rippleArgb = withAlpha(scheme.onPrimary.toArgb(), 0.2f),
+                    )
+                isClickable = true
+                isFocusable = true
+                filterTouchesWhenObscured = true
+                contentDescription = paused.resumeLabel
+                val resumeObscurity = wirePartialObscurityGuard(this)
+                setOnClickListener {
+                    if (consumeObscuredClick(resumeObscurity)) {
+                        (openSession ?: write).invoke()
+                    } else {
+                        onResumePhoneControl?.invoke(boundActionId)
+                    }
+                }
+            }
+        row.addView(stopBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(
+            resumeBtn,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(8)
+            },
+        )
+        return row
     }
 
     private fun updateScrollFadeVisibility() {
@@ -1992,7 +2021,7 @@ internal class GuideBubble(
             cancelStandby()
             root.removeCallbacks(reveal)
             if (!preserveScroll) {
-                bodyScroll.scrollTo(0, 0)
+                bodyScroll.scrollProgrammatically(0, 0)
             }
             if (!streamingExtend) {
                 shown = 0
@@ -2007,6 +2036,8 @@ internal class GuideBubble(
             tucked = false
             root.alpha = 1f
             window.dock(false)
+        } else if (next.pausedControl != null && !tucked) {
+            cancelStandby()
         }
         val promptPayloadChanged =
             snapshot.promptBusy != next.promptBusy ||
@@ -2082,7 +2113,7 @@ internal class GuideBubble(
                     val child = bodyScroll.getChildAt(0)
                     if (child != null) {
                         val targetY = (child.height + bodyScroll.paddingTop + bodyScroll.paddingBottom - bodyScroll.height).coerceAtLeast(0)
-                        bodyScroll.scrollTo(0, targetY)
+                        bodyScroll.scrollProgrammatically(0, targetY)
                     }
                 }
                 updateScrollFadeVisibility()
@@ -2126,7 +2157,7 @@ internal class GuideBubble(
         root.removeCallbacks(dim)
         root.animate().cancel()
         root.alpha = if (tucked) BubbleTimers.StandbyHandleAlpha else 1f
-        if (reduceMotion || tucked || touching || inlineEditing || isPromptActive()) {
+        if (reduceMotion || tucked || touching || inlineEditing || blocksStandby()) {
             standbyDeadlineMs = 0L
             return
         }
@@ -2337,6 +2368,8 @@ private class PeekHeightScrollView(
     context: Context,
 ) : ScrollView(context) {
     var onTouchStateChanged: ((touching: Boolean) -> Unit)? = null
+    private var isTouching = false
+    private var suppressProgrammaticScroll = false
     var maxHeightPx: Int = Int.MAX_VALUE
         set(value) {
             if (field != value) {
@@ -2345,10 +2378,58 @@ private class PeekHeightScrollView(
             }
         }
 
+    fun scrollProgrammatically(
+        x: Int,
+        y: Int,
+    ) {
+        if (isTouching) {
+            scrollTo(x, y)
+            return
+        }
+        suppressProgrammaticScroll = true
+        try {
+            scrollTo(x, y)
+        } finally {
+            suppressProgrammaticScroll = false
+        }
+    }
+
+    override fun sendAccessibilityEvent(eventType: Int) {
+        if (suppressProgrammaticScroll &&
+            !isTouching &&
+            eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
+        ) {
+            return
+        }
+        super.sendAccessibilityEvent(eventType)
+    }
+
+    override fun sendAccessibilityEventUnchecked(event: AccessibilityEvent) {
+        if (suppressProgrammaticScroll &&
+            !isTouching &&
+            event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
+        ) {
+            return
+        }
+        super.sendAccessibilityEventUnchecked(event)
+    }
+
+    override fun onDetachedFromWindow() {
+        isTouching = false
+        suppressProgrammaticScroll = false
+        super.onDetachedFromWindow()
+    }
+
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         when (ev.actionMasked) {
-            MotionEvent.ACTION_DOWN -> onTouchStateChanged?.invoke(true)
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> onTouchStateChanged?.invoke(false)
+            MotionEvent.ACTION_DOWN -> {
+                isTouching = true
+                onTouchStateChanged?.invoke(true)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                isTouching = false
+                onTouchStateChanged?.invoke(false)
+            }
         }
         return super.dispatchTouchEvent(ev)
     }

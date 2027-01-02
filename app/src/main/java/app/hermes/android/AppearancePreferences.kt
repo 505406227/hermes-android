@@ -84,6 +84,24 @@ private fun HermesThemePackSpec.asSelection(): HermesThemePackSpec =
         else -> copy(installedKey = null)
     }
 
+private sealed interface StoredManifestRaw {
+    data object Missing : StoredManifestRaw
+
+    data object WrongType : StoredManifestRaw
+
+    data class Present(
+        val value: String,
+    ) : StoredManifestRaw
+}
+
+private fun SharedPreferences.readStoredManifestRaw(key: String): StoredManifestRaw =
+    try {
+        val raw = getString(key, null)
+        if (raw == null) StoredManifestRaw.Missing else StoredManifestRaw.Present(raw)
+    } catch (_: ClassCastException) {
+        StoredManifestRaw.WrongType
+    }
+
 /** The window, settings, chat and gallery observe one native Compose theme specification. */
 class HermesThemePreferences(
     internal val storage: SharedPreferences,
@@ -98,14 +116,21 @@ class HermesThemePreferences(
         private set
 
     private fun load(key: String): HermesThemePackSpec? {
-        val raw = storage.getString(key, null) ?: return null
+        val raw =
+            when (val stored = storage.readStoredManifestRaw(key)) {
+                StoredManifestRaw.Missing, StoredManifestRaw.WrongType -> return null
+                is StoredManifestRaw.Present -> stored.value
+            }
         return runCatching { localSpec(readThemeManifest(raw)) }.getOrNull()
     }
 
     internal fun hasCorruptStoredManifest(): Boolean =
         listOf(KEY_ACTIVE, KEY_FAVORITE).any { key ->
-            val raw = storage.getString(key, null) ?: return@any false
-            runCatching { localSpec(readThemeManifest(raw)) }.isFailure
+            when (val stored = storage.readStoredManifestRaw(key)) {
+                StoredManifestRaw.Missing -> false
+                StoredManifestRaw.WrongType -> true
+                is StoredManifestRaw.Present -> runCatching { localSpec(readThemeManifest(stored.value)) }.isFailure
+            }
         }
 
     internal fun localSpec(manifest: JSONObject): HermesThemePackSpec {
@@ -140,7 +165,9 @@ class HermesThemePreferences(
         val encoded = selection.toManifestJson(local = true).toString()
         changes.stage(storage, mapOf(KEY_ACTIVE to encoded)) {
             // A newer direct edit can win before the importing page publishes its disk commit.
-            if (storage.getString(KEY_ACTIVE, null) == encoded) config = selection
+            if ((storage.readStoredManifestRaw(KEY_ACTIVE) as? StoredManifestRaw.Present)?.value == encoded) {
+                config = selection
+            }
         }
     }
 
@@ -163,10 +190,27 @@ class HermesThemePreferences(
 internal class ThemeLibrary(
     private val preferences: HermesThemePreferences,
 ) {
+    private sealed interface LoadedInstalledManifest {
+        data object Missing : LoadedInstalledManifest
+
+        data object Unreadable : LoadedInstalledManifest
+
+        data class Parsed(
+            val entries: List<InstalledThemeEntry>,
+            val preservedRaw: List<Any>,
+        ) : LoadedInstalledManifest
+    }
+
     private val loadLock = Any()
 
     @Volatile
     private var loaded = false
+
+    @Volatile
+    private var installedManifestUnreadable = false
+
+    @Volatile
+    private var preservedUnreadableEntries: List<Any> = emptyList()
     private val entryRecords = MutableStateFlow<List<InstalledThemeEntry>>(emptyList())
     private val entryRecordsFlow: StateFlow<List<InstalledThemeEntry>> = entryRecords.asStateFlow()
     private val entries = MutableStateFlow<List<HermesThemePackSpec>>(emptyList())
@@ -177,9 +221,26 @@ internal class ThemeLibrary(
         if (!loaded) {
             synchronized(loadLock) {
                 if (!loaded) {
-                    val decoded = loadInstalledEntries()
-                    entryRecords.value = decoded
-                    entries.value = decoded.map { it.spec }
+                    when (val manifest = loadInstalledManifest()) {
+                        LoadedInstalledManifest.Missing -> {
+                            installedManifestUnreadable = false
+                            preservedUnreadableEntries = emptyList()
+                            entryRecords.value = emptyList()
+                            entries.value = emptyList()
+                        }
+                        LoadedInstalledManifest.Unreadable -> {
+                            installedManifestUnreadable = true
+                            preservedUnreadableEntries = emptyList()
+                            entryRecords.value = emptyList()
+                            entries.value = emptyList()
+                        }
+                        is LoadedInstalledManifest.Parsed -> {
+                            installedManifestUnreadable = false
+                            preservedUnreadableEntries = manifest.preservedRaw
+                            entryRecords.value = manifest.entries
+                            entries.value = manifest.entries.map { it.spec }
+                        }
+                    }
                     loaded = true
                 }
             }
@@ -210,6 +271,7 @@ internal class ThemeLibrary(
     fun installEntries(additions: List<InstalledThemeEntry>): Boolean {
         if (additions.isEmpty()) return false
         val current = ensureLoaded()
+        if (installedManifestUnreadable) return false
         val normalized =
             runCatching {
                 additions.map { entry ->
@@ -222,7 +284,7 @@ internal class ThemeLibrary(
         val selection = normalized.first().applyTo(preferences.config)
         if (updated == current && selection == preferences.config) return true
         val changes = PreferenceChanges()
-        if (updated != current) stageInstalled(changes, updated)
+        if (updated != current && !stageInstalled(changes, updated)) return false
         if (selection != preferences.config) preferences.stageTransfer(changes, selection)
         return synchronized(preferences.storage) { changes.save() }
     }
@@ -240,10 +302,11 @@ internal class ThemeLibrary(
 
     fun removeInstalled(key: String): Boolean {
         val current = ensureLoaded()
+        if (installedManifestUnreadable) return false
         val remaining = current.filterNot { it.key == key }
         if (remaining.size == current.size) return false
         val changes = PreferenceChanges()
-        stageInstalled(changes, remaining)
+        if (!stageInstalled(changes, remaining)) return false
         if (preferences.config.installedKey == key) {
             preferences.stageTransfer(changes, preferences.config.withThemePack(HermesThemePack.Window))
         }
@@ -255,6 +318,7 @@ internal class ThemeLibrary(
         activeConfig: HermesThemePackSpec? = null,
     ): Boolean {
         val current = ensureLoaded()
+        if (installedManifestUnreadable) return false
         val normalized =
             runCatching {
                 val manifest = readThemeManifest(entry.spec.toManifestJson(includePhoto = true).toString())
@@ -264,7 +328,7 @@ internal class ThemeLibrary(
         val targetConfig = activeConfig ?: preferences.config
         if (updated == current && targetConfig == preferences.config) return true
         val changes = PreferenceChanges()
-        if (updated != current) stageInstalled(changes, updated)
+        if (updated != current && !stageInstalled(changes, updated)) return false
         if (targetConfig != preferences.config) preferences.stageTransfer(changes, targetConfig)
         return synchronized(preferences.storage) { changes.save() }
     }
@@ -282,13 +346,24 @@ internal class ThemeLibrary(
     private fun stageInstalled(
         changes: PreferenceChanges,
         updated: List<InstalledThemeEntry>,
-    ) {
-        val serialized = JSONArray().apply { updated.forEach { put(it.toLocalJson()) } }.toString()
+    ): Boolean {
+        if (installedManifestUnreadable) return false
+        val serialized =
+            JSONArray()
+                .apply {
+                    updated.forEach { put(it.toLocalJson()) }
+                    preservedUnreadableEntries.forEach { put(it) }
+                }.toString()
+        if (preservedUnreadableEntries.isNotEmpty()) {
+            val recheckedCorruptCount = countCorruptInstalledEntries(serialized) ?: return false
+            if (recheckedCorruptCount < preservedUnreadableEntries.size) return false
+        }
         val specs = updated.map { it.spec }
         changes.stage(preferences.storage, mapOf(KEY_INSTALLED to serialized)) {
             entryRecords.value = updated
             entries.value = specs
         }
+        return true
     }
 
     private fun decodeInstalledEntry(obj: JSONObject): InstalledThemeEntry {
@@ -312,26 +387,53 @@ internal class ThemeLibrary(
         return InstalledThemeEntry(spec, scope, ThemeOrigin(originKind, originDetail))
     }
 
-    internal fun hasCorruptInstalledManifest(): Boolean {
-        val raw = preferences.storage.getString(KEY_INSTALLED, null) ?: return false
-        val array = runCatching { JSONArray(raw) }.getOrNull() ?: return true
+    private fun countCorruptInstalledEntries(raw: String): Int? {
+        val array = runCatching { JSONArray(raw) }.getOrNull() ?: return null
+        var corruptCount = 0
         for (index in 0 until array.length()) {
-            val obj = runCatching { array.getJSONObject(index) }.getOrNull() ?: return true
-            if (runCatching { decodeInstalledEntry(obj) }.isFailure) return true
+            val obj = runCatching { array.getJSONObject(index) }.getOrNull()
+            if (obj == null || runCatching { decodeInstalledEntry(obj) }.isFailure) {
+                corruptCount++
+            }
         }
-        return false
+        return corruptCount
     }
 
-    private fun loadInstalledEntries(): List<InstalledThemeEntry> {
-        val raw = preferences.storage.getString(KEY_INSTALLED, null) ?: return emptyList()
-        val array = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+    internal fun hasCorruptInstalledManifest(): Boolean {
+        val raw =
+            when (val stored = preferences.storage.readStoredManifestRaw(KEY_INSTALLED)) {
+                StoredManifestRaw.Missing -> return false
+                StoredManifestRaw.WrongType -> return true
+                is StoredManifestRaw.Present -> stored.value
+            }
+        val corruptCount = countCorruptInstalledEntries(raw) ?: return true
+        return corruptCount > 0
+    }
+
+    private fun loadInstalledManifest(): LoadedInstalledManifest {
+        val raw =
+            when (val stored = preferences.storage.readStoredManifestRaw(KEY_INSTALLED)) {
+                StoredManifestRaw.Missing -> return LoadedInstalledManifest.Missing
+                StoredManifestRaw.WrongType -> return LoadedInstalledManifest.Unreadable
+                is StoredManifestRaw.Present -> stored.value
+            }
+        val array = runCatching { JSONArray(raw) }.getOrNull() ?: return LoadedInstalledManifest.Unreadable
         val byKey = LinkedHashMap<String, InstalledThemeEntry>()
+        val preserved = mutableListOf<Any>()
         for (index in 0 until array.length()) {
-            val obj = runCatching { array.getJSONObject(index) }.getOrNull() ?: continue
-            val entry = runCatching { decodeInstalledEntry(obj) }.getOrNull() ?: continue
+            val obj = runCatching { array.getJSONObject(index) }.getOrNull()
+            if (obj == null) {
+                preserved += array.opt(index) ?: JSONObject.NULL
+                continue
+            }
+            val entry = runCatching { decodeInstalledEntry(obj) }.getOrNull()
+            if (entry == null) {
+                preserved += obj
+                continue
+            }
             byKey.putIfAbsent(entry.key, entry)
         }
-        return byKey.values.toList()
+        return LoadedInstalledManifest.Parsed(byKey.values.toList(), preserved)
     }
 
     fun applySyncedSkin(skin: CanonicalSkinDocument): Boolean {

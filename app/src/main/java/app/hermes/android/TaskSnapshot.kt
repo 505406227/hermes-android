@@ -72,41 +72,43 @@ internal fun buildParityCommandCenterSnapshot(
         listOfNotNull(location.sessionId, location.historySessionId, session.confirmedRealSid)
             .forEach { known += profileSessionKey(profile, it) }
         var addedPrompt = false
-        for (part in turn.promptParts.filter(Part::pendingQuestionOrApproval)) {
-            when (part) {
-                is Part.Approval -> {
-                    addedPrompt = true
-                    approvals +=
-                        CommandCenterApprovalInput(
-                            part.requestId,
-                            profile,
-                            sessionId = sid,
-                            sessionTitle = title,
-                            summary = part.safeSummary(),
-                            createdAtEpochMs = turn.startedAt,
-                            expiresAtEpochMs = part.expiresAt,
-                            location = location,
-                            prompt = part,
-                        )
+        if (!session.blocksPromptResponses(turn)) {
+            for (part in turn.promptParts.filter(Part::pendingQuestionOrApproval)) {
+                when (part) {
+                    is Part.Approval -> {
+                        addedPrompt = true
+                        approvals +=
+                            CommandCenterApprovalInput(
+                                part.requestId,
+                                profile,
+                                sessionId = sid,
+                                sessionTitle = title,
+                                summary = part.safeSummary(),
+                                createdAtEpochMs = turn.startedAt,
+                                expiresAtEpochMs = part.expiresAt,
+                                location = location,
+                                prompt = part,
+                            )
+                    }
+                    is Part.Clarify -> {
+                        addedPrompt = true
+                        val pending = part.questions.filterNot { it.qid in part.lockedAnswers }
+                        questions +=
+                            CommandCenterClarifyInput(
+                                part.requestId,
+                                profile,
+                                sessionId = sid,
+                                sessionTitle = title,
+                                question = (pending.firstOrNull() ?: part.questions.firstOrNull())?.question.orEmpty(),
+                                pendingQuestionCount = pending.size,
+                                createdAtEpochMs = turn.startedAt,
+                                expiresAtEpochMs = part.promptExpiry(),
+                                location = location,
+                                prompt = part,
+                            )
+                    }
+                    else -> Unit
                 }
-                is Part.Clarify -> {
-                    addedPrompt = true
-                    val pending = part.questions.filterNot { it.qid in part.lockedAnswers }
-                    questions +=
-                        CommandCenterClarifyInput(
-                            part.requestId,
-                            profile,
-                            sessionId = sid,
-                            sessionTitle = title,
-                            question = (pending.firstOrNull() ?: part.questions.firstOrNull())?.question.orEmpty(),
-                            pendingQuestionCount = pending.size,
-                            createdAtEpochMs = turn.startedAt,
-                            expiresAtEpochMs = part.promptExpiry(),
-                            location = location,
-                            prompt = part,
-                        )
-                }
-                else -> Unit
             }
         }
         val children = turn.parts.filterIsInstance<Part.Subagent>().distinctBy { it.subagentId }

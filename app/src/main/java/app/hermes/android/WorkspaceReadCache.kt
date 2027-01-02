@@ -38,8 +38,9 @@ internal class WorkspaceReadCache(
     internal fun offlineCount(): Int = synchronized(lock) { prefs.all.keys.count { it.startsWith(DATA) } }
 
     /** Clearing disposable previews cannot reset denial markers or authorize a late response. */
-    internal fun clearOffline(): Boolean =
+    internal fun clearOffline(current: () -> Boolean = { true }): Boolean =
         synchronized(lock) {
+            if (!current()) return false
             val stale = pending.values.toList()
             pending.clear()
             stale.forEach { it.result.cancel(Invalidated()) }

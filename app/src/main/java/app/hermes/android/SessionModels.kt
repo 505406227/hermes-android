@@ -1021,6 +1021,7 @@ class ChatState internal constructor(
      * 401 之后旧 restore 的所有结果（包括 allOk）都已作废，
      * 不能把 handle401 设的 restored=false 再盖回 true。
      */
+    @Volatile
     var authGeneration: Int = 0
 
     /** Activity 级作用域：加载更多这类需要善后的动作不能随组合销毁被取消

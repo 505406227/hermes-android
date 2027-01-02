@@ -4,11 +4,16 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.staticCompositionLocalOf
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -18,27 +23,121 @@ import java.util.UUID
 private const val AVATAR_PREFIX = "gallery."
 
 /** The directory and the preferences share the same endpoint, login provider and account boundary. */
-internal class BotAvatarBook(
-    private val prefs: SharedPreferences,
-    val directory: File,
+internal class BotAvatarBook internal constructor(
+    prefsProvider: () -> SharedPreferences,
+    directoryProvider: () -> File,
+    preloadScope: CoroutineScope? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
-    constructor(context: Context, scope: AccountStorageScope) : this(
-        scope.avatarPreferences(context),
-        File(context.applicationContext.noBackupFilesDir, "avatars/${scope.key}"),
+    constructor(
+        prefs: SharedPreferences,
+        directory: File,
+    ) : this(
+        prefsProvider = { prefs },
+        directoryProvider = { directory },
+        preloadScope = null,
     )
 
+    constructor(
+        context: Context,
+        scope: AccountStorageScope,
+        preloadScope: CoroutineScope? = null,
+    ) : this(
+        prefsProvider = { scope.avatarPreferences(context.applicationContext) },
+        directoryProvider = { File(context.applicationContext.noBackupFilesDir, "avatars/${scope.key}") },
+        preloadScope = preloadScope,
+    )
+
+    private val stateLock = Any()
+    private val resolvedPrefs = lazy(LazyThreadSafetyMode.SYNCHRONIZED, prefsProvider)
+    private val resolvedDirectory = lazy(LazyThreadSafetyMode.SYNCHRONIZED, directoryProvider)
+    private val prefs: SharedPreferences get() = resolvedPrefs.value
+    val directory: File get() = resolvedDirectory.value
     private val selections = mutableStateMapOf<String, AvatarSettings>()
+    private val mutatedProfiles = mutableSetOf<String>()
     private val requests = mutableMapOf<String, Any>()
     private val writes = Mutex()
+    private val loadMutex = Mutex()
     private val previews = lazy { AvatarThumbnails(directory) }
     val thumbnails by previews
 
-    init {
-        for ((key, raw) in prefs.all) {
-            if (key.startsWith(AVATAR_PREFIX) && raw is String) {
-                AvatarSettings.decode(raw)?.let { selections[key.removePrefix(AVATAR_PREFIX)] = it }
+    @Volatile private var closed = false
+
+    @Volatile private var loaded = false
+
+    @Volatile private var loadFailed = false
+
+    private val preloadJob: Job? =
+        if (preloadScope == null) {
+            publishEntries(readSnapshot(prefs), isActive = true)
+            loaded = true
+            null
+        } else {
+            preloadScope.launch {
+                val entries =
+                    try {
+                        withContext(ioDispatcher) {
+                            readSnapshot(prefs)
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        loadFailed = true
+                        return@launch
+                    }
+                if (closed || !isActive) return@launch
+                publishEntries(entries, isActive)
+                if (!closed && isActive) loaded = true
             }
         }
+
+    private fun readSnapshot(target: SharedPreferences): Map<String, AvatarSettings> {
+        val snapshot = synchronized(target) { target.all.toMap() }
+        val decoded = LinkedHashMap<String, AvatarSettings>()
+        for ((key, raw) in snapshot) {
+            if (key.startsWith(AVATAR_PREFIX) && raw is String) {
+                AvatarSettings.decode(raw)?.let { decoded[key.removePrefix(AVATAR_PREFIX)] = it }
+            }
+        }
+        return decoded
+    }
+
+    internal fun publishEntries(
+        entries: Map<String, AvatarSettings>,
+        isActive: Boolean,
+    ) {
+        if (entries.isEmpty()) return
+        synchronized(stateLock) {
+            if (closed || !isActive) return
+            for ((profile, settings) in entries) {
+                if (profile !in mutatedProfiles) selections[profile] = settings
+            }
+        }
+    }
+
+    private suspend fun awaitLoaded() {
+        preloadJob?.join()
+        if (closed || preloadJob?.isCancelled == true) error("Bot 已更换，请重新选择")
+        if (loaded) return
+        loadMutex.withLock {
+            if (closed || preloadJob?.isCancelled == true) error("Bot 已更换，请重新选择")
+            if (loaded || !loadFailed) return
+            val entries = withContext(ioDispatcher) { readSnapshot(prefs) }
+            currentCoroutineContext().ensureActive()
+            if (closed || preloadJob?.isCancelled == true) error("Bot 已更换，请重新选择")
+            publishEntries(entries, isActive = currentCoroutineContext().isActive)
+            loadFailed = false
+            loaded = true
+        }
+    }
+
+    fun close() {
+        closed = true
+        preloadJob?.cancel()
+        synchronized(stateLock) {
+            if (selections.isNotEmpty()) selections.clear()
+        }
+        if (previews.isInitialized()) thumbnails.clear()
     }
 
     fun choice(profile: String): AvatarSettings = selections[profile] ?: AvatarSettings()
@@ -75,41 +174,67 @@ internal class BotAvatarBook(
         val owner = currentCoroutineContext()
         val request = Any()
         requests[profile] = request
-        val pending = AvatarImport(directory)
+        var targetDir: File? = null
+        var pending: AvatarImport? = null
         var discard = emptySet<String>()
         var keep = emptySet<String>()
         try {
+            check(!closed) { "Bot 已更换，请重新选择" }
             check(permitted()) { "当前 Bot 不可用" }
+            awaitLoaded()
+            check(!closed && requests[profile] === request && permitted()) { "Bot 已更换，请重新选择" }
+            val dir = withContext(ioDispatcher) { directory }
+            targetDir = dir
+            val importer = AvatarImport(dir)
+            pending = importer
             val prior = choice(profile)
-            val next = pending.change(prior)
+            val next = importer.change(prior)
             writes.withLock {
                 currentCoroutineContext().ensureActive()
-                check(requests[profile] === request && permitted() && prior == choice(profile)) { "Bot 已更换，请重新选择" }
-                check((next.files - prior.files).all(pending::owns))
+                check(!closed && requests[profile] === request && permitted() && prior == choice(profile)) {
+                    "Bot 已更换，请重新选择"
+                }
+                check((next.files - prior.files).all(importer::owns))
                 val key = AVATAR_PREFIX + profile
                 withContext(NonCancellable) {
-                    val saved = withContext(Dispatchers.IO) { replace(key, prior, next) }
+                    val saved = withContext(ioDispatcher) { replace(key, prior, next) }
                     check(saved) { "头像已变化或无法写入，请重新打开后重试" }
-                    if (!owner.isActive || requests[profile] !== request || !permitted()) {
+                    val published =
+                        if (closed || !owner.isActive || requests[profile] !== request || !permitted()) {
+                            false
+                        } else {
+                            synchronized(stateLock) {
+                                if (closed) {
+                                    false
+                                } else {
+                                    mutatedProfiles += profile
+                                    if (next == AvatarSettings()) selections.remove(profile) else selections[profile] = next
+                                    true
+                                }
+                            }
+                        }
+                    if (!published) {
                         keep =
-                            withContext(Dispatchers.IO) {
+                            withContext(ioDispatcher) {
                                 replace(key, next, prior)
                                 stored(key).files
                             }
                         error("Bot 已更换，请重新选择")
                     }
-                    if (next == AvatarSettings()) selections.remove(profile) else selections[profile] = next
                     discard = prior.files - next.files
                     keep = next.files
                 }
             }
         } finally {
             requests.remove(profile, request)
-            withContext(NonCancellable + Dispatchers.IO) {
-                pending.finish(keep)
-                for (name in discard) {
-                    File(directory, name).delete()
-                    if (previews.isInitialized()) thumbnails.forget(name)
+            withContext(NonCancellable + ioDispatcher) {
+                pending?.finish(keep)
+                val dir = targetDir
+                if (dir != null) {
+                    for (name in discard) {
+                        File(dir, name).delete()
+                        if (previews.isInitialized()) thumbnails.forget(name)
+                    }
                 }
             }
         }

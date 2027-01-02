@@ -10,6 +10,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -503,8 +504,11 @@ class Batch998DataIntegrityTest {
         assertEquals("sid-new", readSavedSessionIndex(prefs).entries.single().sid)
         assertEquals(
             "cur-raw",
-            mergeAccountPreference("chat", "${KEY_SESSIONS_CORRUPT_BACKUP_PREFIX}123", "old-raw", "cur-raw"),
+            mergeAccountPreference("chat", "${KEY_SESSIONS_CORRUPT_BACKUP_PREFIX}123", "cur-raw", "cur-raw"),
         )
+        assertThrows(LocalDataMigrationException::class.java) {
+            mergeAccountPreference("chat", "${KEY_SESSIONS_CORRUPT_BACKUP_PREFIX}123", "old-raw", "cur-raw")
+        }
     }
 
     @Test

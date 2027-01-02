@@ -1745,7 +1745,8 @@ internal class NativeGatewaySocket(
             if (cancelSessionId != null && cancelledId is String) {
                 if (cancelledMethod == null || cancelledMethod == "plugin.request") {
                     pendingPhonePluginRequests[cancelledId]?.withdraw(cancelSessionId, cancelledId, plugin = true)
-                } else if (cancelledMethod.startsWith("device.")) {
+                }
+                if (cancelledMethod == null || cancelledMethod.startsWith("device.")) {
                     bridge?.withdraw(cancelSessionId, cancelledId, plugin = false)
                 }
             }

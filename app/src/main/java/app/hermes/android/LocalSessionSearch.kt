@@ -652,8 +652,15 @@ internal class LocalSessionSearch private constructor(
     suspend fun removeOffline(
         reviewed: OfflineContent,
         part: OfflinePart,
+        current: () -> Boolean = { true },
     ): Boolean {
-        if (part == OfflinePart.Workspace || part == OfflinePart.Photos || !reviewed.current(ownerId, revisionState.value)) return false
+        if (part == OfflinePart.Workspace ||
+            part == OfflinePart.Photos ||
+            !current() ||
+            !reviewed.current(ownerId, revisionState.value)
+        ) {
+            return false
+        }
         var removed = false
         return update(
             afterCommit = {
@@ -663,7 +670,7 @@ internal class LocalSessionSearch private constructor(
                 }
             },
         ) { db ->
-            if (!reviewed.current(ownerId, revisionState.value)) return@update false
+            if (!current() || !reviewed.current(ownerId, revisionState.value)) return@update false
             val deleted =
                 when (part) {
                     OfflinePart.Transcripts -> db.delete("transcript_previews", null, null)

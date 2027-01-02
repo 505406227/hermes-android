@@ -601,6 +601,12 @@ internal object LegacySessionData {
             if (!run.isNullOrBlank()) row.put("rid", run)
             val arr = JSONArray().put(row)
             index.preservedUnparsedV2Rows.forEach { arr.put(it) }
+            if (index.hasCorruptRawV2 && index.corruptRawV2 != null) {
+                val backupKey = "${KEY_SESSIONS_CORRUPT_BACKUP_PREFIX}legacy-${phoneTextDigest(index.corruptRawV2).take(16)}"
+                val existing = records[backupKey]
+                if (existing != null && existing != index.corruptRawV2) throw conflictingLegacyData()
+                records[backupKey] = index.corruptRawV2
+            }
             records[KEY_SESSIONS] = arr.toString()
         }
         // Split in the original namespace: an archive must never move the other source's native draft on first open.

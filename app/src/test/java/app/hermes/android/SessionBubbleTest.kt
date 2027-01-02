@@ -1318,4 +1318,355 @@ class SessionBubbleTest {
         assertEquals("还有问题待提交", normalError.notice)
         assertTrue(normalError.isError)
     }
+
+    @Test
+    fun pausedControlIsPreservedDuringApprovalAndClarifyEmissions() {
+        val appearance = HermesThemePackSpec()
+        val pauseToken = Any()
+        val paused =
+            BubblePhoneControlPaused(
+                heading = "Phone control paused · Helper",
+                reasonLabel = "Touch detected",
+                resumeLabel = "Resume",
+                stopLabel = "Stop",
+                actionId = 9L,
+                allowDirectControls = true,
+            )
+        val unidentifiablePaused = paused.copy(actionId = 10L, allowDirectControls = false)
+        val approval =
+            Part.Approval(
+                requestId = "req-paused",
+                command = "echo hello",
+                description = "Echo test",
+                choices = listOf("once", "deny"),
+            )
+        val clarify =
+            Part.Clarify(
+                requestId = "clr-paused",
+                questions = listOf(ClarifyQuestion("q1", "Choose one", listOf("A", "B"), multiSelect = false)),
+                batch = false,
+            )
+        val turn = LiveTurn().apply { parts = listOf(approval) }
+
+        val approvalEmission =
+            buildBubbleEmission(
+                busy = true,
+                answer = null,
+                currentAction = ComposerAction.Queue,
+                currentTurn = turn,
+                prompt = approval,
+                sendText = "Queue",
+                sendEnabled = true,
+                promptFeedback = null,
+                awaiting = false,
+                awaitingUnverified = false,
+                promptBusy = false,
+                stopPending = false,
+                stopNotice = null,
+                contract = NativeChatContract.SessionAuthority,
+                canAnswerPrompt = true,
+                draftFailure = null,
+                hasRecoveryDraft = false,
+                locale = HermesLocale.EN,
+                appearance = appearance,
+                pausedControl = paused,
+                pausedToken = pauseToken,
+                pausedEpoch = 4L,
+            )
+        assertEquals(HermesBubbleState.Approval, approvalEmission.presentation.state)
+        assertEquals(paused, approvalEmission.presentation.pausedControl)
+        assertNotNull(approvalEmission.presentation.directApproval)
+        assertTrue(approvalEmission.presentation.directApproval!!.canApproveInline)
+        assertEquals("${paused.heading} · ${paused.reasonLabel}", approvalEmission.presentation.statusNotice)
+        assertFalse(approvalEmission.presentation.statusNoticeIsError)
+        assertEquals(9L, approvalEmission.pausedActionId)
+        assertSame(pauseToken, approvalEmission.pausedToken)
+        assertEquals(4L, approvalEmission.pausedEpoch)
+
+        val approvalWithFeedback =
+            buildBubbleEmission(
+                busy = true,
+                answer = null,
+                currentAction = ComposerAction.Queue,
+                currentTurn = turn,
+                prompt = approval,
+                sendText = "Queue",
+                sendEnabled = true,
+                promptFeedback = "Retry needed",
+                awaiting = false,
+                awaitingUnverified = false,
+                promptBusy = false,
+                stopPending = false,
+                stopNotice = null,
+                contract = NativeChatContract.SessionAuthority,
+                canAnswerPrompt = true,
+                draftFailure = null,
+                hasRecoveryDraft = false,
+                locale = HermesLocale.EN,
+                appearance = appearance,
+                pausedControl = paused,
+                pausedToken = pauseToken,
+                pausedEpoch = 4L,
+            )
+        assertEquals("${paused.heading} · ${paused.reasonLabel}\nRetry needed", approvalWithFeedback.presentation.statusNotice)
+        assertTrue(approvalWithFeedback.presentation.statusNoticeIsError)
+
+        val clarifyEmission =
+            buildBubbleEmission(
+                busy = true,
+                answer = null,
+                currentAction = ComposerAction.Queue,
+                currentTurn = turn,
+                prompt = clarify,
+                sendText = "Queue",
+                sendEnabled = true,
+                promptFeedback = "已发送，等待确认",
+                awaiting = true,
+                awaitingUnverified = false,
+                promptBusy = true,
+                stopPending = false,
+                stopNotice = null,
+                contract = NativeChatContract.SessionAuthority,
+                canAnswerPrompt = true,
+                draftFailure = null,
+                hasRecoveryDraft = false,
+                locale = HermesLocale.ZH_CN,
+                appearance = appearance,
+                pausedControl = paused,
+                pausedToken = pauseToken,
+                pausedEpoch = 4L,
+            )
+        assertEquals(HermesBubbleState.Clarify, clarifyEmission.presentation.state)
+        assertEquals(paused, clarifyEmission.presentation.pausedControl)
+        assertNotNull(clarifyEmission.presentation.directClarify)
+        assertEquals("${paused.heading} · ${paused.reasonLabel}\n已发送，等待确认", clarifyEmission.presentation.statusNotice)
+        assertFalse(clarifyEmission.presentation.statusNoticeIsError)
+        assertEquals(9L, clarifyEmission.pausedActionId)
+        assertSame(pauseToken, clarifyEmission.pausedToken)
+        assertEquals(4L, clarifyEmission.pausedEpoch)
+
+        val restrictedEmission =
+            buildBubbleEmission(
+                busy = true,
+                answer = null,
+                currentAction = ComposerAction.Queue,
+                currentTurn = turn,
+                prompt = approval,
+                sendText = "Queue",
+                sendEnabled = true,
+                promptFeedback = null,
+                awaiting = false,
+                awaitingUnverified = false,
+                promptBusy = false,
+                stopPending = false,
+                stopNotice = null,
+                contract = NativeChatContract.SessionAuthority,
+                canAnswerPrompt = true,
+                draftFailure = null,
+                hasRecoveryDraft = false,
+                locale = HermesLocale.EN,
+                appearance = appearance,
+                pausedControl = unidentifiablePaused,
+                pausedToken = pauseToken,
+                pausedEpoch = 4L,
+            )
+        assertEquals(unidentifiablePaused, restrictedEmission.presentation.pausedControl)
+        assertEquals(0L, restrictedEmission.pausedActionId)
+        assertNull(restrictedEmission.pausedToken)
+        assertEquals(0L, restrictedEmission.pausedEpoch)
+    }
+
+    @Test
+    fun pausedControlBlocksAutoStandbyWhilePreservingManualTuckAndOneShotUntuck() {
+        val appearance = HermesThemePackSpec()
+        val paused =
+            BubblePhoneControlPaused(
+                heading = "Paused",
+                reasonLabel = "Manual pause",
+                resumeLabel = "Resume",
+                stopLabel = "Stop",
+                actionId = 5L,
+            )
+        val nextPaused = paused.copy(actionId = 6L)
+
+        assertFalse(shouldBlockBubbleStandby(BubblePresentation("hello", HermesBubbleState.Reading, appearance)))
+        assertFalse(shouldBlockBubbleStandby(BubblePresentation("hi", HermesBubbleState.Streaming, appearance)))
+        assertFalse(shouldBlockBubbleStandby(BubblePresentation("", HermesBubbleState.Thinking, appearance)))
+
+        assertTrue(
+            shouldBlockBubbleStandby(
+                BubblePresentation("hello", HermesBubbleState.Reading, appearance, pausedControl = paused),
+            ),
+        )
+        assertTrue(
+            shouldBlockBubbleStandby(
+                BubblePresentation("hi", HermesBubbleState.Streaming, appearance, pausedControl = paused),
+            ),
+        )
+        assertTrue(
+            shouldBlockBubbleStandby(
+                BubblePresentation("", HermesBubbleState.Thinking, appearance, pausedControl = paused),
+            ),
+        )
+        assertTrue(
+            shouldBlockBubbleStandby(
+                BubblePresentation("confirm", HermesBubbleState.Approval, appearance),
+            ),
+        )
+        assertTrue(
+            shouldBlockBubbleStandby(
+                BubblePresentation("choose", HermesBubbleState.Clarify, appearance, pausedControl = paused),
+            ),
+        )
+
+        // Manual tuck after initial untuck on actionId=5 stays tucked even if Approval/Clarify updates keep actionId=5.
+        assertTrue(shouldUntuckForTakeoverPause(tucked = true, prevPaused = null, nextPaused = paused, lastUntuckedActionId = null))
+        assertFalse(shouldUntuckForTakeoverPause(tucked = true, prevPaused = paused, nextPaused = paused, lastUntuckedActionId = 5L))
+        assertFalse(shouldUntuckForTakeoverPause(tucked = true, prevPaused = paused, nextPaused = null, lastUntuckedActionId = 5L))
+        assertTrue(shouldUntuckForTakeoverPause(tucked = true, prevPaused = null, nextPaused = nextPaused, lastUntuckedActionId = null))
+    }
+
+    @Test
+    fun stoppedOrFinishedTurnBlocksPendingConfirmationAndInlinePromptActions() {
+        val session = conversation("stopped")
+        val approval =
+            Part.Approval(
+                requestId = "req-stop",
+                command = "echo hi",
+                description = "Echo",
+                choices = listOf("once", "deny"),
+            )
+        val clarify =
+            Part.Clarify(
+                requestId = "clr-stop",
+                questions = listOf(ClarifyQuestion("q1", "Continue?", listOf("Yes", "No"), multiSelect = false)),
+                batch = false,
+            )
+        val shell = NativeGatewaySocket(1000, profile = "iris")
+        try {
+            val stream =
+                NativeTurnStream(NativeCheckpoint()).apply {
+                    connection = NativeGatewayConnection(shell, NativeChatContract.SessionAuthority, true)
+                    bind("turn-1", 1)
+                }
+            val turn =
+                LiveTurn().apply {
+                    native = stream
+                    parts = listOf(approval)
+                }
+            session.live = turn
+            assertTrue(hasActiveBubblePendingConfirmation(session))
+
+            // Stopping the turn blocks pendingConfirmation and inline prompt responses.
+            stream.stopping = true
+            assertTrue(session.blocksPromptResponses(turn))
+            assertFalse(hasActiveBubblePendingConfirmation(session))
+
+            val paused =
+                BubblePhoneControlPaused(
+                    heading = "Paused",
+                    reasonLabel = "Manual pause",
+                    resumeLabel = "Resume",
+                    stopLabel = "Stop",
+                    actionId = 12L,
+                )
+            val token = Any()
+            val stopApprovalEmission =
+                buildBubbleEmission(
+                    busy = true,
+                    answer = null,
+                    currentAction = ComposerAction.Queue,
+                    currentTurn = turn,
+                    prompt = approval,
+                    sendText = "Queue",
+                    sendEnabled = true,
+                    promptFeedback = null,
+                    awaiting = false,
+                    awaitingUnverified = false,
+                    promptBusy = false,
+                    stopPending = true,
+                    stopNotice = STOP_SENT,
+                    contract = NativeChatContract.SessionAuthority,
+                    canAnswerPrompt = false,
+                    draftFailure = null,
+                    hasRecoveryDraft = false,
+                    locale = HermesLocale.ZH_CN,
+                    appearance = HermesThemePackSpec(),
+                    pausedControl = paused,
+                    pausedToken = token,
+                    pausedEpoch = 3L,
+                )
+            assertFalse(stopApprovalEmission.presentation.directApproval!!.canApproveInline)
+            assertFalse(stopApprovalEmission.presentation.directApproval!!.canDenyInline)
+            assertEquals(paused, stopApprovalEmission.presentation.pausedControl)
+            assertEquals(12L, stopApprovalEmission.pausedActionId)
+            assertSame(token, stopApprovalEmission.pausedToken)
+
+            val stopClarifyEmission =
+                buildBubbleEmission(
+                    busy = true,
+                    answer = null,
+                    currentAction = ComposerAction.Queue,
+                    currentTurn = turn,
+                    prompt = clarify,
+                    sendText = "Queue",
+                    sendEnabled = true,
+                    promptFeedback = null,
+                    awaiting = false,
+                    awaitingUnverified = false,
+                    promptBusy = false,
+                    stopPending = true,
+                    stopNotice = STOP_SENT,
+                    contract = NativeChatContract.SessionAuthority,
+                    canAnswerPrompt = false,
+                    draftFailure = null,
+                    hasRecoveryDraft = false,
+                    locale = HermesLocale.ZH_CN,
+                    appearance = HermesThemePackSpec(),
+                    pausedControl = paused,
+                    pausedToken = token,
+                    pausedEpoch = 3L,
+                )
+            assertNull(stopClarifyEmission.presentation.directClarify)
+            assertNull(stopClarifyEmission.clarify)
+            assertEquals(paused, stopClarifyEmission.presentation.pausedControl)
+            assertEquals(12L, stopClarifyEmission.pausedActionId)
+
+            // Finished turn also blocks pendingConfirmation and drops prompt mode in emissions.
+            stream.stopping = false
+            turn.finished = true
+            assertFalse(hasActiveBubblePendingConfirmation(session))
+            val finishedEmission =
+                buildBubbleEmission(
+                    busy = false,
+                    answer = "Done",
+                    currentAction = ComposerAction.Send,
+                    currentTurn = turn,
+                    prompt = approval,
+                    sendText = "Send",
+                    sendEnabled = true,
+                    promptFeedback = null,
+                    awaiting = false,
+                    awaitingUnverified = false,
+                    promptBusy = false,
+                    stopPending = false,
+                    stopNotice = null,
+                    contract = NativeChatContract.SessionAuthority,
+                    canAnswerPrompt = true,
+                    draftFailure = null,
+                    hasRecoveryDraft = false,
+                    locale = HermesLocale.ZH_CN,
+                    appearance = HermesThemePackSpec(),
+                    pausedControl = paused,
+                    pausedToken = token,
+                    pausedEpoch = 3L,
+                )
+            assertEquals(HermesBubbleState.Reading, finishedEmission.presentation.state)
+            assertNull(finishedEmission.presentation.directApproval)
+            assertNull(finishedEmission.approval)
+            assertEquals(paused, finishedEmission.presentation.pausedControl)
+        } finally {
+            shell.close()
+        }
+    }
 }

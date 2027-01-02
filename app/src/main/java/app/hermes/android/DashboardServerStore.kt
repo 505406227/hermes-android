@@ -192,9 +192,15 @@ internal class DashboardServerStore(
 ) {
     constructor(context: Context) : this(context.getSharedPreferences("dashboard_servers", Context.MODE_PRIVATE))
 
+    private fun safeString(key: String): String? =
+        try {
+            prefs.getString(key, null)
+        } catch (_: ClassCastException) {
+            null
+        }
+
     private fun confirmedHttpOriginsLocked(): Set<String> =
-        prefs
-            .getString("confirmed_http", null)
+        safeString("confirmed_http")
             .orEmpty()
             .lineSequence()
             .filter(String::isNotEmpty)
@@ -217,8 +223,7 @@ internal class DashboardServerStore(
         get() =
             synchronized(prefs) {
                 val confirmedHttp = confirmedHttpOriginsLocked()
-                prefs
-                    .getString("servers", null)
+                safeString("servers")
                     .orEmpty()
                     .lineSequence()
                     .filter { it.isNotEmpty() }
@@ -229,9 +234,9 @@ internal class DashboardServerStore(
             }
 
     val active: DashboardServer?
-        get() = prefs.getString("active", null)?.let { key -> servers.firstOrNull { it.originKey == key } }
+        get() = safeString("active")?.let { key -> servers.firstOrNull { it.originKey == key } }
 
-    fun label(server: DashboardServer): String? = prefs.getString("label." + server.originKey, null)
+    fun label(server: DashboardServer): String? = safeString("label." + server.originKey)
 
     fun rename(
         server: DashboardServer,
@@ -246,7 +251,7 @@ internal class DashboardServerStore(
             prefs.commitOrRestore(mapOf(key to name.ifEmpty { null }))
         }
 
-    fun lastProvider(server: DashboardServer): String? = prefs.getString("last-provider." + server.originKey, null)
+    fun lastProvider(server: DashboardServer): String? = safeString("last-provider." + server.originKey)
 
     fun recordProvider(
         server: DashboardServer,
@@ -313,7 +318,7 @@ internal class DashboardServerStore(
                     "last-provider.${server.originKey}" to null,
                     "label.${server.originKey}" to null,
                 )
-            if (prefs.getString("active", null) == server.originKey) fields["active"] = null
+            if (safeString("active") == server.originKey) fields["active"] = null
             check(prefs.commitOrRestore(fields)) { "未能保存服务器列表" }
         }
     }

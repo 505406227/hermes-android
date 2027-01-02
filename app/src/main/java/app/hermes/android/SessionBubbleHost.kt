@@ -600,7 +600,208 @@ internal fun resolveBubbleEmissionState(
             )
     }
 
-private class BubbleEmission(
+internal fun hasActiveBubblePendingConfirmation(
+    session: SessionState,
+    turn: LiveTurn? = session.live,
+): Boolean =
+    turn != null &&
+        !turn.finished &&
+        !session.blocksPromptResponses(turn) &&
+        turn.parts.any { it.pendingQuestionOrApproval() }
+
+internal fun mergePausedAndPromptNotice(
+    pausedControl: BubblePhoneControlPaused?,
+    existingNotice: String?,
+    existingIsError: Boolean,
+): Pair<String?, Boolean> {
+    if (pausedControl == null) return existingNotice to existingIsError
+    val pauseSummary = "${pausedControl.heading} · ${pausedControl.reasonLabel}"
+    return if (existingNotice.isNullOrBlank()) {
+        pauseSummary to false
+    } else {
+        "$pauseSummary\n$existingNotice" to existingIsError
+    }
+}
+
+internal fun buildBubbleEmission(
+    busy: Boolean,
+    answer: String?,
+    currentAction: ComposerAction?,
+    currentTurn: LiveTurn?,
+    prompt: Part?,
+    sendText: String?,
+    sendEnabled: Boolean,
+    promptFeedback: String?,
+    awaiting: Boolean,
+    awaitingUnverified: Boolean,
+    promptBusy: Boolean,
+    stopPending: Boolean,
+    stopNotice: String?,
+    contract: NativeChatContract?,
+    canAnswerPrompt: Boolean,
+    draftFailure: String?,
+    hasRecoveryDraft: Boolean,
+    locale: HermesLocale,
+    appearance: HermesThemePackSpec,
+    pausedControl: BubblePhoneControlPaused?,
+    pausedToken: Any?,
+    pausedEpoch: Long,
+): BubbleEmission {
+    val allowPausedActions = pausedControl?.allowDirectControls == true
+    val pausedActionId = if (allowPausedActions && pausedControl != null) pausedControl.actionId else 0L
+    val resolvedPausedToken = if (allowPausedActions) pausedToken else null
+    val resolvedPausedEpoch = if (allowPausedActions) pausedEpoch else 0L
+    val turnActive = currentTurn != null && !currentTurn.finished
+    val canAnswer = turnActive && !stopPending && canAnswerPrompt
+    return when {
+        prompt is Part.Approval && turnActive -> {
+            val direct =
+                buildBubbleDirectApproval(
+                    prompt,
+                    contract,
+                    canAnswer = canAnswer,
+                    locale = locale,
+                )
+            val (notice, noticeIsError) =
+                mergePausedAndPromptNotice(
+                    pausedControl = pausedControl,
+                    existingNotice = promptFeedback ?: draftFailure ?: stopNotice,
+                    existingIsError = true,
+                )
+            BubbleEmission(
+                presentation =
+                    BubblePresentation(
+                        text = direct.summary,
+                        state = HermesBubbleState.Approval,
+                        appearance = appearance,
+                        actionLabel = sendText,
+                        actionEnabled = sendEnabled,
+                        statusNotice = notice,
+                        statusNoticeIsError = noticeIsError,
+                        hasRecoveryDraft = hasRecoveryDraft,
+                        directApproval = direct,
+                        pausedControl = pausedControl,
+                        promptBusy = promptBusy,
+                    ),
+                action = currentAction,
+                turn = currentTurn,
+                approval = prompt,
+                clarify = null,
+                pausedActionId = pausedActionId,
+                pausedToken = resolvedPausedToken,
+                pausedEpoch = resolvedPausedEpoch,
+            )
+        }
+        prompt is Part.Clarify && turnActive -> {
+            val direct = if (canAnswer) buildBubbleDirectClarify(prompt) else null
+            val text =
+                direct?.question
+                    ?: prompt.questions
+                        .firstOrNull()
+                        ?.question
+                        ?.let(::sanitizeSingleLineMeta)
+                        ?.takeIf { !isBubbleVisuallyBlank(it) }
+                    ?: "请选择"
+            val clarifyNoticeState =
+                resolveClarifyBubbleNotice(
+                    awaiting = awaiting,
+                    awaitingUnverified = awaitingUnverified,
+                    promptFeedback = promptFeedback,
+                    draftFailure = draftFailure,
+                )
+            val (notice, noticeIsError) =
+                mergePausedAndPromptNotice(
+                    pausedControl = pausedControl,
+                    existingNotice = clarifyNoticeState.notice ?: stopNotice,
+                    existingIsError =
+                        if (clarifyNoticeState.notice != null) {
+                            clarifyNoticeState.isError
+                        } else {
+                            false
+                        },
+                )
+            BubbleEmission(
+                presentation =
+                    BubblePresentation(
+                        text = text,
+                        state = HermesBubbleState.Clarify,
+                        appearance = appearance,
+                        actionLabel = sendText,
+                        actionEnabled = sendEnabled,
+                        statusNotice = notice,
+                        statusNoticeIsError = noticeIsError,
+                        hasRecoveryDraft = hasRecoveryDraft,
+                        directClarify = direct,
+                        pausedControl = pausedControl,
+                        promptBusy = promptBusy,
+                    ),
+                action = currentAction,
+                turn = currentTurn,
+                approval = null,
+                clarify = if (direct != null) prompt else null,
+                pausedActionId = pausedActionId,
+                pausedToken = resolvedPausedToken,
+                pausedEpoch = resolvedPausedEpoch,
+            )
+        }
+        else ->
+            BubbleEmission(
+                presentation =
+                    resolveBubbleEmissionState(
+                        busy = busy,
+                        answer = answer,
+                        draftFailure = draftFailure,
+                        hasRecoveryDraft = hasRecoveryDraft,
+                        pausedControl = pausedControl,
+                        appearance = appearance,
+                        actionLabel = sendText,
+                        actionEnabled = sendEnabled,
+                    ),
+                action = currentAction,
+                turn = currentTurn,
+                approval = null,
+                clarify = null,
+                pausedActionId = pausedActionId,
+                pausedToken = resolvedPausedToken,
+                pausedEpoch = resolvedPausedEpoch,
+            )
+    }
+}
+
+private data class RawPausedGuideState(
+    val token: Any,
+    val epoch: Long,
+    val heading: String,
+    val reasonLabel: String,
+    val resumeLabel: String,
+    val stopLabel: String,
+    val allowDirectControls: Boolean,
+)
+
+private data class BubbleSnapshot(
+    val busy: Boolean,
+    val answer: String?,
+    val currentAction: ComposerAction?,
+    val currentTurn: LiveTurn?,
+    val prompt: Part?,
+    val sendText: String?,
+    val sendEnabled: Boolean,
+    val promptFeedback: String?,
+    val awaiting: Boolean,
+    val awaitingUnverified: Boolean,
+    val promptBusy: Boolean,
+    val stopPending: Boolean,
+    val stopNotice: String?,
+    val contract: NativeChatContract?,
+    val canAnswerPrompt: Boolean,
+    val draftFailure: String?,
+    val hasRecoveryDraft: Boolean,
+    val locale: HermesLocale,
+    val appearance: HermesThemePackSpec,
+    val paused: RawPausedGuideState?,
+)
+
+internal class BubbleEmission(
     val presentation: BubblePresentation,
     val action: ComposerAction?,
     val turn: LiveTurn?,
@@ -625,7 +826,7 @@ internal class SessionBubbleHost(
     val session get() = target.session
     val action get() = session.bubbleAction(preference())
     val appearance get() = activity.visibleAppearance()
-    val pendingConfirmation get() = session.live?.parts?.any { it.pendingQuestionOrApproval() } == true
+    val pendingConfirmation get() = hasActiveBubblePendingConfirmation(session)
     val canUseInlineReply: Boolean
         get() = overlay?.canInlineReply == true && overlay?.isAccessibilityOverlay == false
     private val auth = state.authGeneration
@@ -772,15 +973,20 @@ internal class SessionBubbleHost(
                         if (current !== this@SessionBubbleHost || !available()) {
                             null
                         } else {
+                            val currentTurn = session.live
                             val busy =
-                                session.live?.finished == false ||
+                                currentTurn?.finished == false ||
                                     draft.sending ||
                                     !session.queue.paused &&
                                     session.queue.entries.any { it.fromBubble }
-                            val prompt = session.live?.parts?.lastOrNull { it.pendingQuestionOrApproval() }
+                            val prompt =
+                                if (currentTurn != null && !currentTurn.finished) {
+                                    currentTurn.parts.lastOrNull { it.pendingQuestionOrApproval() }
+                                } else {
+                                    null
+                                }
                             val answer = normalizeBubbleReply(session.bubbleAnswer())
                             val currentAction = action
-                            val currentTurn = session.live
                             val sendText =
                                 currentAction?.let {
                                     if (draft.text.isLongBubbleText()) "${it.label}全文" else it.label
@@ -796,7 +1002,8 @@ internal class SessionBubbleHost(
                                 promptRequestId
                                     ?.let { currentTurn?.promptFeedback?.get(it) }
                                     ?.takeIf(String::isNotBlank)
-                            val conn = currentTurn?.native?.connection
+                            val nativeStream = currentTurn?.native
+                            val conn = nativeStream?.connection
                             val awaitingEntry = promptRequestId?.let { currentTurn?.awaitingClarify?.get(it) }
                             val awaiting =
                                 promptRequestId != null &&
@@ -809,10 +1016,23 @@ internal class SessionBubbleHost(
                                     awaitingEntry != null &&
                                     !awaiting
                             val promptBusy = promptRequestId != null && (session.approvalBusy != null || awaiting)
+                            val stopPending = currentTurn != null && session.blocksPromptResponses(currentTurn)
+                            val stopNotice = if (stopPending) session.feedback.pendingStop()?.text else null
+                            val canAnswerPrompt =
+                                conn != null &&
+                                    nativeStream != null &&
+                                    currentTurn != null &&
+                                    !currentTurn.finished &&
+                                    !stopPending &&
+                                    when (prompt) {
+                                        is Part.Approval -> nativeStream.canAnswer(prompt)
+                                        is Part.Clarify -> nativeStream.canAnswer(prompt)
+                                        else -> false
+                                    }
                             val assistService = PhoneAssistService.active
                             val guideToken = assistService?.activeGuideToken
                             val guideEpoch = assistService?.guidePauseEpoch ?: 0L
-                            val pausedResult =
+                            val rawPaused =
                                 if (assistService != null &&
                                     assistService.guiding &&
                                     assistService.guidePaused &&
@@ -843,11 +1063,6 @@ internal class SessionBubbleHost(
                                                     ?.identity,
                                             guideOriginLabel = guideOriginLabel,
                                         )
-                                    if (assignedPauseToken !== guideToken || assignedPauseEpoch != guideEpoch) {
-                                        assignedPauseToken = guideToken
-                                        assignedPauseEpoch = guideEpoch
-                                        assignedPauseActionId = ++nextPauseActionId
-                                    }
                                     val reason = assistService.guidePauseReason ?: GuidePauseReason.Manual
                                     val heading =
                                         if (scopeResolution.scopeLabel != null) {
@@ -858,150 +1073,82 @@ internal class SessionBubbleHost(
                                         } else {
                                             localized.getString(R.string.parity_phone_control_paused_title)
                                         }
-                                    val control =
-                                        BubblePhoneControlPaused(
-                                            heading = heading,
-                                            reasonLabel = localized.getString(reason.labelResId),
-                                            resumeLabel = localized.getString(R.string.parity_phone_control_resume),
-                                            stopLabel = localized.getString(R.string.parity_phone_control_stop),
-                                            actionId = assignedPauseActionId,
-                                            allowDirectControls = scopeResolution.allowDirectControls,
-                                        )
-                                    Triple(control, assignedPauseActionId, guideToken)
+                                    RawPausedGuideState(
+                                        token = guideToken,
+                                        epoch = guideEpoch,
+                                        heading = heading,
+                                        reasonLabel = localized.getString(reason.labelResId),
+                                        resumeLabel = localized.getString(R.string.parity_phone_control_resume),
+                                        stopLabel = localized.getString(R.string.parity_phone_control_stop),
+                                        allowDirectControls = scopeResolution.allowDirectControls,
+                                    )
                                 } else {
-                                    assignedPauseToken = null
-                                    assignedPauseEpoch = 0L
-                                    assignedPauseActionId = 0L
                                     null
                                 }
-                            val pausedControl = pausedResult?.first
-                            val allowPausedActions = pausedControl?.allowDirectControls == true
-                            val pausedActionId = if (allowPausedActions) pausedResult?.second ?: 0L else 0L
-                            val pausedToken = if (allowPausedActions) pausedResult?.third else null
-                            val emission =
-                                when {
-                                    prompt is Part.Approval -> {
-                                        val nativeStream = currentTurn?.native
-                                        val contract = nativeStream?.connection?.contract
-                                        val stopPending = currentTurn != null && session.blocksPromptResponses(currentTurn)
-                                        val stopNotice =
-                                            if (stopPending) {
-                                                session.feedback.pendingStop()?.text
-                                            } else {
-                                                null
-                                            }
-                                        val canAnswer =
-                                            nativeStream?.connection != null &&
-                                                nativeStream.canAnswer(prompt) &&
-                                                !stopPending
-                                        val direct =
-                                            buildBubbleDirectApproval(
-                                                prompt,
-                                                contract,
-                                                canAnswer = canAnswer,
-                                                locale = bubbleLocale,
-                                            )
-                                        BubbleEmission(
-                                            presentation =
-                                                BubblePresentation(
-                                                    text = direct.summary,
-                                                    state = HermesBubbleState.Approval,
-                                                    appearance = appearance,
-                                                    actionLabel = sendText,
-                                                    actionEnabled = sendEnabled,
-                                                    statusNotice = promptFeedback ?: draft.failure ?: stopNotice,
-                                                    hasRecoveryDraft = draft.recovery != null,
-                                                    directApproval = direct,
-                                                    promptBusy = promptBusy,
-                                                ),
-                                            action = currentAction,
-                                            turn = currentTurn,
-                                            approval = prompt,
-                                            clarify = null,
-                                        )
-                                    }
-                                    prompt is Part.Clarify -> {
-                                        val nativeStream = currentTurn?.native
-                                        val stopPending = currentTurn != null && session.blocksPromptResponses(currentTurn)
-                                        val stopNotice =
-                                            if (stopPending) {
-                                                session.feedback.pendingStop()?.text
-                                            } else {
-                                                null
-                                            }
-                                        val canAnswer =
-                                            nativeStream?.connection != null &&
-                                                nativeStream.canAnswer(prompt) &&
-                                                !stopPending
-                                        val direct = if (canAnswer) buildBubbleDirectClarify(prompt) else null
-                                        val text =
-                                            direct?.question
-                                                ?: prompt.questions
-                                                    .firstOrNull()
-                                                    ?.question
-                                                    ?.let(::sanitizeSingleLineMeta)
-                                                    ?.takeIf { !isBubbleVisuallyBlank(it) }
-                                                ?: "请选择"
-                                        val clarifyNoticeState =
-                                            resolveClarifyBubbleNotice(
-                                                awaiting = awaiting,
-                                                awaitingUnverified = awaitingUnverified,
-                                                promptFeedback = promptFeedback,
-                                                draftFailure = draft.failure,
-                                            )
-                                        BubbleEmission(
-                                            presentation =
-                                                BubblePresentation(
-                                                    text = text,
-                                                    state = HermesBubbleState.Clarify,
-                                                    appearance = appearance,
-                                                    actionLabel = sendText,
-                                                    actionEnabled = sendEnabled,
-                                                    statusNotice = clarifyNoticeState.notice ?: stopNotice,
-                                                    statusNoticeIsError =
-                                                        if (clarifyNoticeState.notice != null) {
-                                                            clarifyNoticeState.isError
-                                                        } else {
-                                                            false
-                                                        },
-                                                    hasRecoveryDraft = draft.recovery != null,
-                                                    directClarify = direct,
-                                                    promptBusy = promptBusy,
-                                                ),
-                                            action = currentAction,
-                                            turn = currentTurn,
-                                            approval = null,
-                                            clarify = if (direct != null) prompt else null,
-                                        )
-                                    }
-                                    else ->
-                                        BubbleEmission(
-                                            presentation =
-                                                resolveBubbleEmissionState(
-                                                    busy = busy,
-                                                    answer = answer,
-                                                    draftFailure = draft.failure,
-                                                    hasRecoveryDraft = draft.recovery != null,
-                                                    pausedControl = pausedControl,
-                                                    appearance = appearance,
-                                                    actionLabel = sendText,
-                                                    actionEnabled = sendEnabled,
-                                                ),
-                                            action = currentAction,
-                                            turn = currentTurn,
-                                            approval = null,
-                                            clarify = null,
-                                            pausedActionId = pausedActionId,
-                                            pausedToken = pausedToken,
-                                            pausedEpoch = if (allowPausedActions) guideEpoch else 0L,
-                                        )
-                                }
-                            emission
+                            BubbleSnapshot(
+                                busy = busy,
+                                answer = answer,
+                                currentAction = currentAction,
+                                currentTurn = currentTurn,
+                                prompt = prompt,
+                                sendText = sendText,
+                                sendEnabled = sendEnabled,
+                                promptFeedback = promptFeedback,
+                                awaiting = awaiting,
+                                awaitingUnverified = awaitingUnverified,
+                                promptBusy = promptBusy,
+                                stopPending = stopPending,
+                                stopNotice = stopNotice,
+                                contract = conn?.contract,
+                                canAnswerPrompt = canAnswerPrompt,
+                                draftFailure = draft.failure,
+                                hasRecoveryDraft = draft.recovery != null,
+                                locale = bubbleLocale,
+                                appearance = appearance,
+                                paused = rawPaused,
+                            )
                         }
-                    }.collect { emitted ->
-                        if (emitted == null) {
+                    }.collect { snap ->
+                        if (snap == null) {
                             close()
                         } else {
+                            val pausedActionId = resolvePauseActionId(snap.paused)
+                            val pausedControl =
+                                snap.paused?.let { raw ->
+                                    BubblePhoneControlPaused(
+                                        heading = raw.heading,
+                                        reasonLabel = raw.reasonLabel,
+                                        resumeLabel = raw.resumeLabel,
+                                        stopLabel = raw.stopLabel,
+                                        actionId = pausedActionId,
+                                        allowDirectControls = raw.allowDirectControls,
+                                    )
+                                }
+                            val emitted =
+                                buildBubbleEmission(
+                                    busy = snap.busy,
+                                    answer = snap.answer,
+                                    currentAction = snap.currentAction,
+                                    currentTurn = snap.currentTurn,
+                                    prompt = snap.prompt,
+                                    sendText = snap.sendText,
+                                    sendEnabled = snap.sendEnabled,
+                                    promptFeedback = snap.promptFeedback,
+                                    awaiting = snap.awaiting,
+                                    awaitingUnverified = snap.awaitingUnverified,
+                                    promptBusy = snap.promptBusy,
+                                    stopPending = snap.stopPending,
+                                    stopNotice = snap.stopNotice,
+                                    contract = snap.contract,
+                                    canAnswerPrompt = snap.canAnswerPrompt,
+                                    draftFailure = snap.draftFailure,
+                                    hasRecoveryDraft = snap.hasRecoveryDraft,
+                                    locale = snap.locale,
+                                    appearance = snap.appearance,
+                                    pausedControl = pausedControl,
+                                    pausedToken = snap.paused?.token,
+                                    pausedEpoch = snap.paused?.epoch ?: 0L,
+                                )
                             // Clear prior prompt refs before update() so a thrown update never leaves stale targets.
                             shownInlineAction = null
                             shownInlineTurn = null
@@ -1049,6 +1196,21 @@ internal class SessionBubbleHost(
         }.onFailure { editor = null }
     }
 
+    private fun resolvePauseActionId(paused: RawPausedGuideState?): Long {
+        if (paused == null) {
+            assignedPauseToken = null
+            assignedPauseEpoch = 0L
+            assignedPauseActionId = 0L
+            return 0L
+        }
+        if (assignedPauseToken !== paused.token || assignedPauseEpoch != paused.epoch) {
+            assignedPauseToken = paused.token
+            assignedPauseEpoch = paused.epoch
+            assignedPauseActionId = ++nextPauseActionId
+        }
+        return assignedPauseActionId
+    }
+
     private fun answerApprovalFromBubble(
         requestId: String,
         choice: String,
@@ -1065,7 +1227,12 @@ internal class SessionBubbleHost(
             turn.parts
                 .filterIsInstance<Part.Approval>()
                 .lastOrNull { it.requestId == requestId && it.pendingQuestionOrApproval() } ?: return
-        if (native == null || native.connection == null || session.blocksPromptResponses(turn) || !native.canAnswer(prompt)) {
+        if (turn.finished ||
+            native == null ||
+            native.connection == null ||
+            session.blocksPromptResponses(turn) ||
+            !native.canAnswer(prompt)
+        ) {
             openFromBubble()
             return
         }
@@ -1104,7 +1271,7 @@ internal class SessionBubbleHost(
             turn.parts
                 .filterIsInstance<Part.Clarify>()
                 .lastOrNull { it.requestId == requestId && it.pendingQuestionOrApproval() } ?: return
-        if (native.connection == null || session.blocksPromptResponses(turn) || !native.canAnswer(prompt)) {
+        if (turn.finished || native.connection == null || session.blocksPromptResponses(turn) || !native.canAnswer(prompt)) {
             openFromBubble()
             return
         }

@@ -1,6 +1,9 @@
 package app.hermes.android
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** Local observations are live. Never replace a real turn or prompt with a remote summary. */
 internal fun CommandCenterServerSlice.withObservations(
@@ -217,6 +220,7 @@ internal class TaskBoard(
     private val access: TaskAccess,
     private val sprint: SprintWorkspaceController,
     private val uiAuth: Int,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val revision = dashboard.credentialRevision
     private val account = dashboard.account
@@ -344,7 +348,8 @@ internal class TaskBoard(
         val peers = dashboard.servers.filter { it.origin != primary.origin && it != dashboard.selected }
         for (peer in peers) {
             if (!valid) return
-            val user = dashboard.savedServerCredentialUserId(peer) ?: continue
+            val user = withContext(ioDispatcher) { dashboard.savedServerCredentialUserId(peer) } ?: continue
+            if (!valid) return
             val label = dashboard.label(peer)?.takeIf(String::isNotBlank) ?: peer.origin.host
             val distinct = if (peers.size > 1 || label == local.serverLabel) "$label · ${peer.originKey.trimEnd('/')}" else label
             val result =
@@ -390,7 +395,13 @@ internal class TaskBoard(
                             failure is java.net.SocketTimeoutException -> "读取超时。请稍后刷新。"
                             else -> "暂时无法核对。请检查连接后刷新。"
                         }
-                    if (transient && valid && peer in dashboard.servers && dashboard.savedServerCredentialUserId(peer) == user) {
+                    val sameSavedUser =
+                        transient &&
+                            valid &&
+                            peer in dashboard.servers &&
+                            withContext(ioDispatcher) { dashboard.savedServerCredentialUserId(peer) } == user
+                    if (!valid) return
+                    if (sameSavedUser && peer in dashboard.servers) {
                         val prior =
                             lastObservedByServer[peer.originKey]?.takeIf { slice ->
                                 slice.owners.isNotEmpty() &&

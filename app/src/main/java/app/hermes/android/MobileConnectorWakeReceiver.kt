@@ -8,6 +8,9 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -503,10 +506,23 @@ class MobileConnectorWakeReceiver : BroadcastReceiver() {
             }
         // Only honor explicit same-package broadcasts for this non-exported receiver.
         val samePackage = intent.component?.packageName == context.packageName || intent.`package` == context.packageName
-        MobileConnectorWakeHandler.handleFcmData(
-            context = context.applicationContext,
-            data = data,
-            senderAuthorized = samePackage,
-        )
+        if (!samePackage) return
+        val app = context.applicationContext
+        val pendingResult = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                MobileConnectorWakeHandler.handleFcmData(
+                    context = app,
+                    data = data,
+                    senderAuthorized = true,
+                )
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                // Fail-closed if background wake restore or scheduling fails.
+            } finally {
+                pendingResult.finish()
+            }
+        }
     }
 }

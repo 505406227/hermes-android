@@ -58,6 +58,7 @@ internal class LegacyRecordsReview(
     val orphanedLastRun: OrphanedLastRunSnapshot?,
     val incomplete: Boolean,
     val draftCopies: List<ReviewedDraftCopy> = emptyList(),
+    val ownerKey: String = "",
 ) {
     val totalItems: Int = groups.sumOf { it.itemCount }
     val totalFileBytes: Long = groups.sumOf { it.fileBytes }
@@ -276,6 +277,7 @@ internal class LegacyRecordsCleaner(
                 orphanedLastRun = orphanedLastRun,
                 incomplete = incomplete,
                 draftCopies = draftCopies,
+                ownerKey = activeScope.key,
             )
         }
 
@@ -284,7 +286,9 @@ internal class LegacyRecordsCleaner(
         current: () -> Boolean,
     ): LegacyRecordsRemoval =
         withContext(Dispatchers.IO) {
-            if (!current()) return@withContext LegacyRecordsRemoval(0, reviewed.totalItems, 0, 0L, 0L)
+            if (!current() || (reviewed.ownerKey.isNotEmpty() && reviewed.ownerKey != activeScope.key)) {
+                return@withContext LegacyRecordsRemoval(0, reviewed.totalItems, 0, 0L, 0L)
+            }
             var removedItems = 0
             var protectedOrChangedItems = 0
             var failedItems = 0
@@ -330,6 +334,10 @@ internal class LegacyRecordsCleaner(
                                 protectedOrChangedItems += items.size
                                 continue
                             }
+                            if (!current()) {
+                                protectedOrChangedItems += items.size
+                                continue
+                            }
                             try {
                                 app.deleteSharedPreferences(prefName)
                             } catch (_: Exception) {
@@ -337,6 +345,10 @@ internal class LegacyRecordsCleaner(
                             }
                             for (item in items) {
                                 if (existsNoFollow(item.file) && matchesDiskSnapshot(item)) {
+                                    if (!current()) {
+                                        protectedOrChangedItems++
+                                        continue
+                                    }
                                     try {
                                         item.file.delete()
                                     } catch (_: Exception) {
@@ -392,16 +404,26 @@ internal class LegacyRecordsCleaner(
                             runCatching { File(botAvatarsRoot, scopeHash(activeScope.key)).canonicalPath }.getOrNull()
                         val rootCanonical = runCatching { botAvatarsRoot.canonicalPath }.getOrNull()
                         if (rootCanonical != null && current()) {
+                            val allowedEmptyDirs =
+                                buildSet {
+                                    for (avatarDir in allowedAvatarDirs) {
+                                        runCatching { avatarDir.canonicalPath }.getOrNull()?.let(::add)
+                                        avatarDir.parentFile?.let { parent ->
+                                            runCatching { parent.canonicalPath }.getOrNull()?.let(::add)
+                                        }
+                                    }
+                                }.filterNotTo(mutableSetOf()) { path ->
+                                    path == rootCanonical ||
+                                        !path.startsWith(rootCanonical + File.separator) ||
+                                        (activeRoot != null && (path == activeRoot || path.startsWith(activeRoot + File.separator)))
+                                }
                             for (dir in reviewed.emptyDirs) {
+                                if (!current()) break
                                 if (!existsNoFollow(dir) || Files.isSymbolicLink(dir.toPath()) || !dir.isDirectory) continue
                                 val canonical = runCatching { dir.canonicalPath }.getOrNull() ?: continue
-                                if (!canonical.startsWith(rootCanonical + File.separator)) continue
-                                if (activeRoot != null &&
-                                    (canonical == activeRoot || canonical.startsWith(activeRoot + File.separator))
-                                ) {
-                                    continue
-                                }
+                                if (canonical !in allowedEmptyDirs) continue
                                 if (dir.listFiles()?.isEmpty() == true) {
+                                    if (!current()) break
                                     try {
                                         dir.delete()
                                     } catch (_: Exception) {

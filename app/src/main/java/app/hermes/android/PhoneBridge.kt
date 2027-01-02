@@ -31,6 +31,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 internal data class PhoneProtocol(
     val supported: Boolean,
@@ -619,13 +620,13 @@ internal class PhoneEndpoint(
             },
             createExecution = { callScope, request, deadline, allowed, onRevoked ->
                 val folder = requireNotNull(access.folder)
-                var activeSaveLease: PhoneFileExecutionLease? = null
+                val activeSaveLease = PhoneSaveLeaseHolder()
                 val shell =
                     PhoneShell(
                         context = context,
                         folder = folder,
                         request = request,
-                        allowed = { allowed() && activeSaveLease?.isStillValid() != false },
+                        allowed = { allowed() && activeSaveLease.isStillValid() },
                         mountedRoots = access.mountedRoots,
                     ) { write ->
                         val saveLease =
@@ -639,8 +640,7 @@ internal class PhoneEndpoint(
                         if (!saveLease.allowed) {
                             false
                         } else {
-                            activeSaveLease = saveLease
-                            saveLease.isStillValid()
+                            activeSaveLease.install(saveLease)
                         }
                     }
                 object : PhoneExecution {
@@ -660,27 +660,12 @@ internal class PhoneEndpoint(
                             failureMessage = error.message
                             throw error
                         } finally {
-                            activeSaveLease?.let { lease ->
-                                activeSaveLease = null
-                                PhonePermissions.completeExecution(
-                                    requestId = lease.requestId,
-                                    succeeded = succeeded,
-                                    summary = if (succeeded) "已保存手机文件" else "",
-                                    error = if (succeeded) null else (failureMessage ?: "文件保存未完成"),
-                                )
-                            }
+                            activeSaveLease.finishExecution(succeeded, failureMessage)
                         }
                     }
 
                     override suspend fun dispose() {
-                        activeSaveLease?.let { lease ->
-                            activeSaveLease = null
-                            PhonePermissions.completeExecution(
-                                requestId = lease.requestId,
-                                succeeded = false,
-                                error = "文件操作已结束或被撤销",
-                            )
-                        }
+                        activeSaveLease.dispose()
                         shell.dispose()
                     }
                 }
@@ -695,6 +680,50 @@ internal class PhoneEndpoint(
             weeklyReminder = weeklyReminder,
             weeklyAccess = access.weeklyAccess,
         )
+    }
+}
+
+internal class PhoneSaveLeaseHolder(
+    private val complete: (requestId: String, succeeded: Boolean, summary: String, error: String?) -> Unit =
+        { requestId, succeeded, summary, error ->
+            PhonePermissions.completeExecution(
+                requestId = requestId,
+                succeeded = succeeded,
+                summary = summary,
+                error = error,
+            )
+        },
+) {
+    private val active = AtomicReference<PhoneFileExecutionLease?>(null)
+
+    fun isStillValid(): Boolean = active.get()?.isStillValid() != false
+
+    fun install(lease: PhoneFileExecutionLease): Boolean {
+        val previous = active.getAndSet(lease)
+        if (previous != null && previous.requestId != lease.requestId) {
+            complete(previous.requestId, false, "", "文件保存被新操作替代")
+        }
+        return lease.isStillValid()
+    }
+
+    fun finishExecution(
+        succeeded: Boolean,
+        failureMessage: String?,
+    ) {
+        active.getAndSet(null)?.let { lease ->
+            complete(
+                lease.requestId,
+                succeeded,
+                if (succeeded) "已保存手机文件" else "",
+                if (succeeded) null else (failureMessage ?: "文件保存未完成"),
+            )
+        }
+    }
+
+    fun dispose() {
+        active.getAndSet(null)?.let { lease ->
+            complete(lease.requestId, false, "", "文件操作已结束或被撤销")
+        }
     }
 }
 

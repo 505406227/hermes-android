@@ -172,10 +172,15 @@ internal class SentPhotoStore(
         return PhotoReview(account, values.mapValues { it.value?.let { value -> phoneTextDigest(value.toString()) } })
     }
 
-    fun clear(snapshot: PhotoReview): Boolean =
+    fun clear(
+        snapshot: PhotoReview,
+        current: () -> Boolean = { true },
+    ): Boolean =
         synchronized(prefs) {
-            if (review() != snapshot) return false
-            prefs.edit().clear().commit()
+            if (!current() || review() != snapshot) return false
+            val editor = prefs.edit().clear()
+            if (!current()) return false
+            editor.commit()
         }
 }
 

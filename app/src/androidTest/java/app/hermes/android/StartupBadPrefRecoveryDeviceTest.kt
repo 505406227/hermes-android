@@ -3,6 +3,11 @@ package app.hermes.android
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.test.platform.app.InstrumentationRegistry
+import app.hermes.android.designsystem.HermesDarkBase
+import app.hermes.android.designsystem.HermesThemeMode
+import app.hermes.android.designsystem.HermesThemePack
+import app.hermes.android.designsystem.HermesThemePackSpec
+import app.hermes.android.designsystem.HermesWallpaperKind
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1417,6 +1422,161 @@ class StartupBadPrefRecoveryDeviceTest {
                 } finally {
                     state2.dispose()
                     scope2.cancel()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun offlineDoubleColdStartRecoversWrongTypedActiveSpecAndHealsOnlyBadKey() {
+        withIsolatedAccount(remote = true) { context, _, storage ->
+            withIsolatedPrefFile { _, _, themeRaw ->
+                runBlocking {
+                    val chatRaw = context.getSharedPreferences(storage.chatFile, Context.MODE_PRIVATE)
+                    val chatPrefs = storage.chatPreferences(context)
+                    val rows =
+                        """[{"sid":"one","botProfile":"default","historySid":"physical","confirmedSid":"confirmed",""" +
+                            """"ck":"old","pt":"unknown","ws":{"maybeAccepted":true}},""" +
+                            """{"sid":"physical","botProfile":"other"}]"""
+                    val slot = localSessionSlot("default", "one", false)
+                    assertTrue(
+                        chatRaw
+                            .edit()
+                            .putString("mo_sessions_v2", rows)
+                            .putString("mo_composer_draft:$slot", "offline-draft")
+                            .commit(),
+                    )
+
+                    val favoriteSha = "b".repeat(64)
+                    val installedSha = "c".repeat(64)
+                    val validFavorite =
+                        HermesThemePackSpec(
+                            name = "保留收藏",
+                            themePack = HermesThemePack.Paper,
+                            themeMode = HermesThemeMode.Dark,
+                            wallpaperKind = HermesWallpaperKind.Photo,
+                            wallpaperSha256 = favoriteSha,
+                        )
+                    val validInstalled =
+                        InstalledThemeEntry(
+                            spec =
+                                HermesThemePackSpec(
+                                    name = "保留已装",
+                                    themePack = HermesThemePack.Forest,
+                                    wallpaperKind = HermesWallpaperKind.Photo,
+                                    wallpaperSha256 = installedSha,
+                                ).forInstallation(ThemeApplyScope.FullPack),
+                            scope = ThemeApplyScope.FullPack,
+                            origin = ThemeOrigin(ThemeOriginKind.LocalPack),
+                        )
+                    val favoriteJson = validFavorite.toManifestJson(local = true).toString()
+                    val installedJson = JSONArray().put(validInstalled.toLocalJson()).toString()
+                    assertTrue(
+                        themeRaw
+                            .edit()
+                            .putInt("active_spec", 42)
+                            .putString("favorite_spec", favoriteJson)
+                            .putString("installed_specs", installedJson)
+                            .putString("legacy_theme_v1", "untouched")
+                            .commit(),
+                    )
+                    val seededThemeSnapshot = themeRaw.all.toMap()
+                    val themeChangedKeys = mutableListOf<String?>()
+                    val themeListener =
+                        SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                            themeChangedKeys += key
+                        }
+                    themeRaw.registerOnSharedPreferenceChangeListener(themeListener)
+
+                    suspend fun runOfflineColdStart() {
+                        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+                        val state = ChatState(ComposerDraftStore(context, storage)).apply { logged = true }
+                        try {
+                            val coordinator =
+                                newCoordinator(
+                                    chatPrefs,
+                                    storage,
+                                    context,
+                                    state,
+                                    scope,
+                                    canDisplayProfile = { false },
+                                    awaiting = { true },
+                                )
+                            coordinator.restoreOnce()?.join()
+                            assertFalse("restoring must not remain stuck true", state.restoring)
+                            assertTrue("offline restore should complete without sends", state.restored)
+                            val restoredOne = state.sessions.values.single { it.sessionId == "one" }
+                            assertTrue(restoredOne.nativePending?.maybeAccepted == true)
+                            assertTrue(state.sessions.values.all { it.live == null && it.observedNative == null })
+                            assertEquals("offline-draft", ComposerDraftStore(context, storage).read(slot))
+                        } finally {
+                            state.dispose()
+                            scope.cancel()
+                        }
+                    }
+
+                    try {
+                        // Offline cold-start #1: zero crash, default fallback, valid siblings intact, fail-closed prune, zero writes.
+                        val theme1 = HermesThemePreferences(themeRaw) { true }
+                        val lib1 = ThemeLibrary(theme1)
+                        runOfflineColdStart()
+                        assertEquals(HermesThemePackSpec(), theme1.config)
+                        assertEquals(validFavorite, theme1.favorite)
+                        assertEquals(listOf(validInstalled), lib1.installedEntries.value)
+                        assertTrue(theme1.hasCorruptStoredManifest())
+                        assertFalse(lib1.hasCorruptInstalledManifest())
+                        assertNull(safeWallpaperPruneKeepSet(theme1, lib1))
+                        assertTrue(themeChangedKeys.isEmpty())
+                        assertEquals(seededThemeSnapshot, themeRaw.all)
+                        assertEquals(42, themeRaw.getInt("active_spec", -1))
+                        assertEquals(favoriteJson, themeRaw.getString("favorite_spec", null))
+                        assertEquals(installedJson, themeRaw.getString("installed_specs", null))
+                        assertEquals("untouched", themeRaw.getString("legacy_theme_v1", null))
+
+                        // Offline cold-start #2A unmodified: stays healthy with zero writes.
+                        val theme2a = HermesThemePreferences(themeRaw) { true }
+                        val lib2a = ThemeLibrary(theme2a)
+                        runOfflineColdStart()
+                        assertEquals(HermesThemePackSpec(), theme2a.config)
+                        assertEquals(validFavorite, theme2a.favorite)
+                        assertEquals(listOf(validInstalled), lib2a.installedEntries.value)
+                        assertTrue(theme2a.hasCorruptStoredManifest())
+                        assertFalse(lib2a.hasCorruptInstalledManifest())
+                        assertNull(safeWallpaperPruneKeepSet(theme2a, lib2a))
+                        assertTrue(themeChangedKeys.isEmpty())
+                        assertEquals(seededThemeSnapshot, themeRaw.all)
+
+                        // Explicit offline useAppearance(...) save heals ONLY active_spec while preserving siblings verbatim.
+                        val healedTheme =
+                            HermesThemePackSpec(
+                                themePack = HermesThemePack.Forest,
+                                themeMode = HermesThemeMode.Dark,
+                                darkBase = HermesDarkBase.WarmBlack,
+                            )
+                        assertTrue(theme2a.useAppearance(healedTheme))
+                        assertEquals(healedTheme, theme2a.config)
+                        assertEquals(listOf<String?>("active_spec"), themeChangedKeys)
+                        assertEquals(favoriteJson, themeRaw.getString("favorite_spec", null))
+                        assertEquals(installedJson, themeRaw.getString("installed_specs", null))
+                        assertEquals("untouched", themeRaw.getString("legacy_theme_v1", null))
+
+                        // Offline cold-start #2B: saved theme persists, hasCorruptStoredManifest == false, zero extra writes.
+                        val theme2b = HermesThemePreferences(themeRaw) { true }
+                        val lib2b = ThemeLibrary(theme2b)
+                        runOfflineColdStart()
+                        assertEquals(healedTheme, theme2b.config)
+                        assertEquals(validFavorite, theme2b.favorite)
+                        assertEquals(listOf(validInstalled), lib2b.installedEntries.value)
+                        assertFalse(theme2b.hasCorruptStoredManifest())
+                        assertFalse(lib2b.hasCorruptInstalledManifest())
+                        assertEquals(setOf(favoriteSha, installedSha), safeWallpaperPruneKeepSet(theme2b, lib2b))
+                        assertEquals(listOf<String?>("active_spec"), themeChangedKeys)
+                        assertEquals(favoriteJson, themeRaw.getString("favorite_spec", null))
+                        assertEquals(installedJson, themeRaw.getString("installed_specs", null))
+                        assertEquals("untouched", themeRaw.getString("legacy_theme_v1", null))
+                    } finally {
+                        themeRaw.unregisterOnSharedPreferenceChangeListener(themeListener)
+                    }
                 }
             }
         }

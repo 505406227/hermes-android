@@ -8,8 +8,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -19,6 +21,7 @@ import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 internal const val LOGIN_EXPIRED_MESSAGE = "登录已过期，请重新登录。"
 
@@ -230,6 +233,8 @@ internal class DashboardSessions(
     private val discoveryTransport: OkHttpClient? = null,
     private val createApi: (Context, HttpUrl) -> Api = ::Api,
     elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val deactivateApi: (Api) -> Unit = Api::deactivate,
 ) {
     private val discoveryTransportProvider: (HttpUrl) -> OkHttpClient = { origin ->
         discoveryTransport ?: DebugLoopbackTransport.configure(context, origin, Api.defaultBaseTransport)
@@ -628,7 +633,7 @@ internal class DashboardSessions(
         fun stillCurrent() = switchGate.isCurrent(request) && account === source && server in servers && retained()
 
         try {
-            val target = borrow(server)
+            val target = borrow(server, ::stillCurrent)
             candidate = target
             val identity = target.identity ?: return DashboardSwitchOutcome("请先登录目标服务器。")
             if (accountProbeBackoff.isBlocked(server.originKey, identity)) {
@@ -651,7 +656,9 @@ internal class DashboardSessions(
                 return DashboardSwitchOutcome("无法核对目标站的登录身份，已保留当前会话。")
             }
             accountProbeBackoff.clear(server.originKey, identity)
-            val storage = migration.open(server.origin, identity, target.upgradeOwner)
+            val storage = withContext(ioDispatcher) { migration.open(server.origin, identity, target.upgradeOwner) }
+            currentCoroutineContext().ensureActive()
+            if (!stillCurrent() || target.identity != identity) return DashboardSwitchOutcome(SWITCH_CANCELLED)
             val next = DashboardAccount(target, storage, identity.userId)
             if (destination != null) {
                 if (!storage.owns(destination.owner.account) ||
@@ -662,7 +669,8 @@ internal class DashboardSessions(
                 }
                 next.taskDestination = destination
             }
-            val offer = shouldOffer(storage)
+            val offer = withContext(ioDispatcher) { shouldOffer(storage) }
+            currentCoroutineContext().ensureActive()
             if (!stillCurrent() || target.identity != identity) return DashboardSwitchOutcome(SWITCH_CANCELLED)
             store.select(server)
             secondary.remove(server, target)
@@ -712,16 +720,43 @@ internal class DashboardSessions(
         }
     }
 
-    private fun borrow(server: DashboardServer): Api {
-        if (server == selected || server !in servers || server in secondary) throw ApiException("服务器不可用或正在核对登录")
-        return createApi(context, server.origin).also { secondary[server] = it }
+    private suspend fun borrow(
+        server: DashboardServer,
+        stillCurrent: () -> Boolean = { true },
+    ): Api {
+        if (server == selected || server !in servers || server in secondary) {
+            throw ApiException("服务器不可用或正在核对登录")
+        }
+        val createdRef = AtomicReference<Api?>(null)
+        var transferred = false
+        try {
+            val api =
+                withContext(ioDispatcher) {
+                    createApi(context, server.origin).also { createdRef.set(it) }
+                }
+            currentCoroutineContext().ensureActive()
+            if (!stillCurrent() || server == selected || server !in servers || server in secondary) {
+                throw ApiException("服务器不可用或正在核对登录")
+            }
+            secondary[server] = api
+            transferred = true
+            return api
+        } finally {
+            if (!transferred) {
+                createdRef.getAndSet(null)?.let { undelivered ->
+                    withContext(NonCancellable + ioDispatcher) {
+                        deactivateApi(undelivered)
+                    }
+                }
+            }
+        }
     }
 
     private fun closeSecondary(
         server: DashboardServer,
         target: Api,
     ) {
-        if (secondary.remove(server, target)) target.deactivate()
+        if (secondary.remove(server, target)) deactivateApi(target)
     }
 
     fun lastProvider(server: DashboardServer): String? = store.lastProvider(server)
@@ -821,7 +856,7 @@ internal class DashboardSessions(
         val owner = account ?: return SWITCH_CANCELLED
         var ephemeral: Api? = null
         return try {
-            val target = borrow(server).also { ephemeral = it }
+            val target = borrow(server) { account === owner && server in servers }.also { ephemeral = it }
             val failure = if (target.hasSession()) null else login(target)
             currentCoroutineContext().ensureActive()
             if (account !== owner || secondary[server] !== target || server !in servers) return SWITCH_CANCELLED
@@ -833,7 +868,7 @@ internal class DashboardSessions(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            "无法连接该服务器，请重试。"
+            if (account !== owner || server !in servers) SWITCH_CANCELLED else "无法连接该服务器，请重试。"
         } finally {
             ephemeral?.let { closeSecondary(server, it) }
         }

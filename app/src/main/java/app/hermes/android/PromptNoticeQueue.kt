@@ -24,6 +24,7 @@ internal fun privatePromptNotices(
     buildSet {
         for (session in sessions) {
             val turn = session.pendingInboxTurn(denied, allowed) ?: continue
+            if (session.blocksPromptResponses(turn)) continue
             val profile = session.botProfile?.takeIf(nativeProfileName::matches) ?: continue
             val id = session.sessionId?.takeIf(String::isNotBlank) ?: continue
             if (session.placeholderSid || isExternalChannelSource(session.sourceChannel)) continue

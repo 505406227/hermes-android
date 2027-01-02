@@ -20,9 +20,12 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.file.Files
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.math.abs
@@ -970,6 +973,411 @@ class ThemeLibraryTest {
         assertTrue(runCatching { decodeThemeManifest(withLocalOrigin) }.isFailure)
     }
 
+    @Test
+    fun wrongTypedManifestKeysFallBackSafelyAcrossAllFiveNonStringTypesWithoutWritesOrDeletingSiblings() {
+        val activeSha = "a".repeat(64)
+        val favoriteSha = "b".repeat(64)
+        val installedSha = "c".repeat(64)
+        val validActive =
+            HermesThemePackSpec(
+                name = "有效当前",
+                themePack = HermesThemePack.Dynamic,
+                wallpaperKind = HermesWallpaperKind.Photo,
+                wallpaperSha256 = activeSha,
+            )
+        val validFavorite =
+            HermesThemePackSpec(
+                name = "有效收藏",
+                themePack = HermesThemePack.Paper,
+                themeMode = HermesThemeMode.Dark,
+                wallpaperKind = HermesWallpaperKind.Photo,
+                wallpaperSha256 = favoriteSha,
+            )
+        val validInstalled =
+            InstalledThemeEntry(
+                spec =
+                    HermesThemePackSpec(
+                        name = "有效已装",
+                        themePack = HermesThemePack.Forest,
+                        wallpaperKind = HermesWallpaperKind.Photo,
+                        wallpaperSha256 = installedSha,
+                    ).forInstallation(ThemeApplyScope.FullPack),
+                scope = ThemeApplyScope.FullPack,
+                origin = ThemeOrigin(ThemeOriginKind.LocalPack),
+            )
+        val activeJson = validActive.toManifestJson(local = true).toString()
+        val favoriteJson = validFavorite.toManifestJson(local = true).toString()
+        val installedJson = JSONArray().put(validInstalled.toLocalJson()).toString()
+        val healedTheme =
+            HermesThemePackSpec(
+                themePack = HermesThemePack.Forest,
+                themeMode = HermesThemeMode.Dark,
+                darkBase = HermesDarkBase.WarmBlack,
+            )
+        val wrongValues: List<Pair<String, Any>> =
+            listOf(
+                "int" to 42,
+                "long" to 99L,
+                "boolean" to true,
+                "float" to 1.5f,
+                "stringSet" to linkedSetOf("bad-a", "bad-b"),
+            )
+        val manifestKeys = listOf("active_spec", "favorite_spec", "installed_specs")
+
+        for ((label, wrongValue) in wrongValues) {
+            for (badKey in manifestKeys) {
+                val prefs = StrictThemePrefs(mutateMemoryOnFailedCommit = true)
+                prefs.seedRaw("active_spec", activeJson)
+                prefs.seedRaw("favorite_spec", favoriteJson)
+                prefs.seedRaw("installed_specs", installedJson)
+                prefs.seedRaw("legacy_theme_v1", "untouched")
+                prefs.seedRaw(badKey, wrongValue)
+                val beforeAll = prefs.all.toMap()
+                val commitsBefore = prefs.commitCount
+
+                // Two consecutive reopens without edits: zero crash, zero writes, fail-closed prune guard.
+                repeat(2) { attempt ->
+                    val ctx = "$badKey/$label/reopen#$attempt"
+                    val reopened = HermesThemePreferences(prefs) { true }
+                    val library = ThemeLibrary(reopened)
+
+                    when (badKey) {
+                        "active_spec" -> {
+                            assertEquals(ctx, HermesThemePackSpec(), reopened.config)
+                            assertEquals(ctx, validFavorite, reopened.favorite)
+                            assertEquals(ctx, listOf(validInstalled), library.installedEntries.value)
+                            assertTrue(ctx, reopened.hasCorruptStoredManifest())
+                            assertFalse(ctx, library.hasCorruptInstalledManifest())
+                        }
+                        "favorite_spec" -> {
+                            assertEquals(ctx, validActive, reopened.config)
+                            assertNull(ctx, reopened.favorite)
+                            assertEquals(ctx, listOf(validInstalled), library.installedEntries.value)
+                            assertTrue(ctx, reopened.hasCorruptStoredManifest())
+                            assertFalse(ctx, library.hasCorruptInstalledManifest())
+                        }
+                        "installed_specs" -> {
+                            assertEquals(ctx, validActive, reopened.config)
+                            assertEquals(ctx, validFavorite, reopened.favorite)
+                            assertTrue(ctx, library.installedEntries.value.isEmpty())
+                            assertTrue(ctx, library.installed.value.isEmpty())
+                            assertFalse(ctx, reopened.hasCorruptStoredManifest())
+                            assertTrue(ctx, library.hasCorruptInstalledManifest())
+                        }
+                    }
+
+                    assertNull(ctx, safeWallpaperPruneKeepSet(reopened, library))
+                    assertEquals(ctx, commitsBefore, prefs.commitCount)
+                    val storedBad = prefs.rawValue(badKey)
+                    assertEquals(ctx, wrongValue, storedBad)
+                    assertEquals(ctx, wrongValue::class.java, storedBad?.javaClass)
+                    assertEquals(ctx, beforeAll, prefs.all)
+                    assertEquals(ctx, "untouched", prefs.getString("legacy_theme_v1", null))
+                    if (badKey != "active_spec") assertEquals(ctx, activeJson, prefs.getString("active_spec", null))
+                    if (badKey != "favorite_spec") assertEquals(ctx, favoriteJson, prefs.getString("favorite_spec", null))
+                    if (badKey != "installed_specs") assertEquals(ctx, installedJson, prefs.getString("installed_specs", null))
+                }
+
+                // For active_spec, verify failed-commit rollback restores the bad key and explicit save heals ONLY it.
+                if (badKey == "active_spec") {
+                    val activePrefs = HermesThemePreferences(prefs) { true }
+                    val activeLibrary = ThemeLibrary(activePrefs)
+
+                    prefs.failNextCommit = true
+                    assertFalse("rollback/$label", activePrefs.useAppearance(healedTheme))
+                    assertEquals("rollback/$label", HermesThemePackSpec(), activePrefs.config)
+                    val rolledBack = prefs.rawValue("active_spec")
+                    assertEquals("rollback/$label", wrongValue, rolledBack)
+                    assertEquals("rollback/$label", wrongValue::class.java, rolledBack?.javaClass)
+                    assertTrue("rollback/$label", activePrefs.hasCorruptStoredManifest())
+                    assertNull("rollback/$label", safeWallpaperPruneKeepSet(activePrefs, activeLibrary))
+                    assertEquals("rollback/$label", favoriteJson, prefs.getString("favorite_spec", null))
+                    assertEquals("rollback/$label", installedJson, prefs.getString("installed_specs", null))
+                    assertEquals("rollback/$label", "untouched", prefs.getString("legacy_theme_v1", null))
+
+                    assertTrue("heal/$label", activePrefs.useAppearance(healedTheme))
+                    assertEquals("heal/$label", healedTheme, activePrefs.config)
+                    assertTrue("heal/$label", prefs.rawValue("active_spec") is String)
+                    assertFalse("heal/$label", activePrefs.hasCorruptStoredManifest())
+                    assertFalse("heal/$label", activeLibrary.hasCorruptInstalledManifest())
+                    assertEquals(
+                        "heal/$label",
+                        setOf(favoriteSha, installedSha),
+                        safeWallpaperPruneKeepSet(activePrefs, activeLibrary),
+                    )
+                    assertEquals("heal/$label", favoriteJson, prefs.getString("favorite_spec", null))
+                    assertEquals("heal/$label", installedJson, prefs.getString("installed_specs", null))
+                    assertEquals("heal/$label", "untouched", prefs.getString("legacy_theme_v1", null))
+
+                    val commitsAfterHeal = prefs.commitCount
+                    val afterHeal = HermesThemePreferences(prefs) { true }
+                    val afterHealLibrary = ThemeLibrary(afterHeal)
+                    assertEquals("post-heal/$label", healedTheme, afterHeal.config)
+                    assertEquals("post-heal/$label", validFavorite, afterHeal.favorite)
+                    assertEquals("post-heal/$label", listOf(validInstalled), afterHealLibrary.installedEntries.value)
+                    assertFalse("post-heal/$label", afterHeal.hasCorruptStoredManifest())
+                    assertFalse("post-heal/$label", afterHealLibrary.hasCorruptInstalledManifest())
+                    assertEquals("post-heal/$label", commitsAfterHeal, prefs.commitCount)
+                    assertEquals("post-heal/$label", "untouched", prefs.getString("legacy_theme_v1", null))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun wrongTypedActiveSpecInStageTransferCallbackDoesNotPublishStaleConfig() {
+        val prefs = StrictThemePrefs()
+        val preferences = HermesThemePreferences(prefs) { true }
+        val changes = PreferenceChanges()
+        val nextTheme = HermesThemePackSpec(themePack = HermesThemePack.Forest)
+
+        preferences.stageTransfer(changes, nextTheme)
+        prefs.onAfterCommit = { prefs.seedRaw("active_spec", 77) }
+
+        assertTrue(changes.save())
+        assertEquals(HermesThemePackSpec(), preferences.config)
+        assertEquals(77, prefs.rawValue("active_spec"))
+    }
+
+    @Test
+    fun nonClassCastFailureFromManifestStoragePropagatesFromAllFiveReadSites() {
+        val boom = IllegalStateException("storage-io-failure")
+
+        fun throwingPrefs(shouldThrow: (String?) -> Boolean): Pair<StrictThemePrefs, SharedPreferences> {
+            val backing = StrictThemePrefs()
+            val wrapped =
+                object : SharedPreferences by backing {
+                    override fun getString(
+                        key: String?,
+                        defValue: String?,
+                    ): String? {
+                        if (shouldThrow(key)) throw boom
+                        return backing.getString(key, defValue)
+                    }
+                }
+            return backing to wrapped
+        }
+
+        // 1. HermesThemePreferences.load(KEY_ACTIVE)
+        val (_, loadPrefs) = throwingPrefs { it == "active_spec" }
+        assertTrue(boom === assertThrows(IllegalStateException::class.java) { HermesThemePreferences(loadPrefs) })
+
+        // 2. HermesThemePreferences.hasCorruptStoredManifest()
+        val (_, corruptPrefs) = throwingPrefs { it == "favorite_spec" }
+        val themeForCorruptCheck = HermesThemePreferences(corruptPrefs)
+        assertTrue(boom === assertThrows(IllegalStateException::class.java) { themeForCorruptCheck.hasCorruptStoredManifest() })
+
+        // 3. HermesThemePreferences.stageTransfer() callback
+        var throwOnActive = false
+        val (stageBacking, stagePrefs) = throwingPrefs { throwOnActive && it == "active_spec" }
+        val themeForStage = HermesThemePreferences(stagePrefs)
+        val changes = PreferenceChanges()
+        themeForStage.stageTransfer(changes, HermesThemePackSpec(themePack = HermesThemePack.Paper))
+        stageBacking.onAfterCommit = { throwOnActive = true }
+        assertTrue(boom === assertThrows(IllegalStateException::class.java) { changes.save() })
+
+        // 4. ThemeLibrary.hasCorruptInstalledManifest()
+        val (_, corruptLibPrefs) = throwingPrefs { it == "installed_specs" }
+        val corruptLibrary = ThemeLibrary(HermesThemePreferences(corruptLibPrefs))
+        assertTrue(boom === assertThrows(IllegalStateException::class.java) { corruptLibrary.hasCorruptInstalledManifest() })
+
+        // 5. ThemeLibrary.loadInstalledEntries()
+        val (_, loadLibPrefs) = throwingPrefs { it == "installed_specs" }
+        val loadLibrary = ThemeLibrary(HermesThemePreferences(loadLibPrefs))
+        assertTrue(boom === assertThrows(IllegalStateException::class.java) { loadLibrary.installed.value })
+    }
+
+    @Test
+    fun partiallyReadableInstalledManifestPreservesCorruptEntriesAndWallpaperFilesAcrossInstallRemoveAndRestore() {
+        val wallDir = Files.createTempDirectory("hermes-partial-manifest-").toFile()
+        try {
+            val images = WallpaperImages(wallDir)
+            val validSha = "a".repeat(64)
+            val newSha = "b".repeat(64)
+            val corruptSha = "d".repeat(64)
+            val validFile = File(wallDir, "$validSha.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val newFile = File(wallDir, "$newSha.jpg").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+            val corruptFile = File(wallDir, "$corruptSha.jpg").apply { writeBytes(byteArrayOf(7, 8, 9)) }
+
+            val validEntry =
+                InstalledThemeEntry(
+                    spec =
+                        HermesThemePackSpec(
+                            name = "可读主题",
+                            themePack = HermesThemePack.Paper,
+                            wallpaperKind = HermesWallpaperKind.Photo,
+                            wallpaperSha256 = validSha,
+                        ).forInstallation(ThemeApplyScope.FullPack),
+                    scope = ThemeApplyScope.FullPack,
+                    origin = ThemeOrigin(ThemeOriginKind.LocalPack),
+                )
+            val newEntry =
+                InstalledThemeEntry(
+                    spec =
+                        HermesThemePackSpec(
+                            name = "新增主题",
+                            themePack = HermesThemePack.Forest,
+                            wallpaperKind = HermesWallpaperKind.Photo,
+                            wallpaperSha256 = newSha,
+                        ).forInstallation(ThemeApplyScope.FullPack),
+                    scope = ThemeApplyScope.FullPack,
+                    origin = ThemeOrigin(ThemeOriginKind.LocalPack),
+                )
+            val corruptObject =
+                JSONObject()
+                    .put("format", HermesThemePackSpec.FORMAT_ID)
+                    .put("specVersion", 99)
+                    .put("wallpaperKind", HermesWallpaperKind.Photo.tokenKey)
+                    .put("wallpaperSha256", corruptSha)
+            val rawToken = "unparseable-entry-token"
+            val seededInstalled =
+                JSONArray()
+                    .put(validEntry.toLocalJson())
+                    .put(corruptObject)
+                    .put(rawToken)
+                    .toString()
+
+            val prefs = StrictThemePrefs(mutateMemoryOnFailedCommit = true)
+            prefs.seedRaw("installed_specs", seededInstalled)
+            val preferences = HermesThemePreferences(prefs, images::contains)
+            val library = ThemeLibrary(preferences)
+
+            assertEquals(listOf(validEntry), library.installedEntries.value)
+            assertTrue(library.hasCorruptInstalledManifest())
+            assertNull(safeWallpaperPruneKeepSet(preferences, library))
+
+            // Failed commit on install must roll back without dropping corrupt entries.
+            prefs.failNextCommit = true
+            assertFalse(library.installEntries(listOf(newEntry)))
+            assertEquals(seededInstalled, prefs.getString("installed_specs", null))
+            assertEquals(listOf(validEntry), library.installedEntries.value)
+
+            // Installing a new item preserves unreadable entries and keeps pruning blocked.
+            assertTrue(library.installEntries(listOf(newEntry)))
+            assertEquals(listOf(validEntry, newEntry), library.installedEntries.value)
+            assertTrue(library.hasCorruptInstalledManifest())
+            val afterInstallKeep = safeWallpaperPruneKeepSet(preferences, library)
+            assertNull(afterInstallKeep)
+            afterInstallKeep?.let(images::prune)
+            assertTrue(corruptFile.exists())
+            assertTrue(validFile.exists())
+            assertTrue(newFile.exists())
+
+            val afterInstallArray = JSONArray(requireNotNull(prefs.getString("installed_specs", null)))
+            assertEquals(4, afterInstallArray.length())
+            assertEquals(99, afterInstallArray.getJSONObject(2).getInt("specVersion"))
+            assertEquals(corruptSha, afterInstallArray.getJSONObject(2).getString("wallpaperSha256"))
+            assertEquals(rawToken, afterInstallArray.getString(3))
+
+            // Removing an existing readable item keeps unreadable entries and blocks pruning.
+            assertTrue(library.removeInstalled(validEntry.key))
+            assertEquals(listOf(newEntry), library.installedEntries.value)
+            assertTrue(library.hasCorruptInstalledManifest())
+            val afterRemoveOneKeep = safeWallpaperPruneKeepSet(preferences, library)
+            assertNull(afterRemoveOneKeep)
+            afterRemoveOneKeep?.let(images::prune)
+            assertTrue(corruptFile.exists())
+            assertTrue(validFile.exists())
+            assertTrue(newFile.exists())
+
+            // Removing the last readable item never writes an empty array or enables pruning.
+            assertTrue(library.removeInstalled(newEntry.key))
+            assertTrue(library.installedEntries.value.isEmpty())
+            assertTrue(library.hasCorruptInstalledManifest())
+            val afterRemoveAllArray = JSONArray(requireNotNull(prefs.getString("installed_specs", null)))
+            assertEquals(2, afterRemoveAllArray.length())
+            assertEquals(corruptSha, afterRemoveAllArray.getJSONObject(0).getString("wallpaperSha256"))
+            assertEquals(rawToken, afterRemoveAllArray.getString(1))
+            val afterRemoveAllKeep = safeWallpaperPruneKeepSet(preferences, library)
+            assertNull(afterRemoveAllKeep)
+            afterRemoveAllKeep?.let(images::prune)
+            assertTrue(corruptFile.exists())
+
+            // Restoring a readable item also retains unreadable entries and keeps pruning blocked.
+            assertTrue(library.restoreInstalled(validEntry))
+            assertEquals(listOf(validEntry), library.installedEntries.value)
+            assertTrue(library.hasCorruptInstalledManifest())
+            assertNull(safeWallpaperPruneKeepSet(preferences, library))
+
+            // Reopen sees the same corrupt guard and preserved wallpaper reference.
+            val reopenedPrefs = HermesThemePreferences(prefs, images::contains)
+            val reopenedLibrary = ThemeLibrary(reopenedPrefs)
+            assertEquals(listOf(validEntry), reopenedLibrary.installedEntries.value)
+            assertTrue(reopenedLibrary.hasCorruptInstalledManifest())
+            val reopenedKeep = safeWallpaperPruneKeepSet(reopenedPrefs, reopenedLibrary)
+            assertNull(reopenedKeep)
+            reopenedKeep?.let(images::prune)
+            assertTrue(corruptFile.exists())
+            val reopenedArray = JSONArray(requireNotNull(prefs.getString("installed_specs", null)))
+            assertEquals(3, reopenedArray.length())
+            assertEquals(corruptSha, reopenedArray.getJSONObject(1).getString("wallpaperSha256"))
+            assertEquals(rawToken, reopenedArray.getString(2))
+        } finally {
+            wallDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun whollyUnreadableInstalledManifestRefusesInstallRemoveAndRestoreWithoutOverwriting() {
+        val wallDir = Files.createTempDirectory("hermes-unreadable-manifest-").toFile()
+        try {
+            val images = WallpaperImages(wallDir)
+            val corruptSha = "e".repeat(64)
+            val newSha = "f".repeat(64)
+            val corruptFile = File(wallDir, "$corruptSha.jpg").apply { writeBytes(byteArrayOf(7, 8, 9)) }
+            val newFile = File(wallDir, "$newSha.jpg").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+            val candidate =
+                InstalledThemeEntry(
+                    spec =
+                        HermesThemePackSpec(
+                            name = "候选主题",
+                            themePack = HermesThemePack.Forest,
+                            wallpaperKind = HermesWallpaperKind.Photo,
+                            wallpaperSha256 = newSha,
+                        ).forInstallation(ThemeApplyScope.FullPack),
+                    scope = ThemeApplyScope.FullPack,
+                    origin = ThemeOrigin(ThemeOriginKind.LocalPack),
+                )
+            val unreadableCases: List<Pair<String, Any>> =
+                listOf(
+                    "badJson" to "{not-valid-json",
+                    "objectNotArray" to """{"wallpaperSha256":"$corruptSha"}""",
+                    "int" to 42,
+                    "stringSet" to linkedSetOf("bad"),
+                )
+
+            for ((label, rawBad) in unreadableCases) {
+                val prefs = StrictThemePrefs()
+                prefs.seedRaw("installed_specs", rawBad)
+                val commitsBefore = prefs.commitCount
+                val preferences = HermesThemePreferences(prefs, images::contains)
+                val library = ThemeLibrary(preferences)
+
+                assertTrue(label, library.installedEntries.value.isEmpty())
+                assertTrue(label, library.hasCorruptInstalledManifest())
+                assertFalse(label, library.installEntries(listOf(candidate)))
+                assertFalse(label, library.install(listOf(candidate.spec)))
+                assertFalse(label, library.removeInstalled(candidate.key))
+                assertFalse(label, library.restoreInstalled(candidate))
+                assertEquals(label, commitsBefore, prefs.commitCount)
+                assertEquals(label, HermesThemePackSpec(), preferences.config)
+
+                val stored = prefs.rawValue("installed_specs")
+                assertEquals(label, rawBad, stored)
+                assertEquals(label, rawBad::class.java, stored?.javaClass)
+                assertTrue(label, library.hasCorruptInstalledManifest())
+
+                val keep = safeWallpaperPruneKeepSet(preferences, library)
+                assertNull(label, keep)
+                keep?.let(images::prune)
+                assertTrue(label, corruptFile.exists())
+                assertTrue(label, newFile.exists())
+            }
+        } finally {
+            wallDir.deleteRecursively()
+        }
+    }
+
     private fun themeZip(
         name: String,
         manifest: JSONObject,
@@ -988,6 +1396,221 @@ class ThemeLibraryTest {
                     }
                 }
             }.toByteArray()
+
+    private class StrictThemePrefs(
+        private val mutateMemoryOnFailedCommit: Boolean = true,
+    ) : SharedPreferences {
+        val readKeys = mutableSetOf<String>()
+        var commitCount = 0
+        var failNextCommit = false
+        var onAfterCommit: (() -> Unit)? = null
+        private val data = linkedMapOf<String, Any?>()
+
+        fun seedRaw(
+            key: String,
+            value: Any?,
+        ) {
+            if (value == null) {
+                data.remove(key)
+            } else {
+                data[key] = if (value is Set<*>) LinkedHashSet(value) else value
+            }
+        }
+
+        fun rawValue(key: String): Any? = data[key]
+
+        override fun getAll(): MutableMap<String, *> = LinkedHashMap(data)
+
+        override fun getString(
+            key: String?,
+            defValue: String?,
+        ): String? {
+            if (key != null) readKeys += key
+            if (key == null || !data.containsKey(key)) return defValue
+            val value = data[key] ?: return defValue
+            if (value !is String) throw ClassCastException("Expected String for $key, got ${value::class.java.name}")
+            return value
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        override fun getStringSet(
+            key: String?,
+            defValues: MutableSet<String>?,
+        ): MutableSet<String>? {
+            if (key != null) readKeys += key
+            if (key == null || !data.containsKey(key)) return defValues
+            val value = data[key] ?: return defValues
+            if (value !is Set<*>) throw ClassCastException("Expected Set for $key, got ${value::class.java.name}")
+            return LinkedHashSet(value as Set<String>)
+        }
+
+        override fun getInt(
+            key: String?,
+            defValue: Int,
+        ): Int {
+            if (key != null) readKeys += key
+            if (key == null || !data.containsKey(key)) return defValue
+            val value = data[key] ?: return defValue
+            if (value !is Int) throw ClassCastException("Expected Int for $key, got ${value::class.java.name}")
+            return value
+        }
+
+        override fun getLong(
+            key: String?,
+            defValue: Long,
+        ): Long {
+            if (key != null) readKeys += key
+            if (key == null || !data.containsKey(key)) return defValue
+            val value = data[key] ?: return defValue
+            if (value !is Long) throw ClassCastException("Expected Long for $key, got ${value::class.java.name}")
+            return value
+        }
+
+        override fun getFloat(
+            key: String?,
+            defValue: Float,
+        ): Float {
+            if (key != null) readKeys += key
+            if (key == null || !data.containsKey(key)) return defValue
+            val value = data[key] ?: return defValue
+            if (value !is Float) throw ClassCastException("Expected Float for $key, got ${value::class.java.name}")
+            return value
+        }
+
+        override fun getBoolean(
+            key: String?,
+            defValue: Boolean,
+        ): Boolean {
+            if (key != null) readKeys += key
+            if (key == null || !data.containsKey(key)) return defValue
+            val value = data[key] ?: return defValue
+            if (value !is Boolean) throw ClassCastException("Expected Boolean for $key, got ${value::class.java.name}")
+            return value
+        }
+
+        override fun contains(key: String?): Boolean = key != null && data.containsKey(key)
+
+        override fun edit(): SharedPreferences.Editor =
+            object : SharedPreferences.Editor {
+                private val pending = linkedMapOf<String, Any?>()
+                private val removals = linkedSetOf<String>()
+                private var cleared = false
+
+                override fun putString(
+                    key: String?,
+                    value: String?,
+                ) = apply {
+                    if (key != null) {
+                        if (value == null) {
+                            pending.remove(key)
+                            removals.add(key)
+                        } else {
+                            removals.remove(key)
+                            pending[key] = value
+                        }
+                    }
+                }
+
+                override fun putStringSet(
+                    key: String?,
+                    values: MutableSet<String>?,
+                ) = apply {
+                    if (key != null) {
+                        if (values == null) {
+                            pending.remove(key)
+                            removals.add(key)
+                        } else {
+                            removals.remove(key)
+                            pending[key] = LinkedHashSet(values)
+                        }
+                    }
+                }
+
+                override fun putInt(
+                    key: String?,
+                    value: Int,
+                ) = apply {
+                    if (key != null) {
+                        removals.remove(key)
+                        pending[key] = value
+                    }
+                }
+
+                override fun putLong(
+                    key: String?,
+                    value: Long,
+                ) = apply {
+                    if (key != null) {
+                        removals.remove(key)
+                        pending[key] = value
+                    }
+                }
+
+                override fun putFloat(
+                    key: String?,
+                    value: Float,
+                ) = apply {
+                    if (key != null) {
+                        removals.remove(key)
+                        pending[key] = value
+                    }
+                }
+
+                override fun putBoolean(
+                    key: String?,
+                    value: Boolean,
+                ) = apply {
+                    if (key != null) {
+                        removals.remove(key)
+                        pending[key] = value
+                    }
+                }
+
+                override fun remove(key: String?) =
+                    apply {
+                        if (key != null) {
+                            pending.remove(key)
+                            removals.add(key)
+                        }
+                    }
+
+                override fun clear() =
+                    apply {
+                        cleared = true
+                        pending.clear()
+                        removals.clear()
+                    }
+
+                private fun flush() {
+                    if (cleared) data.clear()
+                    removals.forEach(data::remove)
+                    data.putAll(pending)
+                }
+
+                override fun commit(): Boolean {
+                    commitCount++
+                    val shouldFail = failNextCommit
+                    if (shouldFail) failNextCommit = false
+                    if (!shouldFail || mutateMemoryOnFailedCommit) {
+                        flush()
+                    }
+                    if (!shouldFail) {
+                        val callback = onAfterCommit
+                        onAfterCommit = null
+                        callback?.invoke()
+                    }
+                    return !shouldFail
+                }
+
+                override fun apply() {
+                    commit()
+                }
+            }
+
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+    }
 
     private class InMemoryThemePrefs : SharedPreferences {
         val readKeys = mutableSetOf<String>()

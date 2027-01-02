@@ -923,10 +923,7 @@ internal fun ParityRouteHost(
                 HostedConnectorsScreen(
                     client = client,
                     onBack = onDismiss,
-                    onOpenAuthUrl = { url ->
-                        openExternalUrl(url.toString())
-                        true
-                    },
+                    onOpenAuthUrl = { url -> openExternalUrlChecked(url.toString()) },
                 )
             }
             ParityRoute.MessagingChannels -> {
