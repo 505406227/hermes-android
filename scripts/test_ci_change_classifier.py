@@ -147,6 +147,172 @@ class CiChangeClassifierTest(unittest.TestCase):
         self.assertEqual("allowlisted:media", res["reason"])
         self.assertNotIn("run_matrix_tests", res)
 
+    def test_facts_and_runs_strict_allowlist(self) -> None:
+        for allowed in (
+            "docs/feature-audit/facts/activation.jsonl",
+            "docs/feature-audit/runs/activation.jsonl",
+            "docs/feature-audit/facts/common-copy.jsonl",
+            "docs/feature-audit/runs/composer.jsonl",
+        ):
+            res = clf.classify_paths([allowed], event_name="push", before_sha=self.BASE_SHA)
+            self.assertFalse(res["run_android_full"], f"{allowed!r} should be allowlisted")
+            self.assertFalse(res["run_notice_tests"], f"{allowed!r} should not trigger notice tests")
+            self.assertEqual("allowlisted:spec_audit", res["reason"])
+
+        combined_docs = clf.classify_paths(
+            ["docs/feature-audit/facts/activation.jsonl", "docs/feature-audit/runs/composer.jsonl", "README.md"],
+            event_name="push",
+            before_sha=self.BASE_SHA,
+        )
+        self.assertFalse(combined_docs["run_android_full"])
+        self.assertTrue(combined_docs["run_notice_tests"])
+        self.assertEqual("allowlisted:docs+spec_audit", combined_docs["reason"])
+
+        for mixed in (
+            ["docs/feature-audit/facts/activation.jsonl", "app/src/main/java/app/hermes/android/MainActivity.kt"],
+            ["docs/feature-audit/runs/composer.jsonl", ".github/workflows/android-ci.yml"],
+            ["docs/feature-audit/facts/activation.jsonl", "scripts/ci_change_classifier.py"],
+        ):
+            res = clf.classify_paths(mixed, event_name="push", before_sha=self.BASE_SHA)
+            self.assertTrue(res["run_android_full"], f"{mixed!r} must fail closed to full CI")
+
+        for event in ("pull_request", "workflow_dispatch"):
+            res = clf.classify_paths(
+                ["docs/feature-audit/facts/activation.jsonl"],
+                event_name=event,
+                before_sha=self.BASE_SHA,
+            )
+            self.assertTrue(res["run_android_full"])
+        self.assertTrue(
+            clf.classify_paths(
+                ["docs/feature-audit/facts/activation.jsonl"],
+                event_name="push",
+                before_sha=self.BASE_SHA,
+                forced=True,
+            )["run_android_full"]
+        )
+        self.assertTrue(
+            clf.classify_paths(
+                ["docs/feature-audit/runs/composer.jsonl"],
+                event_name="push",
+                before_sha=clf.ZERO_SHA,
+            )["run_android_full"]
+        )
+        self.assertTrue(
+            clf.classify_paths(
+                ["docs/feature-audit/runs/composer.jsonl"],
+                event_name="push",
+                before_sha=None,
+            )["run_android_full"]
+        )
+
+        for rejected in (
+            "docs/feature-audit/facts/sample.json",
+            "docs/feature-audit/facts/notes.md",
+            "docs/feature-audit/runs/2027-01-01.json",
+            "docs/feature-audit/runs/summary.md",
+            "docs/feature-audit/facts/nested/item.jsonl",
+            "docs/feature-audit/facts/nested/item.json",
+            "docs/feature-audit/runs/sub/report.jsonl",
+            "docs/feature-audit/runs/sub/report.md",
+            "docs/feature-audit/facts/script.py",
+            "docs/feature-audit/runs/run.sh",
+            "docs/feature-audit/facts/upper.JSON",
+            "docs/feature-audit/facts/upper.JSONL",
+            "docs/feature-audit/runs/upper.MD",
+            "docs/feature-audit/facts/notes.txt",
+            "docs/feature-audit/facts/payload.json.sh",
+            "docs/feature-audit/runs/payload.jsonl.sh",
+            "docs/feature-audit/facts/.json",
+            "docs/feature-audit/facts/.jsonl",
+            "docs/feature-audit/runs/.md",
+            "docs/feature-audit/facts/.hidden.json",
+            "docs/feature-audit/facts/.hidden.jsonl",
+            "docs/feature-audit/runs/.hidden/report.jsonl",
+            "docs/feature-audit/facts/../README.md",
+            "docs/feature-audit/runs/sub/../report.jsonl",
+            "docs/feature-audit/facts/./activation.jsonl",
+            "docs/feature-audit/facts//activation.jsonl",
+            "docs/feature-audit/facts/",
+            "docs/feature-audit/facts/a\\b.jsonl",
+            "docs/feature-audit/facts/bad\ufffd.jsonl",
+            "docs/feature-audit/facts/activation.jsonl\nrun_android_full=false",
+            " docs/feature-audit/facts/activation.jsonl",
+            "docs/feature-audit/other/activation.jsonl",
+            "docs/feature-audit/facts-extra/activation.jsonl",
+            "docs/feature-audit/runs-extra/composer.jsonl",
+        ):
+            res = clf.classify_paths([rejected], event_name="push", before_sha=self.BASE_SHA)
+            self.assertTrue(res["run_android_full"], f"{rejected!r} must fail closed to full CI")
+
+        # Direct helper check (defense-in-depth).
+        self.assertFalse(clf._is_spec_or_audit("docs/feature-audit/facts/../a.jsonl"))
+        self.assertFalse(clf._is_spec_or_audit("docs/feature-audit/facts/nested/a.jsonl"))
+        self.assertFalse(clf._is_spec_or_audit("docs/feature-audit/facts/.secret.jsonl"))
+        self.assertFalse(clf._is_spec_or_audit("docs/feature-audit/facts/bad\ufffd.jsonl"))
+        self.assertFalse(clf._is_spec_or_audit("docs/feature-audit/facts/ok.json"))
+        self.assertFalse(clf._is_spec_or_audit("docs/feature-audit/runs/ok.md"))
+        self.assertTrue(clf._is_spec_or_audit("docs/feature-audit/facts/ok.jsonl"))
+        self.assertTrue(clf._is_spec_or_audit("docs/feature-audit/runs/ok.jsonl"))
+
+    def test_git_changed_paths_allows_regular_and_rejects_symlink_or_exec_in_facts_runs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp)
+            _git(repo, "init", "-b", "main")
+            _git(repo, "config", "user.email", "test@example.com")
+            _git(repo, "config", "user.name", "Test")
+            base_file = repo / "README.md"
+            base_file.write_text("base\n", encoding="utf-8")
+            _git(repo, "add", "README.md")
+            _git(repo, "commit", "-m", "base")
+            c1 = _git(repo, "rev-parse", "HEAD")
+
+            # Regular 100644 top-level JSONL file is allowed.
+            fact = repo / "docs/feature-audit/facts/sample.jsonl"
+            fact.parent.mkdir(parents=True)
+            fact.write_text("{}\n", encoding="utf-8")
+            _git(repo, "add", "docs/feature-audit/facts/sample.jsonl")
+            _git(repo, "commit", "-m", "add regular jsonl")
+            c2 = _git(repo, "rev-parse", "HEAD")
+            changed_ok = clf.git_changed_paths(repo, c1, c2)
+            self.assertEqual(["docs/feature-audit/facts/sample.jsonl"], changed_ok)
+            self.assertFalse(clf.classify_paths(changed_ok, event_name="push", before_sha=c1)["run_android_full"])
+
+            # Symlink (mode 120000) staged directly into git index (works without OS symlink privileges).
+            target_blob = (
+                subprocess.check_output(
+                    ["git", "hash-object", "-w", "--stdin"],
+                    input=b"../../../app/build.gradle.kts",
+                    cwd=repo,
+                )
+                .decode("ascii")
+                .strip()
+            )
+            _git(repo, "update-index", "--add", "--cacheinfo", f"120000,{target_blob},docs/feature-audit/facts/link.jsonl")
+            _git(repo, "commit", "-m", "add symlink")
+            c3 = _git(repo, "rev-parse", "HEAD")
+            with self.assertRaises(ValueError):
+                clf.git_changed_paths(repo, c2, c3)
+
+            # Deleting a symlink must also fail closed (old_mode == 120000).
+            _git(repo, "rm", "--cached", "docs/feature-audit/facts/link.jsonl")
+            _git(repo, "commit", "-m", "remove symlink")
+            c4 = _git(repo, "rev-parse", "HEAD")
+            with self.assertRaises(ValueError):
+                clf.git_changed_paths(repo, c3, c4)
+
+            # Executable file (mode 100755) under runs/ must fail closed.
+            exec_blob = subprocess.check_output(
+                ["git", "hash-object", "-w", "--stdin"],
+                input=b"#!/bin/sh\necho hi\n",
+                cwd=repo,
+            ).decode("ascii").strip()
+            _git(repo, "update-index", "--add", "--cacheinfo", f"100755,{exec_blob},docs/feature-audit/runs/run.jsonl")
+            _git(repo, "commit", "-m", "add executable md")
+            c5 = _git(repo, "rev-parse", "HEAD")
+            with self.assertRaises(ValueError):
+                clf.git_changed_paths(repo, c4, c5)
+
     def test_main_github_output_contract_and_non_utf8_bytes_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             out_file = pathlib.Path(tmp) / "github_output"

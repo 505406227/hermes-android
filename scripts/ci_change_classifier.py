@@ -81,6 +81,13 @@ SPEC_AUDIT_FILES = frozenset(
     }
 )
 
+SPEC_AUDIT_PREFIXES = (
+    "docs/feature-audit/facts/",
+    "docs/feature-audit/runs/",
+)
+# matrix_facts.curated() reads only top-level *.jsonl under facts/ and runs/.
+SPEC_AUDIT_EXT = ".jsonl"
+
 MEDIA_PREFIX = "docs/media/"
 MEDIA_EXTS = (".png", ".webp", ".jpg", ".jpeg", ".gif", ".mp4")
 
@@ -94,7 +101,17 @@ def _is_notice_doc(path: str) -> bool:
 
 
 def _is_spec_or_audit(path: str) -> bool:
-    return path in SPEC_AUDIT_FILES
+    if path in SPEC_AUDIT_FILES:
+        return True
+    for prefix in SPEC_AUDIT_PREFIXES:
+        if path.startswith(prefix):
+            if not _is_safe_relative(path) or "\ufffd" in path:
+                return False
+            rel = path[len(prefix) :]
+            if not rel or "/" in rel or rel.startswith("."):
+                return False
+            return rel.endswith(SPEC_AUDIT_EXT)
+    return False
 
 
 def _is_media(path: str) -> bool:
@@ -185,7 +202,28 @@ def git_changed_paths(repo: pathlib.Path, before_sha: str, head_sha: str) -> lis
         ["git", "diff", "--no-renames", "-z", "--name-only", f"{before_sha}..{head_sha}"],
         cwd=repo,
     )
-    return [entry.decode("utf-8", errors="replace") for entry in raw.split(b"\0") if entry]
+    paths = [entry.decode("utf-8", errors="replace") for entry in raw.split(b"\0") if entry]
+    if any(path.startswith(SPEC_AUDIT_PREFIXES) for path in paths):
+        raw_meta = subprocess.check_output(
+            ["git", "diff", "--no-renames", "-z", "--raw", f"{before_sha}..{head_sha}"],
+            cwd=repo,
+        )
+        tokens = [entry.decode("utf-8", errors="replace") for entry in raw_meta.split(b"\0") if entry]
+        if len(tokens) % 2 != 0:
+            raise ValueError("malformed_git_diff_raw")
+        for idx in range(0, len(tokens), 2):
+            meta, entry_path = tokens[idx], tokens[idx + 1]
+            if not entry_path.startswith(SPEC_AUDIT_PREFIXES):
+                continue
+            if not meta.startswith(":"):
+                raise ValueError("malformed_git_diff_raw")
+            parts = meta[1:].split()
+            if len(parts) != 5:
+                raise ValueError("malformed_git_diff_raw")
+            old_mode, new_mode = parts[0], parts[1]
+            if old_mode not in ("000000", "100644") or new_mode not in ("000000", "100644"):
+                raise ValueError(f"non_regular_spec_audit_entry:{entry_path}")
+    return paths
 
 
 def main() -> int:

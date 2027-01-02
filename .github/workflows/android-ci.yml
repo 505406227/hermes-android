@@ -139,12 +139,9 @@ jobs:
         with:
           python-version-file: ".python-version"
 
-      - uses: astral-sh/setup-uv@v5
-
       - uses: android-actions/setup-android@v3
         with:
           packages: >
-            platform-tools
             build-tools;37.0.0
             platforms;android-37.2
 
@@ -152,14 +149,7 @@ jobs:
         with:
           gradle-home-cache-cleanup: true
           build-scan-publish: false
-          cache-read-only: ${{ github.event_name == 'pull_request' }}
-
-      - name: Cache embedded Hermes runtime & phone-shell downloads (arm64-v8a)
-        uses: actions/cache@v4
-        with:
-          path: build/hermes-cache
-          key: hermes-runtime-cache-arm64-v8a-${{ hashFiles('gateway/runtime/sources.json', 'gateway/runtime/component-sources.json', 'gateway/runtime/runtime_payload.py', 'gateway/phone-shell/prepare.py') }}
-          restore-keys: hermes-runtime-cache-arm64-v8a-
+          cache-read-only: true
 
       # --rerun ensures README/docs/compatibility changes never hit stale FROM-CACHE results.
       - name: Run ThirdPartyNoticesTest & DashboardChecklistTest
@@ -210,7 +200,6 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: >
-            platform-tools
             build-tools;37.0.0
             platforms;android-37.2
 
@@ -218,7 +207,7 @@ jobs:
         with:
           gradle-home-cache-cleanup: true
           build-scan-publish: false
-          cache-read-only: ${{ github.event_name == 'pull_request' }}
+          cache-read-only: true
 
       - name: Verify Kotlin code style and reviewed baseline
         run: >-
@@ -282,7 +271,6 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: >
-            platform-tools
             build-tools;37.0.0
             platforms;android-37.2
 
@@ -299,8 +287,17 @@ jobs:
           key: hermes-runtime-cache-arm64-v8a-${{ hashFiles('gateway/runtime/sources.json', 'gateway/runtime/component-sources.json', 'gateway/runtime/runtime_payload.py', 'gateway/phone-shell/prepare.py') }}
           restore-keys: hermes-runtime-cache-arm64-v8a-
 
+      - name: Cache prebuilt Hermes runtime (arm64-v8a)
+        id: prebuilt-runtime-cache
+        uses: actions/cache@v4
+        with:
+          path: build/hermes-arm64-v8a
+          key: hermes-prebuilt-arm64-v8a-${{ hashFiles('gateway/runtime/**/*.py', 'gateway/runtime/**/plugin.yaml', 'gateway/runtime/sources.json', 'gateway/runtime/component-sources.json', '.python-version') }}
+
       # --rerun keeps unit tests live even with --build-cache because tests read files outside Gradle inputs.
       - name: Run JVM unit tests, AndroidTest compilation & ARM64 Debug APK
+        env:
+          ORG_GRADLE_PROJECT_gatewayRuntime: ${{ steps.prebuilt-runtime-cache.outputs.cache-hit == 'true' && 'build/hermes-arm64-v8a' || '' }}
         run: >-
           python -B scripts/ci_step_summary.py run
           --timings build/ci-reports/timings-test-apk.jsonl
@@ -385,7 +382,6 @@ jobs:
             build/ci-reports/junit-summary.json
             build/reports/profile
             build/ci-reports/gradle-test-apk.log
-            app/build/ktlint/observed.xml
 
   android-lint:
     name: Android Lint (Debug, ARM64)
@@ -411,12 +407,9 @@ jobs:
         with:
           python-version-file: ".python-version"
 
-      - uses: astral-sh/setup-uv@v5
-
       - uses: android-actions/setup-android@v3
         with:
           packages: >
-            platform-tools
             build-tools;37.0.0
             platforms;android-37.2
 
@@ -425,13 +418,6 @@ jobs:
           gradle-home-cache-cleanup: true
           build-scan-publish: false
           cache-read-only: ${{ github.event_name == 'pull_request' }}
-
-      - name: Cache embedded Hermes runtime & phone-shell downloads (arm64-v8a)
-        uses: actions/cache@v4
-        with:
-          path: build/hermes-cache
-          key: hermes-runtime-cache-arm64-v8a-${{ hashFiles('gateway/runtime/sources.json', 'gateway/runtime/component-sources.json', 'gateway/runtime/runtime_payload.py', 'gateway/phone-shell/prepare.py') }}
-          restore-keys: hermes-runtime-cache-arm64-v8a-
 
       # Debug lint runs without release signing secrets; release lint requires KEYSTORE_FILE/KEYSTORE_PASS.
       - name: Run Debug lint (arm64-v8a)
@@ -506,6 +492,13 @@ jobs:
           key: hermes-runtime-cache-x86_64-${{ hashFiles('gateway/runtime/sources.json', 'gateway/runtime/component-sources.json', 'gateway/runtime/runtime_payload.py', 'gateway/phone-shell/prepare.py') }}
           restore-keys: hermes-runtime-cache-x86_64-
 
+      - name: Cache prebuilt Hermes runtime (x86_64)
+        id: prebuilt-runtime-cache
+        uses: actions/cache@v4
+        with:
+          path: build/hermes-x86_64
+          key: hermes-prebuilt-x86_64-${{ hashFiles('gateway/runtime/**/*.py', 'gateway/runtime/**/plugin.yaml', 'gateway/runtime/sources.json', 'gateway/runtime/component-sources.json', '.python-version') }}
+
       - name: Enable KVM for Android 14 x86_64 emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -514,6 +507,8 @@ jobs:
 
       - name: Run InstallationTest on Android 14 (API 34) emulator
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          ORG_GRADLE_PROJECT_gatewayRuntime: ${{ steps.prebuilt-runtime-cache.outputs.cache-hit == 'true' && 'build/hermes-x86_64' || '' }}
         with:
           api-level: 34
           arch: x86_64

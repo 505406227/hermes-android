@@ -17,7 +17,12 @@ plugins {
 // ---------------------------------------------------------------------------
 val abi = providers.gradleProperty("gatewayAbi").orElse("arm64-v8a").get()
 require(abi == "arm64-v8a" || abi == "x86_64")
-val prepared = providers.gradleProperty("gatewayRuntime").orNull
+val prepared =
+    providers
+        .gradleProperty("gatewayRuntime")
+        .orNull
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
 val payload = rootProject.file(prepared ?: "build/hermes-$abi")
 val archive = payload.resolve("runtime.tar.gz")
 val runtimeFiles = layout.buildDirectory.dir("embedded/$abi")
@@ -197,7 +202,12 @@ val verifyWebRtcAar =
         }
     }
 
-tasks.named("preBuild") { dependsOn(embedRuntime, verifyWebRtcAar) }
+tasks.named("preBuild") {
+    dependsOn(verifyWebRtcAar)
+}
+tasks.matching { it.name.matches(Regex("merge.*(Assets|JniLibFolders)")) }.configureEach {
+    dependsOn(embedRuntime)
+}
 
 val releaseKeystoreFile: String? =
     providers
