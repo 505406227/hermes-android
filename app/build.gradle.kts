@@ -132,7 +132,7 @@ val verifyPrebuiltRuntime =
 val runtimeManifestDir = layout.buildDirectory.dir("runtime-manifest/$abi")
 val generateRuntimeManifest =
     tasks.register<Exec>("generateRuntimeManifest") {
-        dependsOn(verifyBuildPython, verifyPrebuiltRuntime)
+        dependsOn(verifyBuildPython, provisionRuntime, verifyPrebuiltRuntime)
         val manifestFile =
             runtimeManifestDir
                 .map { it.file("runtime-manifest.sha256") }

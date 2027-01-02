@@ -15,6 +15,7 @@ import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -22,6 +23,7 @@ import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import java.util.TimeZone
 import java.util.UUID
@@ -39,7 +41,10 @@ import kotlin.concurrent.thread
  * covering every regular file (SHA-256 and byte size) and every symlink (exact relative target
  * validated not to escape the runtime root). The local `integrity.sha256` file inside `root` is
  * never trusted on its own; it must match the APK manifest verbatim and every manifest entry is
- * verified against the extracted tree.
+ * verified against the extracted tree in a single `Files.walkFileTree` pass. That pass rejects
+ * unexpected files, symlinks, and special entries, while permitting extra **empty** directories
+ * whose paths do not collide with any manifest entry or allowed root marker (`integrity.sha256`,
+ * `ready`).
  */
 internal object RuntimeIntegrity {
     internal class NoSpace : IOException()
@@ -74,6 +79,7 @@ internal object RuntimeIntegrity {
     private const val PYTHON314_PATH = "usr/local/bin/python3.14"
     private const val IO_BUFFER_BYTES = 64 * 1024
     private const val MAX_SIZE_DIGITS = 20
+    private val HEX_CHARS = "0123456789abcdef".toCharArray()
     private val BAD_LINK_TARGET_CHARS = charArrayOf(' ', '\t', '\r', '\n', '\u0000', '\\')
 
     internal val guestName = Regex("guest-[0-9a-f]{64}")
@@ -107,6 +113,28 @@ internal object RuntimeIntegrity {
             requireNotNull(parseManifest(expectedManifest, archiveId)) {
                 "Invalid runtime manifest for $archiveId"
             }
+        return ensureRuntime(
+            parent = parent,
+            archiveId = archiveId,
+            expectedManifest = manifest,
+            usableSpaceBytes = usableSpaceBytes,
+            extractArchive = extractArchive,
+            moveDirectory = moveDirectory,
+        )
+    }
+
+    internal fun ensureRuntime(
+        parent: File,
+        archiveId: String,
+        expectedManifest: RuntimeManifest,
+        usableSpaceBytes: (File) -> Long = { it.usableSpace },
+        extractArchive: (File) -> Unit,
+        moveDirectory: (File, File) -> Unit = ::moveDirectoryDefault,
+    ): File {
+        require(guestName.matches(archiveId))
+        require(expectedManifest.archiveId == archiveId) {
+            "Runtime manifest archive-id mismatch for $archiveId"
+        }
         check(!Files.isSymbolicLink(parent.toPath()))
         check(parent.isDirectory || parent.mkdirs())
         check(!Files.isSymbolicLink(parent.toPath()) && parent.isDirectory)
@@ -116,7 +144,7 @@ internal object RuntimeIntegrity {
         val rootPath = root.toPath()
         if (!Files.isSymbolicLink(rootPath) && root.isDirectory) {
             check(root.canonicalFile.parentFile == parentCanonical)
-            if (verifyInstalledTree(parent, root, archiveId, manifest)) return root
+            if (verifyInstalledTree(parent, root, archiveId, expectedManifest)) return root
         }
         // Check free space and stage/verify the replacement BEFORE moving or deleting any existing root.
         if (usableSpaceBytes(parent) < MIN_USABLE_BYTES) throw NoSpace()
@@ -124,8 +152,8 @@ internal object RuntimeIntegrity {
         check(tmp.mkdir())
         try {
             extractArchive(tmp)
-            check(verifyStagingTree(tmp, manifest)) { "Extracted runtime failed manifest verification" }
-            writeManifest(tmp, manifest)
+            check(verifyStagingTree(tmp, expectedManifest)) { "Extracted runtime failed manifest verification" }
+            writeManifest(tmp, expectedManifest)
             val readyFile = File(tmp, READY_NAME)
             check(!Files.isSymbolicLink(readyFile.toPath()) && readyFile.createNewFile())
             swapIntoPlace(parent, tmp, root, moveDirectory)
@@ -163,16 +191,15 @@ internal object RuntimeIntegrity {
         if (!guestName.matches(archiveId)) return null
         if (raw.isEmpty() || raw.length > MAX_MANIFEST_BYTES) return null
         val entries = linkedMapOf<String, ManifestEntry>()
-        val canonical = StringBuilder(raw.length + 1)
         var pos = 0
         var lineIndex = 0
         var previousPath: String? = null
         while (pos < raw.length) {
             val nl = raw.indexOf('\n', pos)
-            val end = if (nl >= 0) nl else raw.length
-            val lineLen = end - pos
+            if (nl < 0) return null
+            val lineLen = nl - pos
             if (lineLen <= 0 || lineLen > MAX_MANIFEST_LINE_CHARS) return null
-            val line = raw.substring(pos, end)
+            val line = raw.substring(pos, nl)
             if ('\r' in line || '\u0000' in line) return null
             if (lineIndex == 0) {
                 if (line != "$ARCHIVE_ID_PREFIX$archiveId") return null
@@ -184,15 +211,13 @@ internal object RuntimeIntegrity {
                 previousPath = relPath
                 entries[relPath] = entry
             }
-            canonical.append(line).append('\n')
             lineIndex++
-            pos = if (nl >= 0) nl + 1 else raw.length
+            pos = nl + 1
             // Reject an extra trailing empty line (e.g., ending with "\n\n").
-            if (nl >= 0 && pos == raw.length) break
-            if (nl >= 0 && raw[pos] == '\n') return null
+            if (pos == raw.length) break
+            if (raw[pos] == '\n') return null
         }
-        val canonicalText = canonical.toString()
-        if (canonicalText.toByteArray(Charsets.UTF_8).size > MAX_MANIFEST_BYTES) return null
+        if (raw.toByteArray(Charsets.UTF_8).size > MAX_MANIFEST_BYTES) return null
         if (entries.isEmpty()) return null
         for (relPath in entries.keys) {
             var slash = relPath.lastIndexOf('/')
@@ -210,7 +235,7 @@ internal object RuntimeIntegrity {
         ) {
             return null
         }
-        return RuntimeManifest(archiveId = archiveId, entries = entries, canonicalText = canonicalText)
+        return RuntimeManifest(archiveId = archiveId, entries = entries, canonicalText = raw)
     }
 
     internal fun cleanStagingDirs(parent: File) {
@@ -228,17 +253,54 @@ internal object RuntimeIntegrity {
         runCatching { Files.deleteIfExists(path) }
     }
 
-    internal fun sha256Hex(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buf = ByteArray(IO_BUFFER_BYTES)
+    internal fun sha256Hex(file: File): String =
+        sha256Hex(file.toPath(), MessageDigest.getInstance("SHA-256"), ByteArray(IO_BUFFER_BYTES))
+
+    private fun sha256Hex(
+        file: Path,
+        digest: MessageDigest,
+        buffer: ByteArray,
+    ): String {
+        digest.reset()
+        Files.newInputStream(file).use { input ->
             while (true) {
-                val read = input.read(buf)
+                val read = input.read(buffer)
                 if (read < 0) break
-                digest.update(buf, 0, read)
+                digest.update(buffer, 0, read)
             }
         }
-        return digest.digest().joinToString("") { "%02x".format(it) }
+        return digest.digest().toHexLower()
+    }
+
+    private fun matchesFileDigestAndSize(
+        file: Path,
+        expectedSize: Long,
+        expectedSha256: String,
+        digest: MessageDigest,
+        buffer: ByteArray,
+    ): Boolean {
+        digest.reset()
+        var total = 0L
+        Files.newInputStream(file).use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > expectedSize) return false
+                digest.update(buffer, 0, read)
+            }
+        }
+        return total == expectedSize && digest.digest().toHexLower() == expectedSha256
+    }
+
+    private fun ByteArray.toHexLower(): String {
+        val out = CharArray(size * 2)
+        for (i in indices) {
+            val value = this[i].toInt() and 0xFF
+            out[i * 2] = HEX_CHARS[value ushr 4]
+            out[i * 2 + 1] = HEX_CHARS[value and 0x0F]
+        }
+        return String(out)
     }
 
     internal fun readBoundedUtf8(
@@ -271,7 +333,7 @@ internal object RuntimeIntegrity {
         runCatching {
             val tmpPath = tmp.toPath()
             if (Files.isSymbolicLink(tmpPath) || !tmp.isDirectory) return@runCatching false
-            verifyTreeEntries(tmp, tmp.canonicalFile, manifest, allowedRootFiles = emptySet())
+            verifyTreeEntries(tmp, tmp.canonicalFile, manifest, allowInstalledMarkers = false)
         }.getOrDefault(false)
 
     private fun verifyInstalledTree(
@@ -300,41 +362,33 @@ internal object RuntimeIntegrity {
                 root = root,
                 rootCanonical = rootCanonical,
                 manifest = manifest,
-                allowedRootFiles = setOf(MANIFEST_NAME, READY_NAME),
+                allowInstalledMarkers = true,
             )
         }.getOrDefault(false)
 
+    // Single non-following walk verifies every manifest file/symlink, rejects unexpected files/symlinks/
+    // special entries, and permits extra empty directories only when their paths do not collide.
     private fun verifyTreeEntries(
         root: File,
         rootCanonical: File,
         manifest: RuntimeManifest,
-        allowedRootFiles: Set<String>,
+        allowInstalledMarkers: Boolean,
     ): Boolean {
-        for ((relPath, entry) in manifest.entries) {
-            when (entry) {
-                is ManifestEntry.FileEntry -> {
-                    val file = resolveSafeRegularFile(root, rootCanonical, relPath) ?: return false
-                    if (file.length() != entry.size) return false
-                    if (sha256Hex(file) != entry.sha256) return false
-                }
-                is ManifestEntry.SymlinkEntry -> {
-                    val linkPath = resolveSafeSymlink(root, rootCanonical, relPath) ?: return false
-                    val actualTarget = readSymbolicLinkTarget(linkPath) ?: return false
-                    if (actualTarget != entry.target) return false
-                    if (resolveNormalizedTarget(relPath, actualTarget) == null) return false
-                }
-            }
-        }
-        if (resolvePython3Entry(root, rootCanonical, manifest) == null) return false
-        return hasNoUnexpectedEntries(rootCanonical.toPath(), manifest.entries.keys, allowedRootFiles)
-    }
+        val rootPath = rootCanonical.toPath()
+        val expectedEntries = manifest.entries
+        val allowedRootFiles = if (allowInstalledMarkers) setOf(MANIFEST_NAME, READY_NAME) else emptySet()
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(IO_BUFFER_BYTES)
+        var matchedCount = 0
+        var sawManifestFile = false
+        var sawReadyFile = false
+        var invalid = false
 
-    private fun hasNoUnexpectedEntries(
-        rootPath: Path,
-        expectedEntries: Set<String>,
-        allowedRootFiles: Set<String>,
-    ): Boolean {
-        var unexpected = false
+        fun relativePosixPath(path: Path): String {
+            val raw = rootPath.relativize(path).toString()
+            return if (File.separatorChar == '\\') raw.replace('\\', '/') else raw
+        }
+
         Files.walkFileTree(
             rootPath,
             object : SimpleFileVisitor<Path>() {
@@ -344,12 +398,12 @@ internal object RuntimeIntegrity {
                 ): FileVisitResult {
                     if (dir == rootPath) return FileVisitResult.CONTINUE
                     if (attrs.isSymbolicLink) {
-                        unexpected = true
+                        invalid = true
                         return FileVisitResult.TERMINATE
                     }
-                    val relPath = rootPath.relativize(dir).toString().replace(File.separatorChar, '/')
+                    val relPath = relativePosixPath(dir)
                     if (relPath in expectedEntries || relPath in allowedRootFiles) {
-                        unexpected = true
+                        invalid = true
                         return FileVisitResult.TERMINATE
                     }
                     return FileVisitResult.CONTINUE
@@ -359,18 +413,45 @@ internal object RuntimeIntegrity {
                     file: Path,
                     attrs: BasicFileAttributes,
                 ): FileVisitResult {
-                    val relPath = rootPath.relativize(file).toString().replace(File.separatorChar, '/')
-                    if (relPath in allowedRootFiles) {
+                    val relPath = relativePosixPath(file)
+                    if (allowInstalledMarkers && relPath in allowedRootFiles) {
                         if (!attrs.isRegularFile || attrs.isSymbolicLink) {
-                            unexpected = true
+                            invalid = true
                             return FileVisitResult.TERMINATE
                         }
+                        if (relPath == MANIFEST_NAME) sawManifestFile = true
+                        if (relPath == READY_NAME) sawReadyFile = true
                         return FileVisitResult.CONTINUE
                     }
-                    if (relPath !in expectedEntries || attrs.isOther) {
-                        unexpected = true
+                    val entry = expectedEntries[relPath]
+                    if (entry == null || attrs.isOther) {
+                        invalid = true
                         return FileVisitResult.TERMINATE
                     }
+                    val ok =
+                        when (entry) {
+                            is ManifestEntry.FileEntry -> {
+                                attrs.isRegularFile &&
+                                    !attrs.isSymbolicLink &&
+                                    attrs.size() == entry.size &&
+                                    matchesFileDigestAndSize(file, entry.size, entry.sha256, digest, buffer)
+                            }
+                            is ManifestEntry.SymlinkEntry -> {
+                                if (!attrs.isSymbolicLink) {
+                                    false
+                                } else {
+                                    val actualTarget = readSymbolicLinkTarget(file)
+                                    actualTarget != null &&
+                                        actualTarget == entry.target &&
+                                        resolveNormalizedTarget(relPath, actualTarget) != null
+                                }
+                            }
+                        }
+                    if (!ok) {
+                        invalid = true
+                        return FileVisitResult.TERMINATE
+                    }
+                    matchedCount++
                     return FileVisitResult.CONTINUE
                 }
 
@@ -378,12 +459,14 @@ internal object RuntimeIntegrity {
                     file: Path,
                     exc: IOException,
                 ): FileVisitResult {
-                    unexpected = true
+                    invalid = true
                     return FileVisitResult.TERMINATE
                 }
             },
         )
-        return !unexpected
+        if (invalid || matchedCount != expectedEntries.size) return false
+        if (allowInstalledMarkers && (!sawManifestFile || !sawReadyFile)) return false
+        return resolvePython3Entry(root, rootCanonical, manifest) != null
     }
 
     private fun parseManifestEntry(line: String): Pair<String, ManifestEntry>? =
@@ -554,25 +637,6 @@ internal object RuntimeIntegrity {
         }
     }
 
-    private fun resolveSafeSymlink(
-        root: File,
-        rootCanonical: File,
-        relPath: String,
-    ): Path? {
-        if (!isSafeRelativePath(relPath)) return null
-        val segments = relPath.split('/')
-        var current = root
-        var expected = rootCanonical.toPath()
-        for (segment in segments.dropLast(1)) {
-            current = File(current, segment)
-            expected = expected.resolve(segment)
-            if (Files.isSymbolicLink(current.toPath()) || !current.isDirectory) return null
-        }
-        if (current.canonicalFile.toPath() != expected) return null
-        val leafPath = File(current, segments.last()).toPath()
-        return if (Files.isSymbolicLink(leafPath)) leafPath else null
-    }
-
     private fun readSymbolicLinkTarget(linkPath: Path): String? {
         val raw = runCatching { Files.readSymbolicLink(linkPath).toString() }.getOrNull() ?: return null
         val normalized = if (File.separatorChar == '\\') raw.replace('\\', '/') else raw
@@ -666,7 +730,15 @@ internal object RuntimeIntegrity {
  * purely for out-of-the-box convenience; it does **not** provide Android permission or sandbox
  * isolation from the host app. Model provider API keys remain Keystore-protected via
  * [ProviderVault] and sensitive API credentials are host-proxied through [ModelRelay], never
- * written into the guest environment.
+ * written into the guest environment. When optional OAuth accounts are enabled, their tokens
+ * reside in `noBackupFilesDir/hermes-home` within this same UID. Because the host app and PRoot
+ * share the same UID, same-UID TOCTOU modification of extracted runtime files remains possible
+ * after manifest verification.
+ *
+ * `cacheDir/gt` (owner-only `0700`) is bind-mounted onto `/tmp` inside PRoot so guest `AF_UNIX`
+ * control sockets stay below Linux's 108-byte `sun_path` limit; stale contents are cleared only
+ * when no gateway, account sign-in, or `convertDocument` PRoot process is active (on the shared
+ * `io` worker before starting a gateway, or via `guestTempDir(cleanStale = true)` when [idle]).
  */
 internal class RuntimeWorker(
     private val context: Context,
@@ -682,9 +754,12 @@ internal class RuntimeWorker(
         "guest-$digest"
     }
     private val expectedManifest by lazy {
-        context.assets.open("runtime-manifest.sha256").use { input ->
-            RuntimeIntegrity.readBoundedUtf8(input, RuntimeIntegrity.MAX_MANIFEST_BYTES)
-        } ?: throw IOException("Invalid or oversized runtime manifest")
+        val raw =
+            context.assets.open("runtime-manifest.sha256").use { input ->
+                RuntimeIntegrity.readBoundedUtf8(input, RuntimeIntegrity.MAX_MANIFEST_BYTES)
+            } ?: throw IOException("Invalid or oversized runtime manifest")
+        RuntimeIntegrity.parseManifest(raw, archiveId)
+            ?: throw IOException("Invalid runtime manifest for $archiveId")
     }
     private val watchdog = Executors.newSingleThreadScheduledExecutor()
 
@@ -759,6 +834,7 @@ internal class RuntimeWorker(
                 val guest = synchronized(unpackLock) { unpack() }
                 if (cancelled()) return@execute
                 transition(PhoneProtocol.STARTING)
+                cleanGuestTempDirBeforeLaunch()
                 ToolHosts(context).refresh(guest, profiles.mapNotNull { it.account })
                 val apiProfiles = profiles.filter { it.account == null }
                 val ledger =
@@ -928,6 +1004,67 @@ internal class RuntimeWorker(
                 allowCoreThreadTimeOut(true)
             }
         val unpackLock = Any()
+        val guestTmpLock = Any()
+        var activeGuestProcs = 0
+        private const val GUEST_TMP_DIR_NAME = "gt"
+    }
+
+    internal fun guestTempDir(cleanStale: Boolean = false): File =
+        synchronized(guestTmpLock) {
+            val dir = ensureGuestTempDirLocked()
+            if (cleanStale && idle() && activeGuestProcs == 0) {
+                dir.listFiles()?.forEach(RuntimeIntegrity::removeTree)
+            }
+            dir
+        }
+
+    // Must run only on the shared single-threaded `io` executor after `closeProcesses()`.
+    private fun cleanGuestTempDirBeforeLaunch() {
+        synchronized(guestTmpLock) {
+            val dir = ensureGuestTempDirLocked()
+            if (state == PhoneProtocol.STARTING &&
+                child?.isAlive != true &&
+                !accounts.busy() &&
+                activeGuestProcs == 0
+            ) {
+                dir.listFiles()?.forEach(RuntimeIntegrity::removeTree)
+            }
+        }
+    }
+
+    private fun ensureGuestTempDirLocked(): File {
+        val cache = context.cacheDir.canonicalFile
+        check(cache.isDirectory || cache.mkdirs())
+        val dir = File(cache, GUEST_TMP_DIR_NAME)
+        val dirPath = dir.toPath()
+        check(!Files.isSymbolicLink(dirPath))
+        if (!dir.exists()) {
+            val ownerOnly = PosixFilePermissions.fromString("rwx------")
+            runCatching {
+                Files.createDirectory(dirPath, PosixFilePermissions.asFileAttribute(ownerOnly))
+            }.getOrElse { error ->
+                val alreadyDir =
+                    error is FileAlreadyExistsException &&
+                        !Files.isSymbolicLink(dirPath) &&
+                        dir.isDirectory
+                if (!alreadyDir && !dir.mkdir() && (Files.isSymbolicLink(dirPath) || !dir.isDirectory)) {
+                    throw error
+                }
+            }
+        }
+        check(!Files.isSymbolicLink(dirPath) && dir.isDirectory)
+        check(dir.canonicalFile == File(cache, GUEST_TMP_DIR_NAME))
+        runCatching {
+            Files.setPosixFilePermissions(dirPath, PosixFilePermissions.fromString("rwx------"))
+        }.onFailure {
+            dir.setReadable(false, false)
+            dir.setWritable(false, false)
+            dir.setExecutable(false, false)
+            dir.setReadable(true, true)
+            dir.setWritable(true, true)
+            dir.setExecutable(true, true)
+        }
+        return dir
     }
 
     private fun retireOldRuntimes() {
@@ -988,7 +1125,16 @@ internal class RuntimeWorker(
         val output = File(cache, "office-$id.bin")
         require(input.canonicalFile == input && input.length() in 1..1_000_000 && output.createNewFile())
         val root = synchronized(unpackLock) { unpack() }
-        val task = launch(root, input, output)
+        val task =
+            synchronized(guestTmpLock) {
+                activeGuestProcs++
+                try {
+                    launch(root, input, output)
+                } catch (err: Throwable) {
+                    activeGuestProcs--
+                    throw err
+                }
+            }
         try {
             if (BuildConfig.DEBUG) {
                 thread(isDaemon = true, name = "OfficeFailure") {
@@ -1007,7 +1153,11 @@ internal class RuntimeWorker(
             check(task.waitFor(90, TimeUnit.SECONDS) && task.exitValue() == 0)
             check(output.length() in 1..12_000_000)
         } finally {
-            if (task.isAlive) task.destroyForcibly()
+            if (task.isAlive) {
+                task.destroyForcibly()
+                runCatching { task.waitFor(2, TimeUnit.SECONDS) }
+            }
+            synchronized(guestTmpLock) { activeGuestProcs-- }
         }
     }
 
@@ -1021,6 +1171,7 @@ internal class RuntimeWorker(
         val storage = File(context.noBackupFilesDir, "hermes-home")
         check(storage.isDirectory || storage.mkdir())
         val hostsFile = ToolHosts(context).dynamicHostsFile()
+        val guestTmp = guestTempDir()
         val command =
             ProcessBuilder(
                 "$lib/libproot.so",
@@ -1034,6 +1185,8 @@ internal class RuntimeWorker(
                 storage.absolutePath + ":/home/phone",
                 "-b",
                 hostsFile.absolutePath + ":/etc/hosts",
+                "-b",
+                guestTmp.absolutePath + ":/tmp",
                 "-w",
                 "/runtime",
                 "/usr/local/bin/python3",

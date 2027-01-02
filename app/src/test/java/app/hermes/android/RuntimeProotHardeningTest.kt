@@ -348,6 +348,102 @@ class RuntimeProotHardeningTest {
     }
 
     @Test
+    fun swapRollbackDoubleFailurePreservesBackupAndAddsSuppressedException() {
+        val parent = temp.newFolder("runtime-rollback-double-failure")
+        val legacyRoot = File(parent, archiveId).apply { mkdirs() }
+        writeRuntimeFiles(legacyRoot, files = coreContents(bootContent = "print('legacy')\n"))
+        File(legacyRoot, RuntimeIntegrity.READY_NAME).writeText("")
+        val freshFiles = coreContents(bootContent = "print('fresh')\n")
+        val expectedManifest = buildManifest(files = freshFiles)
+        val moveCalls = AtomicInteger(0)
+        var backupDir: File? = null
+
+        var caught: IOException? = null
+        try {
+            RuntimeIntegrity.ensureRuntime(
+                parent = parent,
+                archiveId = archiveId,
+                expectedManifest = expectedManifest,
+                usableSpaceBytes = { RuntimeIntegrity.MIN_USABLE_BYTES },
+                extractArchive = { tmp -> writeRuntimeFiles(tmp, files = freshFiles) },
+                moveDirectory = { source, target ->
+                    when (moveCalls.incrementAndGet()) {
+                        1 -> {
+                            backupDir = target
+                            Files.move(source.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                        }
+                        2 -> throw IOException("simulated swap failure")
+                        else -> throw IOException("simulated rollback failure")
+                    }
+                },
+            )
+            fail("Expected simulated swap failure")
+        } catch (err: IOException) {
+            caught = err
+        }
+
+        val failure = requireNotNull(caught)
+        assertEquals(3, moveCalls.get())
+        assertEquals("simulated swap failure", failure.message)
+        assertEquals(1, failure.suppressed.size)
+        assertEquals("simulated rollback failure", failure.suppressed[0].message)
+        val preserved = requireNotNull(backupDir)
+        assertTrue(preserved.isDirectory)
+        assertEquals("print('legacy')\n", File(preserved, "runtime/boot.py").readText())
+        assertFalse(legacyRoot.exists())
+        assertTrue(
+            parent
+                .listFiles()
+                .orEmpty()
+                .none { it.name.startsWith("unpack-") },
+        )
+    }
+
+    @Test
+    fun danglingSymlinkOrRegularFileAtRootIsRejectedAndReplaced() {
+        val files = coreContents()
+        val expectedManifest = buildManifest(files = files)
+
+        // Regular file at root must fail verification and be replaced cleanly.
+        val fileParent = temp.newFolder("runtime-file-root")
+        val fileRoot = File(fileParent, archiveId).apply { writeText("not-a-directory\n") }
+        assertFalse(RuntimeIntegrity.verifyInstalled(fileParent, fileRoot, archiveId, expectedManifest))
+        val replacedFileRoot =
+            RuntimeIntegrity.ensureRuntime(
+                parent = fileParent,
+                archiveId = archiveId,
+                expectedManifest = expectedManifest,
+                usableSpaceBytes = { RuntimeIntegrity.MIN_USABLE_BYTES },
+                extractArchive = { tmp -> writeRuntimeFiles(tmp, files = files) },
+            )
+        assertTrue(replacedFileRoot.isDirectory)
+        assertFalse(Files.isSymbolicLink(replacedFileRoot.toPath()))
+        assertTrue(RuntimeIntegrity.verifyInstalled(fileParent, replacedFileRoot, archiveId, expectedManifest))
+        assertNoStagingDirs(fileParent)
+
+        // Dangling symlink at root must fail verification and be replaced without touching target.
+        val linkParent = temp.newFolder("runtime-dangling-root")
+        val missingTarget = File(linkParent, "missing-target")
+        val linkRoot = File(linkParent, archiveId)
+        if (!tryCreateSymlink(linkRoot, missingTarget)) return
+        assertTrue(Files.isSymbolicLink(linkRoot.toPath()))
+        assertFalse(RuntimeIntegrity.verifyInstalled(linkParent, linkRoot, archiveId, expectedManifest))
+        val replacedLinkRoot =
+            RuntimeIntegrity.ensureRuntime(
+                parent = linkParent,
+                archiveId = archiveId,
+                expectedManifest = expectedManifest,
+                usableSpaceBytes = { RuntimeIntegrity.MIN_USABLE_BYTES },
+                extractArchive = { tmp -> writeRuntimeFiles(tmp, files = files) },
+            )
+        assertTrue(replacedLinkRoot.isDirectory)
+        assertFalse(Files.isSymbolicLink(replacedLinkRoot.toPath()))
+        assertTrue(RuntimeIntegrity.verifyInstalled(linkParent, replacedLinkRoot, archiveId, expectedManifest))
+        assertFalse(missingTarget.exists())
+        assertNoStagingDirs(linkParent)
+    }
+
+    @Test
     fun tamperedFileWrongSizeMissingFileExtraFileAndBadStagingFailVerification() {
         val parent = temp.newFolder("runtime")
         val noBackup = temp.newFolder("no-backup")
@@ -436,6 +532,8 @@ class RuntimeProotHardeningTest {
 
         assertNotNull(RuntimeIntegrity.parseManifest(validManifest, archiveId))
         assertNull(RuntimeIntegrity.parseManifest(validManifest, wrongId))
+        assertNull(RuntimeIntegrity.parseManifest(validManifest.removeSuffix("\n"), archiveId))
+        assertNull(RuntimeIntegrity.parseManifest("archive-id $archiveId", archiveId))
         assertNull(RuntimeIntegrity.parseManifest(validManifest.replace('\n', '\r'), archiveId))
         assertNull(RuntimeIntegrity.parseManifest("$validManifest\n", archiveId))
         assertNull(RuntimeIntegrity.parseManifest("not-a-header\n", archiveId))
@@ -478,6 +576,7 @@ class RuntimeProotHardeningTest {
             "F $escapeHash 01 runtime/extra.py",
             "L ../../escape.txt usr/local/bin/badlink",
             "L /etc/passwd usr/local/bin/badlink",
+            "L bad target usr/local/bin/badlink",
             "L python3.14-other usr/local/bin/python3",
         )) {
             val base =

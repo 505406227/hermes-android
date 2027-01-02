@@ -91,6 +91,28 @@ def verify_webrtc_notices(apk):
             raise ValueError("stale WebRTC notice " + name)
 
 
+def verify_runtime_manifest(apk, runtime_sha):
+    if not isinstance(runtime_sha, bytes) or len(runtime_sha) != 64 or not all(
+        byte in b"0123456789abcdef" for byte in runtime_sha
+    ):
+        raise ValueError("invalid runtime digest")
+    if "assets/runtime-manifest.sha256" not in apk.namelist():
+        raise ValueError("missing assets/runtime-manifest.sha256")
+    raw = apk.read("assets/runtime-manifest.sha256")
+    if not raw or b"\r" in raw or b"\x00" in raw or not raw.endswith(b"\n") or raw.endswith(b"\n\n"):
+        raise ValueError("invalid runtime manifest format")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("invalid runtime manifest encoding") from exc
+    header = text.split("\n", 1)[0]
+    expected_header = "archive-id guest-" + runtime_sha.decode("ascii")
+    if header != expected_header:
+        raise ValueError("runtime manifest archive-id mismatch")
+    if text.count("\n") < 2:
+        raise ValueError("runtime manifest has no entries")
+
+
 def scan_tar(tf, rows, *, check_payload=False):
     expected = {"runtime/cli.py", "runtime/boot.py", "app/LICENSE", "app/hermes_cli/main.py",
                 STAMP, "app/hermes_sdk/__init__.py", "app/hermes_secret_port/__init__.py",
@@ -150,14 +172,23 @@ def main():
         names = set(f.namelist())
         if len(names) != len(f.infolist()):
             raise ValueError("duplicate APK entry")
-        required = {"classes.dex", "assets/runtime.tgz", "assets/runtime.sha256", "assets/omni.ja", "AndroidManifest.xml"}
+        required = {
+            "classes.dex",
+            "assets/runtime.tgz",
+            "assets/runtime.sha256",
+            "assets/runtime-manifest.sha256",
+            "assets/omni.ja",
+            "AndroidManifest.xml",
+        }
         if required - names:
             raise ValueError("incomplete APK " + str(sorted(required - names)))
         verify_webrtc_notices(f)
         abi, webrtc = scan_android(f, rows)
+        runtime_sha = f.read("assets/runtime.sha256")
         with f.open("assets/runtime.tgz") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest().encode("ascii") != f.read("assets/runtime.sha256"):
+            if hashlib.file_digest(stream, "sha256").hexdigest().encode("ascii") != runtime_sha:
                 raise ValueError("runtime digest mismatch")
+        verify_runtime_manifest(f, runtime_sha)
         mode = "r|gz" if a.check_payload else "r|*"
         stream_kw = {"stream": True} if sys.version_info >= (3, 13) else {}
         with f.open("assets/runtime.tgz") as stream, tarfile.open(fileobj=stream, mode=mode, **stream_kw) as tar:

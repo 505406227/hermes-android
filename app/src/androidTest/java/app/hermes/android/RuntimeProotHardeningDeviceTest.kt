@@ -20,20 +20,24 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.net.InetAddress
 import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
-/** Verifies PRoot manifest integrity, live /etc/hosts bind-mount isolation, and recovery on API 34+. */
+/** Verifies PRoot manifest integrity, live /etc/hosts and /tmp bind-mount isolation, and recovery on API 34+. */
 @RunWith(AndroidJUnit4::class)
 class RuntimeProotHardeningDeviceTest {
-    private fun readHostsInsideProot(
+    private fun readHostsAndWriteTmpInsideProot(
         target: Context,
         guest: File,
         homeDir: File,
         cacheDir: File,
+        guestTmp: File,
         hostsFile: File,
+        probeName: String,
+        probeContent: String,
     ): String {
         val lib = target.applicationInfo.nativeLibraryDir
         val builder =
@@ -49,6 +53,8 @@ class RuntimeProotHardeningDeviceTest {
                 homeDir.absolutePath + ":/home/phone",
                 "-b",
                 hostsFile.absolutePath + ":/etc/hosts",
+                "-b",
+                guestTmp.absolutePath + ":/tmp",
                 "-w",
                 "/runtime",
                 "/usr/local/bin/python3",
@@ -59,7 +65,13 @@ class RuntimeProotHardeningDeviceTest {
                 "-X",
                 "utf8",
                 "-c",
-                "import sys; sys.stdout.write(open('/etc/hosts', encoding='utf-8').read())",
+                "import os, sys, tempfile; " +
+                    "assert tempfile.gettempdir() == '/tmp', tempfile.gettempdir(); " +
+                    "p = os.path.join(tempfile.gettempdir(), sys.argv[1]); " +
+                    "open(p, 'w', encoding='utf-8').write(sys.argv[2]); " +
+                    "sys.stdout.write(open('/etc/hosts', encoding='utf-8').read())",
+                probeName,
+                probeContent,
             )
         builder.directory(guest)
         builder.redirectErrorStream(false)
@@ -67,7 +79,7 @@ class RuntimeProotHardeningDeviceTest {
             clear()
             put("PROOT_LOADER", "$lib/libloader.so")
             put("PROOT_TMP_DIR", cacheDir.absolutePath)
-            put("TMPDIR", cacheDir.absolutePath)
+            put("TMPDIR", "/tmp")
             put("LD_LIBRARY_PATH", lib)
             put("LD_PRELOAD", "$lib/libtalloc.so")
             put("PATH", "/usr/local/bin:/usr/bin:/bin")
@@ -172,18 +184,35 @@ class RuntimeProotHardeningDeviceTest {
                 assertTrue(updatedHosts.contains("93.184.216.34 mcp.example.com\n"))
                 assertEquals(originalGuestHosts, guestHosts.readText())
 
-                // Verify live PRoot reads the isolated dynamic hosts file at /etc/hosts.
+                val guestTmp = worker.guestTempDir()
+                assertEquals(File(isolatedCache.canonicalFile, "gt").canonicalFile, guestTmp.canonicalFile)
+                assertFalse(Files.isSymbolicLink(guestTmp.toPath()))
+                assertTrue(guestTmp.isDirectory)
+                assertEquals(
+                    "rwx------",
+                    PosixFilePermissions.toString(Files.getPosixFilePermissions(guestTmp.toPath())),
+                )
+
+                // Verify live PRoot reads the isolated dynamic hosts file at /etc/hosts and writes /tmp to cache/gt.
+                val probeBefore = "rt-tmp-before.txt"
+                val probeContent = "tmp-probe-ok\n"
                 val liveHostsBefore =
-                    readHostsInsideProot(
+                    readHostsAndWriteTmpInsideProot(
                         target = target,
                         guest = guest,
                         homeDir = homeDir,
                         cacheDir = isolatedCache,
+                        guestTmp = guestTmp,
                         hostsFile = dynamicHosts,
+                        probeName = probeBefore,
+                        probeContent = probeContent,
                     )
                 assertEquals(updatedHosts, liveHostsBefore)
                 assertTrue(liveHostsBefore.contains("# account nous\n"))
                 assertTrue(liveHostsBefore.contains("93.184.216.34 mcp.example.com\n"))
+                assertEquals(probeContent, File(guestTmp, probeBefore).readText(Charsets.UTF_8))
+                assertFalse(File(guest, "tmp/$probeBefore").exists())
+                assertTrue(RuntimeIntegrity.verifyInstalled(runtimeParent, guest, archiveId, manifestText))
 
                 // Seed leftover staging dirs and corrupt boot.py before second invocation.
                 val staleUnpack = File(runtimeParent, "unpack-${UUID.randomUUID()}").apply { mkdirs() }
@@ -218,15 +247,22 @@ class RuntimeProotHardeningDeviceTest {
                 assertEquals("""{"docs":"mcp.example.com"}""", indexFile.readText())
                 assertEquals(updatedHosts, dynamicHosts.readText())
                 assertEquals(originalGuestHosts, File(guest, "etc/hosts").readText())
+                val probeAfter = "rt-tmp-after.txt"
                 val liveHostsAfter =
-                    readHostsInsideProot(
+                    readHostsAndWriteTmpInsideProot(
                         target = target,
                         guest = guest,
                         homeDir = homeDir,
                         cacheDir = isolatedCache,
+                        guestTmp = guestTmp,
                         hostsFile = dynamicHosts,
+                        probeName = probeAfter,
+                        probeContent = probeContent,
                     )
                 assertEquals(updatedHosts, liveHostsAfter)
+                assertEquals(probeContent, File(guestTmp, probeAfter).readText(Charsets.UTF_8))
+                assertFalse(File(guest, "tmp/$probeAfter").exists())
+                assertTrue(RuntimeIntegrity.verifyInstalled(runtimeParent, guest, archiveId, manifestText))
             } finally {
                 worker.close()
                 withTimeout(60_000L) { while (!worker.idle()) delay(200) }

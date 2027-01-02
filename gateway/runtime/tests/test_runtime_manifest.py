@@ -12,6 +12,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 RUNTIME_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RUNTIME_DIR))
@@ -209,26 +210,73 @@ class RuntimeManifestTest(unittest.TestCase):
             self.assertEqual(digest_out.read_bytes(), expected_sha.encode("ascii"))
             self.assertTrue(out.read_text(encoding="utf-8").startswith(f"archive-id guest-{expected_sha}\n"))
 
-            # Ensure adding assets/runtime-manifest.sha256 leaves verify_abi's required-asset and digest checks intact.
-            apk_buf = io.BytesIO()
-            with zipfile.ZipFile(apk_buf, "w") as apk:
-                apk.writestr("classes.dex", b"dex")
-                apk.writestr("assets/runtime.tgz", raw)
-                apk.writestr("assets/runtime.sha256", digest_out.read_bytes())
-                apk.writestr("assets/runtime-manifest.sha256", out.read_bytes())
-                apk.writestr("assets/omni.ja", b"ja")
-                apk.writestr("AndroidManifest.xml", b"xml")
-            with zipfile.ZipFile(apk_buf) as apk:
-                names = set(apk.namelist())
-                required = {"classes.dex", "assets/runtime.tgz", "assets/runtime.sha256", "assets/omni.ja", "AndroidManifest.xml"}
-                self.assertEqual(required - names, set())
-                with apk.open("assets/runtime.tgz") as stream:
-                    self.assertEqual(hashlib.file_digest(stream, "sha256").hexdigest().encode("ascii"), apk.read("assets/runtime.sha256"))
-                with apk.open("assets/runtime.tgz") as stream, tarfile.open(fileobj=stream, mode="r|gz") as tar:
-                    self.assertEqual([m.name for m in tar], ["runtime/boot.py"])
-                # Verify notice checker still works with synthetic APK structure.
-                self.assertIn("assets/runtime-manifest.sha256", names)
-                self.assertTrue(hasattr(verify_abi, "scan_tar"))
+            # Exercise verify_abi.main() directly against synthetic APKs (valid, missing manifest, mismatched archive-id).
+            def _write_synthetic_apk(dest: Path, manifest_bytes: bytes | None) -> None:
+                with zipfile.ZipFile(dest, "w") as apk:
+                    apk.writestr("classes.dex", b"dex")
+                    apk.writestr("assets/runtime.tgz", raw)
+                    apk.writestr("assets/runtime.sha256", digest_out.read_bytes())
+                    if manifest_bytes is not None:
+                        apk.writestr("assets/runtime-manifest.sha256", manifest_bytes)
+                    apk.writestr("assets/omni.ja", b"ja")
+                    apk.writestr("AndroidManifest.xml", b"xml")
+
+            def _fake_scan_android(_apk, rows):
+                for idx in range(7):
+                    rows.append({"path": f"lib/arm64-v8a/lib{idx}.so", "arch": 183, "alignment": 16384, "offsets16K": True})
+                return "arm64-v8a", {"sha256": "0" * 64}
+
+            def _fake_scan_tar(_tar, rows, *, check_payload=False):
+                del check_payload
+                for idx in range(60):
+                    rows.append({"path": f"usr/lib/lib{idx}.so", "arch": 183, "alignment": 16384, "offsets16K": True})
+
+            valid_apk = root / "valid.apk"
+            missing_apk = root / "missing.apk"
+            mismatch_apk = root / "mismatch.apk"
+            report_out = root / "report.json"
+            _write_synthetic_apk(valid_apk, out.read_bytes())
+            _write_synthetic_apk(missing_apk, None)
+            wrong_manifest = out.read_text(encoding="utf-8").replace(
+                f"archive-id guest-{expected_sha}",
+                f"archive-id guest-{'0' * 64}",
+            ).encode("utf-8")
+            _write_synthetic_apk(mismatch_apk, wrong_manifest)
+
+            with (
+                mock.patch.object(verify_abi, "verify_webrtc_notices"),
+                mock.patch.object(verify_abi, "scan_android", side_effect=_fake_scan_android),
+                mock.patch.object(verify_abi, "scan_tar", side_effect=_fake_scan_tar),
+            ):
+                with mock.patch.object(sys, "argv", ["verify_abi.py", str(valid_apk), str(report_out)]):
+                    verify_abi.main()
+                self.assertTrue(report_out.is_file())
+
+                with (
+                    mock.patch.object(sys, "argv", ["verify_abi.py", str(missing_apk), str(report_out)]),
+                    self.assertRaisesRegex(ValueError, r"assets/runtime-manifest\.sha256"),
+                ):
+                    verify_abi.main()
+
+                with (
+                    mock.patch.object(sys, "argv", ["verify_abi.py", str(mismatch_apk), str(report_out)]),
+                    self.assertRaisesRegex(ValueError, "archive-id mismatch"),
+                ):
+                    verify_abi.main()
+
+            # Check manifest format edge cases directly via verify_abi.verify_runtime_manifest.
+            for label, bad_bytes in [
+                ("missing trailing newline", out.read_bytes().rstrip(b"\n")),
+                ("CRLF line endings", out.read_bytes().replace(b"\n", b"\r\n")),
+                ("extra trailing blank line", out.read_bytes() + b"\n"),
+                ("header only no entries", f"archive-id guest-{expected_sha}\n".encode("ascii")),
+            ]:
+                with self.subTest(label=label):
+                    buf = io.BytesIO()
+                    with zipfile.ZipFile(buf, "w") as apk:
+                        apk.writestr("assets/runtime-manifest.sha256", bad_bytes)
+                    with zipfile.ZipFile(buf) as apk, self.assertRaises(ValueError):
+                        verify_abi.verify_runtime_manifest(apk, expected_sha.encode("ascii"))
 
 
 if __name__ == "__main__":
