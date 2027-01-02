@@ -1522,4 +1522,162 @@ class Batch1024FolderUnificationTest {
         assertTrue(mergedBg.allowBackground)
         assertTrue(mergedBg.allowScreenLocked)
     }
+
+    @Test
+    fun allFilesSavePreservesSafFoldersDowngradesReadOnlyAndRespectsDenyAndOsPermission() {
+        val site = subject.normalizedOrigin
+        val otherSite = "https://other-server.example"
+        val folderC = "content://com.android.externalstorage.documents/tree/primary%3AFolderC"
+        val folderD = "content://com.android.externalstorage.documents/tree/primary%3AFolderD"
+        val folderOther = "content://com.android.externalstorage.documents/tree/primary%3AOther"
+        val backend = FakeStorageGrantBackend()
+        val multi = MultiFolderStorageManager(backend)
+        multi.grantFolder(subject.accountIdentity, subject.botProfile, folderA, "FolderA", writable = true, siteKey = site)
+        multi.grantFolder(subject.accountIdentity, subject.botProfile, folderB, "FolderB", writable = false, siteKey = site)
+        multi.grantFolder(subject.accountIdentity, subject.botProfile, folderOther, "Other", writable = true, siteKey = otherSite)
+
+        val store = MobileGrantStore(InMemoryMobileGrantStorage()) { baseWallMs }
+        val allFilesRw =
+            requireNotNull(
+                buildSanitizedEditorGrant(
+                    grantId = "all-files-rw",
+                    subject = subject,
+                    capability = MobileCapability.FILES,
+                    duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                    selectedOperations = setOf(MobileOperationType.READ, MobileOperationType.UPDATE),
+                    dataScope = MobileDataScope(fileAccessTier = FileAccessTier.ALL_FILES, fileRoots = setOf(folderA)),
+                    confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                    nowWallMs = baseWallMs,
+                ),
+            )
+        assertEquals(FileAccessTier.ALL_FILES, allFilesRw.dataScope.fileAccessTier)
+        assertTrue(allFilesRw.dataScope.fileRoots.isEmpty())
+        store.upsert(allFilesRw)
+
+        val selectedRw = requireNotNull(selectEffectiveFilesGrantForSync(store, subject, baseWallMs + 10L))
+        assertEquals(allFilesRw.grantId, selectedRw.grantId)
+        syncMultiFolderRootsForAllFilesGrant(
+            multi = multi,
+            owner = subject.accountIdentity,
+            profile = subject.botProfile,
+            grant = selectedRw,
+            site = site,
+            hasOsWritePermission = { it == folderB || it == folderC },
+            regrantedWritableRoots = linkedSetOf(folderB, folderC),
+        )
+        val afterRw = multi.listFolders(subject.accountIdentity, subject.botProfile).associateBy { it.treeUri }
+        assertEquals(setOf(folderA, folderB, folderC, folderOther), afterRw.keys)
+        assertTrue(afterRw.getValue(folderA).writable)
+        assertTrue(afterRw.getValue(folderB).writable)
+        assertTrue(afterRw.getValue(folderC).writable)
+        assertTrue(afterRw.getValue(folderOther).writable)
+
+        val persistedForSite =
+            multi
+                .listFolders(subject.accountIdentity, subject.botProfile)
+                .filter { rawSiteMatchesOrigin(it.siteKey, site) }
+                .mapTo(mutableSetOf()) { it.treeUri }
+        assertEquals(
+            listOf(folderD),
+            stagedFolderRootsToReleaseAfterSave(
+                stagedRoots = listOf(folderB, folderC, folderD),
+                savedGrant = allFilesRw,
+                store = store,
+                subject = subject,
+                nowWallMs = baseWallMs + 10L,
+                saveAndSyncSucceeded = true,
+                persistedMultiRoots = persistedForSite,
+            ),
+        )
+
+        val activeGrants = store.activeGrantsFor(subject, baseWallMs + 10L)
+        assertNull(
+            resolveEffectiveFilesBridgeScope(
+                activeFilesGrants = activeGrants,
+                nowWallMs = baseWallMs + 10L,
+                normalizedOrigin = site,
+                hasAllFilesOsPermission = false,
+            ),
+        )
+        val bridgeScope =
+            requireNotNull(
+                resolveEffectiveFilesBridgeScope(
+                    activeFilesGrants = activeGrants,
+                    nowWallMs = baseWallMs + 10L,
+                    normalizedOrigin = site,
+                    hasAllFilesOsPermission = true,
+                ),
+            )
+        assertTrue(bridgeScope.allFilesGranted)
+        assertTrue(bridgeScope.allFilesWritable)
+        assertEquals(folderA, resolveBridgeFolderSelection(folderA, persistedForSite))
+
+        // Saving a read-only ALL_FILES grant preserves all SAF folders for this origin and downgrades them to read-only.
+        val allFilesRo =
+            requireNotNull(
+                buildSanitizedEditorGrant(
+                    grantId = "all-files-rw",
+                    subject = subject,
+                    capability = MobileCapability.FILES,
+                    duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                    selectedOperations = setOf(MobileOperationType.READ),
+                    dataScope = MobileDataScope(fileAccessTier = FileAccessTier.ALL_FILES),
+                    confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                    nowWallMs = baseWallMs + 20L,
+                ),
+            )
+        store.upsert(allFilesRo)
+        val selectedRo = requireNotNull(selectEffectiveFilesGrantForSync(store, subject, baseWallMs + 20L))
+        syncMultiFolderRootsForAllFilesGrant(
+            multi = multi,
+            owner = subject.accountIdentity,
+            profile = subject.botProfile,
+            grant = selectedRo,
+            site = site,
+            hasOsWritePermission = { true },
+            regrantedWritableRoots = emptySet(),
+        )
+        val afterRo = multi.listFolders(subject.accountIdentity, subject.botProfile).associateBy { it.treeUri }
+        assertEquals(setOf(folderA, folderB, folderC, folderOther), afterRo.keys)
+        assertFalse(afterRo.getValue(folderA).writable)
+        assertFalse(afterRo.getValue(folderB).writable)
+        assertFalse(afterRo.getValue(folderC).writable)
+        assertTrue(afterRo.getValue(folderOther).writable)
+
+        // FileAccessTier.DENIED and explicit DENY still return null.
+        store.upsert(
+            allFilesRo.copy(
+                grantId = "files-tier-denied",
+                dataScope = MobileDataScope(fileAccessTier = FileAccessTier.DENIED),
+                createdAtWallMs = baseWallMs + 30L,
+            ),
+        )
+        assertNull(selectEffectiveFilesGrantForSync(store, subject, baseWallMs + 30L))
+        assertNull(
+            resolveEffectiveFilesBridgeScope(
+                activeFilesGrants = store.activeGrantsFor(subject, baseWallMs + 30L),
+                nowWallMs = baseWallMs + 30L,
+                normalizedOrigin = site,
+                hasAllFilesOsPermission = true,
+            ),
+        )
+        store.revokeGrant(subject, "files-tier-denied", baseWallMs + 35L)
+        store.upsert(
+            allFilesRo.copy(
+                grantId = "files-explicit-deny",
+                allowedOperations = emptySet(),
+                duration = MobileGrantDuration.DENY,
+                createdAtWallMs = baseWallMs + 40L,
+            ),
+        )
+        assertNull(selectEffectiveFilesGrantForSync(store, subject, baseWallMs + 40L))
+        assertNull(
+            resolveEffectiveFilesBridgeScope(
+                activeFilesGrants = store.activeGrantsFor(subject, baseWallMs + 40L),
+                nowWallMs = baseWallMs + 40L,
+                normalizedOrigin = site,
+                hasAllFilesOsPermission = true,
+            ),
+        )
+    }
 }

@@ -443,7 +443,7 @@
     <string name="grants_files_all_title">すべてのファイルへのアクセス</string>
     <string name="grants_files_all_status_granted">許可済み</string>
     <string name="grants_files_all_status_disabled">オフ</string>
-    <string name="grants_files_all_detail_granted">すべてのファイルへのアクセスがオンです。リモートファイルブリッジは選択した共有フォルダのみにアクセスし、ロック画面中は停止します。</string>
+    <string name="grants_files_all_detail_granted">Androidですべてのファイルへのアクセスがオンです。リモートファイルブリッジはこのサーバー上でこのボットに許可されたすべての共有フォルダを対象とし（既存のフォルダ許可を保持）、ロック時または取り消し時に直ちに停止します。</string>
     <string name="grants_files_all_detail_disabled">Android の「すべてのファイルへのアクセス」で手動でオンにしてください。戻ると状態が更新されます。</string>
     <string name="grants_files_all_action">ファイルアクセス設定を開く</string>
     <string name="grants_files_folders_title">指定の共有フォルダ</string>

@@ -453,7 +453,7 @@
     <string name="grants_files_all_title">Zugriff auf alle Dateien</string>
     <string name="grants_files_all_status_granted">Erlaubt</string>
     <string name="grants_files_all_status_disabled">Aus</string>
-    <string name="grants_files_all_detail_granted">Zugriff auf alle Dateien ist aktiv. Die Remote-Dateibrücke greift trotzdem nur auf gewählte freigegebene Ordner zu und stoppt im Sperrzustand.</string>
+    <string name="grants_files_all_detail_granted">Zugriff auf alle Dateien ist in Android aktiv. Die Remote-Dateibrücke umfasst alle auf diesem Server für diesen Bot freigegebenen Ordner (bestehende Ordnerfreigaben bleiben erhalten) und stoppt sofort bei Sperre oder Widerruf.</string>
     <string name="grants_files_all_detail_disabled">Aktiviere dies manuell in den Android-Einstellungen unter „Zugriff auf alle Dateien“. Der Status wird bei Rückkehr aktualisiert.</string>
     <string name="grants_files_all_action">Dateizugriff öffnen</string>
     <string name="grants_files_folders_title">Ausgewählte freigegebene Ordner</string>

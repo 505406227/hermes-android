@@ -100,8 +100,13 @@ internal fun selectEffectiveFilesGrantForSync(
     return activeFiles
         .filter {
             it.isPermittingAt(nowWallMs) &&
-                it.dataScope.fileAccessTier == FileAccessTier.SPECIFIC_FOLDERS &&
-                it.dataScope.fileRoots.isNotEmpty()
+                (
+                    it.dataScope.fileAccessTier == FileAccessTier.ALL_FILES ||
+                        (
+                            it.dataScope.fileAccessTier == FileAccessTier.SPECIFIC_FOLDERS &&
+                                it.dataScope.fileRoots.isNotEmpty()
+                        )
+                )
         }.maxByOrNull { it.createdAtWallMs }
 }
 
@@ -228,6 +233,7 @@ internal fun stagedFolderRootsToReleaseAfterSave(
     subject: MobileGrantSubject,
     nowWallMs: Long,
     saveAndSyncSucceeded: Boolean,
+    persistedMultiRoots: Set<String> = emptySet(),
 ): List<String> {
     if (!saveAndSyncSucceeded) return emptyList()
     val referencedByLiveGrants =
@@ -243,6 +249,12 @@ internal fun stagedFolderRootsToReleaseAfterSave(
                 savedGrant.dataScope.fileAccessTier == FileAccessTier.SPECIFIC_FOLDERS
             ) {
                 addAll(savedGrant.dataScope.fileRoots)
+            }
+            if (savedGrant != null &&
+                savedGrant.duration != MobileGrantDuration.DENY &&
+                savedGrant.dataScope.fileAccessTier == FileAccessTier.ALL_FILES
+            ) {
+                addAll(persistedMultiRoots)
             }
         }
     return stagedRoots.distinct().filterNot { it in protectedRoots }
@@ -806,6 +818,51 @@ internal fun syncMultiFolderRootsForGrant(
         if (!revoked) {
             throw IllegalStateException("无法收回旧的共享文件夹授权。")
         }
+    }
+}
+
+internal fun syncMultiFolderRootsForAllFilesGrant(
+    multi: MultiFolderStorageManager,
+    owner: String,
+    profile: String,
+    grant: MobileCapabilityGrant,
+    site: String,
+    hasOsWritePermission: (String) -> Boolean,
+    regrantedWritableRoots: Set<String> = emptySet(),
+) {
+    if (site.isBlank()) {
+        throw IllegalStateException("缺少服务器地址，无法同步共享文件夹状态。")
+    }
+    val effectiveOps = grant.effectiveSupportedOperations()
+    val wantsWrite = MobileOperationType.CREATE in effectiveOps || MobileOperationType.UPDATE in effectiveOps
+    if (regrantedWritableRoots.isNotEmpty()) {
+        val existingEntries =
+            multi
+                .listFolders(owner, profile)
+                .filter { rawSiteMatchesOrigin(it.siteKey, site) }
+        for (rootUri in regrantedWritableRoots) {
+            val existing = existingEntries.firstOrNull { it.treeUri == rootUri }
+            val writable = wantsWrite && hasOsWritePermission(rootUri)
+            if (existing == null || (!existing.writable && writable)) {
+                multi.grantFolder(
+                    owner = owner,
+                    profile = profile,
+                    treeUri = rootUri,
+                    label = existing?.label ?: persistedSafFolderLabel(rootUri),
+                    writable = writable,
+                    siteKey = site,
+                    allowBatchWrites = existing?.allowBatchWrites ?: false,
+                )
+            }
+        }
+    }
+    if (!wantsWrite) {
+        downgradeAllMultiFoldersForOrigin(
+            multi = multi,
+            owner = owner,
+            profile = profile,
+            serverOrigin = site,
+        )
     }
 }
 
@@ -1406,72 +1463,132 @@ internal fun syncPhoneFolderWithFilesGrant(
     val old = folders.folder(subject.accountIdentity, subject.botProfile)
     val legacyOwnedByOtherOrigin = old != null && !folderMatchesSiteOrigin(old.siteKey, subject.normalizedOrigin)
     val ownLegacy = old?.takeIf { !legacyOwnedByOtherOrigin }
-    val activePermit =
+    val activeSpecificPermit =
         grant?.takeIf {
             it.capability == MobileCapability.FILES &&
                 it.duration != MobileGrantDuration.DENY &&
                 it.dataScope.fileAccessTier == FileAccessTier.SPECIFIC_FOLDERS &&
                 it.dataScope.fileRoots.isNotEmpty()
         }
+    val activeAllFilesPermit =
+        grant?.takeIf {
+            it.capability == MobileCapability.FILES &&
+                it.duration != MobileGrantDuration.DENY &&
+                it.dataScope.fileAccessTier == FileAccessTier.ALL_FILES
+        }
     val syncResult =
         runCatching {
-            if (activePermit == null) {
-                if (ownLegacy != null) {
-                    PhonePermissions.dismiss(ownLegacy)
-                    folders.remove(ownLegacy)
-                }
-                folders.revokeMultiForOrigin(subject.accountIdentity, subject.botProfile, subject.normalizedOrigin)
-            } else {
-                val roots = activePermit.dataScope.fileRoots
-                for (root in roots) {
-                    val parsed = Uri.parse(root)
-                    if (!isSafeSharedFolderTreeUri(context, parsed)) {
-                        throw IllegalArgumentException("不允许选择应用私有目录，请选择外部共享文件夹。")
-                    }
-                }
-                val multi = MultiFolderStorageManager(AndroidStorageGrantBackend(context))
-                val writableUris =
-                    context.contentResolver.persistedUriPermissions
-                        .filter { it.isReadPermission && it.isWritePermission }
-                        .mapTo(mutableSetOf()) { it.uri.toString() }
-                syncMultiFolderRootsForGrant(
-                    multi = multi,
-                    owner = subject.accountIdentity,
-                    profile = subject.botProfile,
-                    grant = activePermit,
-                    site = subject.normalizedOrigin,
-                    hasOsWritePermission = { it in writableUris },
-                    writableRegrantRoots = regrantedWritableRoots,
-                )
-                if (!legacyOwnedByOtherOrigin) {
-                    val ops = activePermit.effectiveSupportedOperations()
-                    val wantsWrite = MobileOperationType.CREATE in ops || MobileOperationType.UPDATE in ops
-                    if (ownLegacy != null && ownLegacy.uri.toString() !in roots) {
+            when {
+                activeSpecificPermit == null && activeAllFilesPermit == null -> {
+                    if (ownLegacy != null) {
                         PhonePermissions.dismiss(ownLegacy)
                         folders.remove(ownLegacy)
-                    } else if (ownLegacy != null && ownLegacy.edit && !wantsWrite) {
-                        PhonePermissions.dismiss(ownLegacy)
-                        folders.revokeWrites(ownLegacy)
                     }
-                    val singleUri = roots.singleOrNull()
-                    val shouldRechooseWritable =
-                        ownLegacy != null &&
-                            ownLegacy.uri.toString() == singleUri &&
-                            !ownLegacy.edit &&
-                            wantsWrite &&
-                            singleUri in writableUris &&
-                            singleUri in regrantedWritableRoots
-                    if (singleUri != null && (ownLegacy == null || ownLegacy.uri.toString() != singleUri || shouldRechooseWritable)) {
-                        val parsed = Uri.parse(singleUri)
-                        val edit = wantsWrite && singleUri in writableUris
-                        folders.choose(
-                            owner = subject.accountIdentity,
-                            profile = subject.botProfile,
-                            tree = parsed,
-                            edit = edit,
-                            site = subject.normalizedOrigin,
-                            valid = { true },
-                        )
+                    folders.revokeMultiForOrigin(subject.accountIdentity, subject.botProfile, subject.normalizedOrigin)
+                }
+                activeSpecificPermit != null -> {
+                    val roots = activeSpecificPermit.dataScope.fileRoots
+                    for (root in roots) {
+                        val parsed = Uri.parse(root)
+                        if (!isSafeSharedFolderTreeUri(context, parsed)) {
+                            throw IllegalArgumentException("不允许选择应用私有目录，请选择外部共享文件夹。")
+                        }
+                    }
+                    val multi = MultiFolderStorageManager(AndroidStorageGrantBackend(context))
+                    val writableUris =
+                        context.contentResolver.persistedUriPermissions
+                            .filter { it.isReadPermission && it.isWritePermission }
+                            .mapTo(mutableSetOf()) { it.uri.toString() }
+                    syncMultiFolderRootsForGrant(
+                        multi = multi,
+                        owner = subject.accountIdentity,
+                        profile = subject.botProfile,
+                        grant = activeSpecificPermit,
+                        site = subject.normalizedOrigin,
+                        hasOsWritePermission = { it in writableUris },
+                        writableRegrantRoots = regrantedWritableRoots,
+                    )
+                    if (!legacyOwnedByOtherOrigin) {
+                        val ops = activeSpecificPermit.effectiveSupportedOperations()
+                        val wantsWrite = MobileOperationType.CREATE in ops || MobileOperationType.UPDATE in ops
+                        if (ownLegacy != null && ownLegacy.uri.toString() !in roots) {
+                            PhonePermissions.dismiss(ownLegacy)
+                            folders.remove(ownLegacy)
+                        } else if (ownLegacy != null && ownLegacy.edit && !wantsWrite) {
+                            PhonePermissions.dismiss(ownLegacy)
+                            folders.revokeWrites(ownLegacy)
+                        }
+                        val singleUri = roots.singleOrNull()
+                        val shouldRechooseWritable =
+                            ownLegacy != null &&
+                                ownLegacy.uri.toString() == singleUri &&
+                                !ownLegacy.edit &&
+                                wantsWrite &&
+                                singleUri in writableUris &&
+                                singleUri in regrantedWritableRoots
+                        if (singleUri != null && (ownLegacy == null || ownLegacy.uri.toString() != singleUri || shouldRechooseWritable)) {
+                            val parsed = Uri.parse(singleUri)
+                            val edit = wantsWrite && singleUri in writableUris
+                            folders.choose(
+                                owner = subject.accountIdentity,
+                                profile = subject.botProfile,
+                                tree = parsed,
+                                edit = edit,
+                                site = subject.normalizedOrigin,
+                                valid = { true },
+                            )
+                        }
+                    }
+                }
+                else -> {
+                    val permit = checkNotNull(activeAllFilesPermit)
+                    for (root in regrantedWritableRoots) {
+                        val parsed = Uri.parse(root)
+                        if (!isSafeSharedFolderTreeUri(context, parsed)) {
+                            throw IllegalArgumentException("不允许选择应用私有目录，请选择外部共享文件夹。")
+                        }
+                    }
+                    val multi = MultiFolderStorageManager(AndroidStorageGrantBackend(context))
+                    val writableUris =
+                        context.contentResolver.persistedUriPermissions
+                            .filter { it.isReadPermission && it.isWritePermission }
+                            .mapTo(mutableSetOf()) { it.uri.toString() }
+                    syncMultiFolderRootsForAllFilesGrant(
+                        multi = multi,
+                        owner = subject.accountIdentity,
+                        profile = subject.botProfile,
+                        grant = permit,
+                        site = subject.normalizedOrigin,
+                        hasOsWritePermission = { it in writableUris },
+                        regrantedWritableRoots = regrantedWritableRoots,
+                    )
+                    if (!legacyOwnedByOtherOrigin) {
+                        val ops = permit.effectiveSupportedOperations()
+                        val wantsWrite = MobileOperationType.CREATE in ops || MobileOperationType.UPDATE in ops
+                        if (!wantsWrite && ownLegacy != null && ownLegacy.edit) {
+                            PhonePermissions.dismiss(ownLegacy)
+                            folders.revokeWrites(ownLegacy)
+                        } else if (regrantedWritableRoots.isNotEmpty()) {
+                            val targetLegacyUri =
+                                when {
+                                    ownLegacy == null -> regrantedWritableRoots.first()
+                                    !ownLegacy.edit &&
+                                        wantsWrite &&
+                                        ownLegacy.uri.toString() in regrantedWritableRoots &&
+                                        ownLegacy.uri.toString() in writableUris -> ownLegacy.uri.toString()
+                                    else -> null
+                                }
+                            if (targetLegacyUri != null) {
+                                folders.choose(
+                                    owner = subject.accountIdentity,
+                                    profile = subject.botProfile,
+                                    tree = Uri.parse(targetLegacyUri),
+                                    edit = wantsWrite && targetLegacyUri in writableUris,
+                                    site = subject.normalizedOrigin,
+                                    valid = { true },
+                                )
+                            }
+                        }
                     }
                 }
             }

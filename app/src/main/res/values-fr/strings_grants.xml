@@ -463,7 +463,7 @@
     <string name="grants_files_all_title">Accès à tous les fichiers</string>
     <string name="grants_files_all_status_granted">Accordé</string>
     <string name="grants_files_all_status_disabled">Désactivé</string>
-    <string name="grants_files_all_detail_granted">L\'accès à tous les fichiers est actif. Le pont distant accède uniquement aux dossiers partagés choisis et s\'arrête écran verrouillé.</string>
+    <string name="grants_files_all_detail_granted">L\'accès à tous les fichiers est actif sur Android. Le pont distant couvre tous les dossiers partagés autorisés pour ce bot sur ce serveur (en conservant les autorisations de dossiers existantes) et s\'arrête immédiatement en cas de verrouillage ou de révocation.</string>
     <string name="grants_files_all_detail_disabled">Activez-le manuellement dans les réglages Android Accès à tous les fichiers. L\'état est actualisé au retour.</string>
     <string name="grants_files_all_action">Ouvrir l\'accès aux fichiers</string>
     <string name="grants_files_folders_title">Dossiers partagés sélectionnés</string>

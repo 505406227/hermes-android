@@ -819,7 +819,11 @@ internal data class MobileDataScope(
                     return ScopeMatchResult.OutOfScope("目标目录不在已授权的指定文件夹范围内")
                 }
             }
-            FileAccessTier.ALL_FILES -> Unit
+            FileAccessTier.ALL_FILES -> {
+                if (!request.allFilesOsPermissionGranted) {
+                    return ScopeMatchResult.OutOfScope("系统未授予所有文件访问权限")
+                }
+            }
         }
         if (maxFileBytes != null && request.requestedFileBytes != null && request.requestedFileBytes > maxFileBytes) {
             return ScopeMatchResult.OutOfScope("文件大小超出自定义上限")
@@ -1194,6 +1198,7 @@ internal data class MobileActionAccessRequest(
     val requestedSelfApp: Boolean = false,
     val requestedSystemUi: Boolean = false,
     val requestedTextInput: Boolean = false,
+    val allFilesOsPermissionGranted: Boolean = false,
 )
 
 internal enum class ConfirmationReason {

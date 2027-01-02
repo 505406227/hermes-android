@@ -443,7 +443,7 @@
     <string name="grants_files_all_title">所有文件访问权限</string>
     <string name="grants_files_all_status_granted">已授予</string>
     <string name="grants_files_all_status_disabled">未开启</string>
-    <string name="grants_files_all_detail_granted">系统已开启所有文件访问；远端文件桥仅访问已选共享文件夹，并遵循锁屏即停约束。</string>
+    <string name="grants_files_all_detail_granted">系统已开启所有文件访问；远端文件桥覆盖当前服务器下已授权给此伙伴的全部共享文件夹（保留既有文件夹授权），并在锁屏或撤权时立即停止。</string>
     <string name="grants_files_all_detail_disabled">需在 Android 系统「所有文件访问」页手动开启，返回后将自动刷新状态。</string>
     <string name="grants_files_all_action">前往所有文件权限</string>
     <string name="grants_files_folders_title">指定共享文件夹</string>

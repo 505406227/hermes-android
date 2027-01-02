@@ -458,6 +458,23 @@ internal fun MobileGrantPolicyOverview(
     ) {
         val staged = pickedFolderRoots
         if (staged.isNotEmpty()) {
+            val persistedMultiRoots =
+                if (savedGrant != null &&
+                    savedGrant.duration != MobileGrantDuration.DENY &&
+                    savedGrant.dataScope.fileAccessTier == FileAccessTier.ALL_FILES
+                ) {
+                    runCatching {
+                        MultiFolderStorageManager(AndroidStorageGrantBackend(context))
+                            .listFolders(subject.accountIdentity, subject.botProfile)
+                            .filter { rawSiteMatchesOrigin(it.siteKey, subject.normalizedOrigin) }
+                            .mapTo(mutableSetOf()) { it.treeUri }
+                    }.getOrElse {
+                        pickedFolderRoots = emptyList()
+                        return
+                    }
+                } else {
+                    emptySet()
+                }
             val toRelease =
                 stagedFolderRootsToReleaseAfterSave(
                     stagedRoots = staged,
@@ -466,6 +483,7 @@ internal fun MobileGrantPolicyOverview(
                     subject = subject,
                     nowWallMs = now,
                     saveAndSyncSucceeded = true,
+                    persistedMultiRoots = persistedMultiRoots,
                 )
             val folders = PhoneFolders(context)
             toRelease.forEach { uriStr ->
@@ -567,8 +585,14 @@ internal fun MobileGrantPolicyOverview(
                                 capability.channel() != MobileCapabilityChannel.UNAVAILABLE_IN_CURRENT_BUILD &&
                                 !primary.hasLegacyUnsupportedOperationsOnly(localCalendarHandlerEnabled)
                             ) {
+                                val rootsToCheckWrite =
+                                    when {
+                                        capability != MobileCapability.FILES -> emptySet()
+                                        primary.dataScope.fileAccessTier == FileAccessTier.ALL_FILES -> effectiveFolderRoots.toSet()
+                                        else -> primary.dataScope.fileRoots
+                                    }
                                 val nonWritableFolderLabels =
-                                    if (capability == MobileCapability.FILES && primary.dataScope.fileRoots.isNotEmpty()) {
+                                    if (rootsToCheckWrite.isNotEmpty()) {
                                         val writableUris =
                                             runCatching {
                                                 context.contentResolver.persistedUriPermissions
@@ -576,7 +600,7 @@ internal fun MobileGrantPolicyOverview(
                                                     .mapTo(mutableSetOf()) { it.uri.toString() }
                                             }.getOrNull()
                                         missingWritableFolderLabels(
-                                            primary.dataScope.fileRoots,
+                                            rootsToCheckWrite,
                                             writableUris,
                                             localeResources,
                                         )
@@ -1758,7 +1782,9 @@ internal fun MobileGrantEditorDialog(
         if (added.isNotEmpty()) {
             seenFolderRoots = seenFolderRoots + added
             selectedFileRoots = selectedFileRoots + added
-            fileTier = FileAccessTier.SPECIFIC_FOLDERS
+            if (fileTier != FileAccessTier.ALL_FILES) {
+                fileTier = FileAccessTier.SPECIFIC_FOLDERS
+            }
         }
     }
 
@@ -1819,7 +1845,9 @@ internal fun MobileGrantEditorDialog(
                 onFolderPicked = { pickedUri ->
                     localPickedRoots = (localPickedRoots + pickedUri).distinct()
                     selectedFileRoots = selectedFileRoots + pickedUri
-                    fileTier = FileAccessTier.SPECIFIC_FOLDERS
+                    if (fileTier != FileAccessTier.ALL_FILES) {
+                        fileTier = FileAccessTier.SPECIFIC_FOLDERS
+                    }
                     onFolderPicked?.invoke(pickedUri)
                 },
             )
@@ -1887,16 +1915,31 @@ internal fun MobileGrantEditorDialog(
         remember(permissionDialogContext, permissionLocale, permissionConfiguration) {
             permissionDialogContext.forHermesLocale(permissionLocale).resources
         }
+    val distributionChannel =
+        remember(permissionDialogContext, capability) {
+            if (capability == MobileCapability.FILES) {
+                detectStorageDistributionChannel(permissionDialogContext)
+            } else {
+                StorageDistributionChannel.UNKNOWN_OR_RESTRICTED
+            }
+        }
+    val channelGuidance = remember(distributionChannel) { storageChannelGuidance(distributionChannel) }
+    val rootsToCheckWrite =
+        when {
+            capability != MobileCapability.FILES -> emptySet()
+            fileTier == FileAccessTier.ALL_FILES -> allAvailableFolderRoots.toSet()
+            else -> selectedFileRoots
+        }
     val nonWritableFolderLabels =
-        remember(capability, selectedFileRoots, activePermissionSnapshot, permissionResources) {
-            if (capability == MobileCapability.FILES && selectedFileRoots.isNotEmpty()) {
+        remember(capability, rootsToCheckWrite, activePermissionSnapshot, permissionResources) {
+            if (rootsToCheckWrite.isNotEmpty()) {
                 val writableUris =
                     runCatching {
                         permissionDialogContext.contentResolver.persistedUriPermissions
                             .filter { it.isReadPermission && it.isWritePermission }
                             .mapTo(mutableSetOf()) { it.uri.toString() }
                     }.getOrNull()
-                missingWritableFolderLabels(selectedFileRoots, writableUris, permissionResources)
+                missingWritableFolderLabels(rootsToCheckWrite, writableUris, permissionResources)
             } else {
                 emptyList()
             }
@@ -1963,7 +2006,8 @@ internal fun MobileGrantEditorDialog(
                     (MobileOperationType.CREATE !in selectedOps || selectedHealthWrite.isNotEmpty())
             MobileCapability.FILES ->
                 fileTier != FileAccessTier.DENIED &&
-                    (fileTier != FileAccessTier.SPECIFIC_FOLDERS || selectedFileRoots.isNotEmpty())
+                    (fileTier != FileAccessTier.SPECIFIC_FOLDERS || selectedFileRoots.isNotEmpty()) &&
+                    (fileTier != FileAccessTier.ALL_FILES || channelGuidance.allFilesAccessAllowed)
             MobileCapability.DEVICE_EXECUTION ->
                 screenReadAll || screenAllowedApps.isNotEmpty() || allowSelfAppControl || allowSystemUiControl
             MobileCapability.REMINDERS -> true
@@ -2465,7 +2509,17 @@ internal fun MobileGrantEditorDialog(
                                                 .mapTo(mutableSetOf()) { it.uri.toString() }
                                         }.getOrDefault(emptySet())
                                     }
-                                val fileTiers = listOf(FileAccessTier.DENIED, FileAccessTier.SPECIFIC_FOLDERS)
+                                val fileTiers =
+                                    buildList {
+                                        add(FileAccessTier.DENIED)
+                                        add(FileAccessTier.SPECIFIC_FOLDERS)
+                                        if (channelGuidance.allFilesAccessAllowed ||
+                                            seed?.dataScope?.fileAccessTier == FileAccessTier.ALL_FILES ||
+                                            fileTier == FileAccessTier.ALL_FILES
+                                        ) {
+                                            add(FileAccessTier.ALL_FILES)
+                                        }
+                                    }
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -2478,7 +2532,13 @@ internal fun MobileGrantEditorDialog(
                                         )
                                     }
                                 }
-                                if (fileTier == FileAccessTier.SPECIFIC_FOLDERS) {
+                                if (fileTier == FileAccessTier.SPECIFIC_FOLDERS || fileTier == FileAccessTier.ALL_FILES) {
+                                    if (fileTier == FileAccessTier.ALL_FILES && !channelGuidance.allFilesAccessAllowed) {
+                                        SettingsNoticeCard(
+                                            text = channelGuidance.explanation,
+                                            tone = HermesBadgeTone.Warning,
+                                        )
+                                    }
                                     if (allAvailableFolderRoots.isNotEmpty()) {
                                         FlowRow(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2494,14 +2554,21 @@ internal fun MobileGrantEditorDialog(
                                                     }
                                                 HermesFilterChip(
                                                     label = chipLabel,
-                                                    selected = root in selectedFileRoots,
+                                                    selected =
+                                                        if (fileTier == FileAccessTier.ALL_FILES) {
+                                                            true
+                                                        } else {
+                                                            root in selectedFileRoots
+                                                        },
                                                     onClick = {
-                                                        selectedFileRoots =
-                                                            if (root in selectedFileRoots) {
-                                                                selectedFileRoots - root
-                                                            } else {
-                                                                selectedFileRoots + root
-                                                            }
+                                                        if (fileTier == FileAccessTier.SPECIFIC_FOLDERS) {
+                                                            selectedFileRoots =
+                                                                if (root in selectedFileRoots) {
+                                                                    selectedFileRoots - root
+                                                                } else {
+                                                                    selectedFileRoots + root
+                                                                }
+                                                        }
                                                     },
                                                 )
                                             }
@@ -2538,7 +2605,8 @@ internal fun MobileGrantEditorDialog(
                                 activePermissionNotice?.messageFor(
                                     permissionItems,
                                     folderPickerVisible =
-                                        capability == MobileCapability.FILES && fileTier == FileAccessTier.SPECIFIC_FOLDERS,
+                                        capability == MobileCapability.FILES &&
+                                        (fileTier == FileAccessTier.SPECIFIC_FOLDERS || fileTier == FileAccessTier.ALL_FILES),
                                 ),
                         )
 

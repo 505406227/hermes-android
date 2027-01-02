@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.os.Environment
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -109,6 +110,9 @@ internal fun PhoneGrantLifecycleHost(
                     val account = latestAccount ?: return@bindSubjectPolicy false
                     folder.owner == account.storage.identity &&
                         resolveActiveMobileGrantSubject(ctx, api, account, folder.profile) != null
+                },
+                allFilesOsPermissionGranted = {
+                    runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
                 },
             )
         onDispose { binding.close() }

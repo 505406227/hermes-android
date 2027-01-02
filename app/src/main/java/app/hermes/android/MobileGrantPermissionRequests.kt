@@ -1559,8 +1559,58 @@ private fun evaluateFilesPermissions(
     nonWritableFolderLabels: List<String> = emptyList(),
     locale: HermesLocale,
     res: Resources,
-): List<GrantPermissionItem> =
-    when (dataScope.fileAccessTier) {
+): List<GrantPermissionItem> {
+    val wantsWrite =
+        MobileOperationType.CREATE in selectedOperations ||
+            MobileOperationType.UPDATE in selectedOperations
+    val folderReadinessItems =
+        when {
+            availableFolderRootsCount == 0 && dataScope.fileRoots.isEmpty() ->
+                listOf(
+                    GrantPermissionItem(
+                        id = "files.folders",
+                        title = res.getString(R.string.grants_files_folders_title),
+                        state = RuntimePermissionState.NOT_REQUESTED,
+                        statusLabel = res.getString(R.string.grants_files_folders_status_none),
+                        detail = res.getString(R.string.grants_files_folders_detail),
+                        actionLabel = res.getString(R.string.grants_files_folders_action),
+                        action = GrantPermissionActionKind.PickSharedFolder,
+                        fallbackGuidance = res.getString(R.string.grants_files_folders_fallback),
+                    ),
+                )
+            wantsWrite &&
+                !selectedFolderWritable &&
+                (
+                    dataScope.fileRoots.isNotEmpty() ||
+                        (dataScope.fileAccessTier == FileAccessTier.ALL_FILES && availableFolderRootsCount > 0)
+                ) -> {
+                val detailText =
+                    if (nonWritableFolderLabels.isNotEmpty()) {
+                        val sep = res.getString(R.string.grants_list_pair, "", "")
+                        val names =
+                            nonWritableFolderLabels.joinToString(sep) { folder ->
+                                res.getString(R.string.grants_files_folder_quote, locale.isolateTitle(folder))
+                            }
+                        res.getString(R.string.grants_files_folders_write_detail_named, names)
+                    } else {
+                        res.getString(R.string.grants_files_folders_write_detail_generic)
+                    }
+                listOf(
+                    GrantPermissionItem(
+                        id = "files.folders.write",
+                        title = res.getString(R.string.grants_files_folders_write_title),
+                        state = RuntimePermissionState.DENIED_RETRYABLE,
+                        statusLabel = res.getString(R.string.grants_files_folders_write_status_readonly),
+                        detail = detailText,
+                        actionLabel = res.getString(R.string.grants_files_folders_write_action),
+                        action = GrantPermissionActionKind.PickSharedFolder,
+                        fallbackGuidance = res.getString(R.string.grants_files_folders_write_fallback),
+                    ),
+                )
+            }
+            else -> emptyList()
+        }
+    return when (dataScope.fileAccessTier) {
         FileAccessTier.ALL_FILES ->
             listOf(
                 GrantPermissionItem(
@@ -1609,55 +1659,11 @@ private fun evaluateFilesPermissions(
                             res.getString(R.string.grants_files_all_fallback)
                         },
                 ),
-            )
-        FileAccessTier.SPECIFIC_FOLDERS -> {
-            val wantsWrite =
-                MobileOperationType.CREATE in selectedOperations ||
-                    MobileOperationType.UPDATE in selectedOperations
-            when {
-                availableFolderRootsCount == 0 && dataScope.fileRoots.isEmpty() ->
-                    listOf(
-                        GrantPermissionItem(
-                            id = "files.folders",
-                            title = res.getString(R.string.grants_files_folders_title),
-                            state = RuntimePermissionState.NOT_REQUESTED,
-                            statusLabel = res.getString(R.string.grants_files_folders_status_none),
-                            detail = res.getString(R.string.grants_files_folders_detail),
-                            actionLabel = res.getString(R.string.grants_files_folders_action),
-                            action = GrantPermissionActionKind.PickSharedFolder,
-                            fallbackGuidance = res.getString(R.string.grants_files_folders_fallback),
-                        ),
-                    )
-                wantsWrite && !selectedFolderWritable && dataScope.fileRoots.isNotEmpty() -> {
-                    val detailText =
-                        if (nonWritableFolderLabels.isNotEmpty()) {
-                            val sep = res.getString(R.string.grants_list_pair, "", "")
-                            val names =
-                                nonWritableFolderLabels.joinToString(sep) { folder ->
-                                    res.getString(R.string.grants_files_folder_quote, locale.isolateTitle(folder))
-                                }
-                            res.getString(R.string.grants_files_folders_write_detail_named, names)
-                        } else {
-                            res.getString(R.string.grants_files_folders_write_detail_generic)
-                        }
-                    listOf(
-                        GrantPermissionItem(
-                            id = "files.folders.write",
-                            title = res.getString(R.string.grants_files_folders_write_title),
-                            state = RuntimePermissionState.DENIED_RETRYABLE,
-                            statusLabel = res.getString(R.string.grants_files_folders_write_status_readonly),
-                            detail = detailText,
-                            actionLabel = res.getString(R.string.grants_files_folders_write_action),
-                            action = GrantPermissionActionKind.PickSharedFolder,
-                            fallbackGuidance = res.getString(R.string.grants_files_folders_write_fallback),
-                        ),
-                    )
-                }
-                else -> emptyList()
-            }
-        }
+            ) + folderReadinessItems
+        FileAccessTier.SPECIFIC_FOLDERS -> folderReadinessItems
         FileAccessTier.DENIED -> emptyList()
     }
+}
 
 internal fun summarizeCapabilityOsReadiness(
     capability: MobileCapability,

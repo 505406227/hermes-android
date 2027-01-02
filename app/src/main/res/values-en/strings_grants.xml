@@ -453,7 +453,7 @@
     <string name="grants_files_all_title">All files access</string>
     <string name="grants_files_all_status_granted">Granted</string>
     <string name="grants_files_all_status_disabled">Off</string>
-    <string name="grants_files_all_detail_granted">All files access is on in Android. The remote file bridge still accesses only selected shared folders and stops while locked.</string>
+    <string name="grants_files_all_detail_granted">All files access is on in Android. The remote file bridge covers all shared folders authorized for this bot on this server (preserving existing folder grants) and stops immediately when locked or revoked.</string>
     <string name="grants_files_all_detail_disabled">Enable this manually in Android\'s All files access settings. Status refreshes when you return.</string>
     <string name="grants_files_all_action">Open All files access</string>
     <string name="grants_files_folders_title">Selected shared folders</string>
