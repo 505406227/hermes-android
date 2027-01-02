@@ -847,9 +847,13 @@ internal class SessionHistoryLoader(
      * Returns `true` only when a fetch was launched (or was already actively in flight),
      * and `false` when inspection could not start.
      */
-    fun inspectSessionHistory(s: SessionState): Boolean {
-        return requestSessionHistoryInternal(s, force = true, interjection = null, manual = true)
-    }
+    fun inspectSessionHistory(s: SessionState): Boolean =
+        requestSessionHistoryInternal(
+            s,
+            force = true,
+            interjection = null,
+            manual = true,
+        )
 
     private fun requestSessionHistoryInternal(
         s: SessionState,
