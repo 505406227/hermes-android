@@ -25,6 +25,6 @@
 
 ## 单一来源、提交与收尾
 
-- **交接与记录**：`docs/handoff.md` 基线由脚本从 `docs/feature-audit` 事实与真实报告自动生成（手工区只留决定、阻断与下一步，不再单发手工基线提交）。逐项覆盖只维护在 `docs/feature-coverage.md`；决策变更简记于 [docs/project-history.md](docs/project-history.md)。
+- **交接与记录**：`docs/handoff.md` 基线由脚本从 `docs/feature-audit` 事实与真实报告自动生成（手工区只留决定、阻断与下一步，不再单发手工基线提交）。逐项覆盖只维护在 `docs/feature-coverage.md`；决策变更简记于 [docs/project-history.md](docs/project-history.md)。每阶段收尾须核对 docs/handoff.md「下一步」、相关 docs/feature-coverage.md 覆盖行与实测结论；有实质变化随阶段同步提交，无变化不做空更新，不另建平行台账。
 - **工作区与推送**：主工作树 `mo-app-android` 直接在 `main` 工作，单人持索引并统一调度构建/设备；临时分支或工作树须登记用途与回收条件，整合后立即回收。独立完整改动按影响验证通过后小步提交直推 `main`。
 - **保护与发布**：公开源码须独立构建；严禁提交密钥、凭据、签名文件、个人资料、隐私数据、本机配置、测试现场或构建缓存，保护正式历史、`local.properties`、在用工作树、用户数据与未提交改动，用完清理临时产物。正式发布须对目标提交完成完整构建、回归、升级、签名与资产校验；无新明确授权不得签名或发布。暂停/收尾即停派发、安全保存改动、释放资源并留交接。
