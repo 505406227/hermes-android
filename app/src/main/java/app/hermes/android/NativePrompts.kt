@@ -95,14 +95,27 @@ internal fun hasConcreteApprovalText(
     if (normalized.isEmpty()) return false
     var stripped = normalized.replaceFirst(concreteTargetSchemePrefixRegex, "")
     stripped = stripRedactedTokensLinear(stripped, REDACTED_TOKEN_LITERAL)
-    for (token in extraCredentialTokens) {
-        if (token.isNotEmpty()) stripped = stripRedactedTokensLinear(stripped, token)
-    }
     for (sentinel in knownApprovalRedactionSentinels()) {
         stripped = stripped.replace(sentinel, "")
     }
-    for (sentinel in extraPathTokens) {
-        if (sentinel.isNotEmpty()) stripped = stripped.replace(sentinel, "")
+    if (extraCredentialTokens.isNotEmpty() || extraPathTokens.isNotEmpty()) {
+        val extraTokens =
+            buildList {
+                for (token in extraCredentialTokens) {
+                    if (token.isNotEmpty()) add(token to true)
+                }
+                for (sentinel in extraPathTokens) {
+                    if (sentinel.isNotEmpty()) add(sentinel to false)
+                }
+            }.sortedByDescending { it.first.length }
+        for ((token, isCredential) in extraTokens) {
+            stripped =
+                if (isCredential) {
+                    stripRedactedTokensLinear(stripped, token)
+                } else {
+                    stripped.replace(token, "")
+                }
+        }
     }
     return stripped.any { !isAnyApprovalSpaceChar(it) && it !in concretePunctuationChars }
 }
@@ -1626,23 +1639,72 @@ private fun countRedactedMarkers(
     return count
 }
 
+private const val PUA_START = 0xE000
+private const val PUA_END = 0xF8FF
+
+private fun isLowerHexChar(ch: Char): Boolean = ch in '0'..'9' || ch in 'a'..'f'
+
 private fun pickRedactionMarkers(input: String): Pair<String, String> {
-    val found = ArrayList<String>(2)
-    for (ch in '\uE000'..'\uF8FF') {
-        val s = ch.toString()
-        if (!input.contains(s)) {
-            found.add(s)
-            if (found.size == 2) return found[0] to found[1]
+    val used = BooleanArray(PUA_END - PUA_START + 1)
+    for (ch in input) {
+        val code = ch.code
+        if (code in PUA_START..PUA_END) {
+            used[code - PUA_START] = true
+        }
+    }
+    val single = ArrayList<String>(2)
+    for (idx in used.indices) {
+        if (!used[idx]) {
+            single.add((PUA_START + idx).toChar().toString())
+            if (single.size == 2) return single[0] to single[1]
+        }
+    }
+    // Single-char PUA pool is nearly exhausted; pick two distinct bracketed markers that are
+    // strictly disjoint (neither contains the other) and absent from [input] in O(N).
+    val blocked = HashSet<String>()
+    var idx = 0
+    val len = input.length
+    while (idx + 3 < len) {
+        val lead = input[idx]
+        if ((lead == '\uE000' || lead == '\uE001') && input[idx + 1] == '\uE002') {
+            var end = idx + 2
+            while (end < len && isLowerHexChar(input[end])) {
+                end++
+            }
+            if (end > idx + 2 && end < len && input[end] == '\uE003') {
+                blocked.add(input.substring(idx + 2, end))
+                idx = end + 1
+            } else {
+                idx = end
+            }
+        } else {
+            idx++
         }
     }
     var suffix = 0
-    while (found.size < 2) {
-        val s = "\uE000\uE001${suffix.toString(16)}"
-        if (!input.contains(s)) found.add(s)
+    while (suffix.toString(16) in blocked) {
         suffix++
     }
-    return found[0] to found[1]
+    val hex = suffix.toString(16)
+    return "\uE000\uE002$hex\uE003" to "\uE001\uE002$hex\uE003"
 }
+
+private fun replaceMarkersLongerFirst(
+    text: String,
+    credMarker: String,
+    credReplacement: String,
+    pathMarker: String,
+    pathReplacement: String,
+): String =
+    if (pathMarker.length > credMarker.length) {
+        text
+            .replace(pathMarker, pathReplacement)
+            .replace(credMarker, credReplacement)
+    } else {
+        text
+            .replace(credMarker, credReplacement)
+            .replace(pathMarker, pathReplacement)
+    }
 
 internal fun redactApprovalCredentialsAndAddresses(
     raw: String,
@@ -1662,9 +1724,13 @@ internal fun redactApprovalCredentialsAndAddressesStructured(
     val (credMarker, pathMarker) = pickRedactionMarkers(raw)
     val structural = redactApprovalCredentialsAndAddresses(raw, credMarker, pathMarker)
     val display =
-        structural
-            .replace(credMarker, credentialPlaceholder)
-            .replace(pathMarker, pathPlaceholder)
+        replaceMarkersLongerFirst(
+            structural,
+            credMarker,
+            credentialPlaceholder,
+            pathMarker,
+            pathPlaceholder,
+        )
     return RedactedText(
         value = display,
         hasConcreteContent =
@@ -1686,9 +1752,13 @@ internal fun sanitizeApprovalHostStructured(
     val preRedacted = redactApprovalCredentialsAndAddresses(raw, credMarker, pathMarker).trimApprovalSpaces()
     val structural = sanitizeFreeTextHostPathsWith(preRedacted, credMarker, pathMarker)
     val displayPreRedacted =
-        preRedacted
-            .replace(credMarker, credentialPlaceholder)
-            .replace(pathMarker, pathPlaceholder)
+        replaceMarkersLongerFirst(
+            preRedacted,
+            credMarker,
+            credentialPlaceholder,
+            pathMarker,
+            pathPlaceholder,
+        )
     val display =
         if (structural == preRedacted) {
             displayPreRedacted

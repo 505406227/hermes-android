@@ -2,6 +2,7 @@ package app.hermes.android
 
 import android.content.SharedPreferences
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import java.util.UUID
 
 internal enum class ReturnedDraftCommitOutcome {
@@ -131,10 +132,16 @@ internal class ReturnedDrafts(
         lastCommitFault = fault
         // Never include draft text, profile names, session IDs, or raw exception messages.
         Log.w("ReturnedDrafts", "commit failed: outcome=${fault.outcome} detail=${fault.detail}")
-        onCommitFault?.invoke(fault)
+        try {
+            onCommitFault?.invoke(fault)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (observerError: Exception) {
+            Log.w("ReturnedDrafts", "fault observer failed: type=${observerError.javaClass.simpleName}")
+        }
     }
 
-    fun warn(outcome: ReturnedDraftCommitOutcome = lastCommitOutcome ?: ReturnedDraftCommitOutcome.DiskWriteFailed) {
+    fun warn(outcome: ReturnedDraftCommitOutcome = ReturnedDraftCommitOutcome.DiskWriteFailed) {
         val message =
             when (outcome) {
                 ReturnedDraftCommitOutcome.InvariantViolation,
@@ -219,7 +226,7 @@ internal class ReturnedDrafts(
             is RevocationCommitResult.Failed -> {
                 val isInvariant =
                     invariantCode != null ||
-                        (result.reason == RevocationCommitFailure.UpdateFailed && result.cause is IllegalStateException)
+                        (result.reason == RevocationCommitFailure.UpdateFailed && result.cause.isInvariantUpdateCause())
                 val outcome =
                     if (isInvariant) {
                         ReturnedDraftCommitOutcome.InvariantViolation
@@ -254,6 +261,17 @@ internal class ReturnedDrafts(
         lastCommitOutcome = null
     }
 }
+
+private fun Exception?.isInvariantUpdateCause(): Boolean =
+    when (this) {
+        is IllegalStateException,
+        is IllegalArgumentException,
+        is NullPointerException,
+        is IndexOutOfBoundsException,
+        is NoSuchElementException,
+        -> true
+        else -> false
+    }
 
 /** Keep the returned input apart from the optional row that proves which pending slot can be removed. */
 internal data class FirstMessageReturn(

@@ -223,7 +223,7 @@ class NativeTurnStreamDirectTest {
         assertTrue(turn.parts.any { it is Part.Clarify && it.requestId == "cl-old" })
         assertTrue(turn.livePromptArrivals.isEmpty())
 
-        // After restorePrompts sets promptSnapshot cursor=6, seq<=6 is dropped and seq>6 marks live arrival.
+        // After restorePrompts sets promptSnapshot cursor=6 for epoch-1, seq>6 marks live arrival (seq<=6 is dropped).
         stream.restorePrompts(
             turn,
             NativeAttachment(

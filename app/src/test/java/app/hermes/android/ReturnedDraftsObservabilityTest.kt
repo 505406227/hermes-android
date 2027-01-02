@@ -16,6 +16,7 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.IOException
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ReturnedDraftsObservabilityTest {
@@ -254,6 +255,63 @@ class ReturnedDraftsObservabilityTest {
             returned.detach()
             assertNull(returned.lastCommitOutcome)
             assertNull(returned.lastCommitFault)
+        } finally {
+            state.dispose()
+        }
+    }
+
+    @Test
+    fun returnedDraftsClassifiesUpdateCausesDefaultsWarnToDiskAndIsolatesFaultyObserver() {
+        val prefs = FaultingPrefs()
+        val store = ComposerDraftStore(prefs)
+        val state = ChatState(store)
+        try {
+            val editor = state.newChatFor("delta")
+            val returned =
+                ReturnedDrafts(
+                    onCommitFault = { throw IllegalStateException("observer-boom") },
+                )
+            stageDraft(returned, editor, submission = "sub-arg")
+
+            // IllegalArgumentException inside update is an InvariantViolation and a faulty observer
+            // must not prevent warn(outcome) from surfacing the notice.
+            var argCalls = 0
+            val argOutcome =
+                returned.commitWithOutcome(prefs, store) {
+                    argCalls++
+                    throw IllegalArgumentException("bad-arg")
+                }
+            assertEquals(1, argCalls)
+            assertEquals(ReturnedDraftCommitOutcome.InvariantViolation, argOutcome)
+            assertEquals("update_exception:IllegalArgumentException", returned.lastCommitFault?.detail)
+            assertTrue(editor.queueFeedback?.text?.contains("状态异常") == true)
+
+            // No-arg warn() must default to DiskWriteFailed instead of reusing prior InvariantViolation.
+            returned.warn()
+            assertTrue(editor.queueFeedback?.text?.contains("存储") == true)
+
+            // IOException inside update stays classified as DiskWriteFailed.
+            val ioOutcome =
+                returned.commitWithOutcome(prefs, store) {
+                    throw IOException("disk-io")
+                }
+            assertEquals(ReturnedDraftCommitOutcome.DiskWriteFailed, ioOutcome)
+            assertEquals("update_exception:IOException", returned.lastCommitFault?.detail)
+            assertTrue(editor.queueFeedback?.text?.contains("存储") == true)
+
+            // CancellationException thrown by the fault observer must still propagate.
+            val cancel = CancellationException("cancel-observer")
+            val cancellingReturned = ReturnedDrafts(onCommitFault = { throw cancel })
+            val cancelEditor = state.newChatFor("epsilon")
+            stageDraft(cancellingReturned, cancelEditor, submission = "sub-cancel")
+            assertSame(
+                cancel,
+                assertThrows(CancellationException::class.java) {
+                    cancellingReturned.commitWithOutcome(prefs, store) {
+                        throw IllegalArgumentException("trigger-fault")
+                    }
+                },
+            )
         } finally {
             state.dispose()
         }

@@ -1750,4 +1750,80 @@ class SessionBubbleTest {
 
         assertFalse(isConcreteApprovalTarget(REDACTED_LINK_SENTINEL))
     }
+
+    @Test
+    fun structuredApprovalRedactionHandlesPuaExhaustionWithoutPrefixLeakOrQuadraticStall() {
+        val puaExceptE000 = ('\uE001'..'\uF8FF').joinToString("")
+        val withBlockedSuffix0 = "$puaExceptE000\uE000\uE0020\uE003\uE001\uE0020\uE003"
+
+        // (a) Input containing '\uE001'..'\uF8FF' (omitting '\uE000') must not leak raw '\uE001'
+        // and must report hasConcreteContent == false when no concrete target remains.
+        val redacted =
+            redactApprovalCredentialsAndAddressesStructured(
+                "https://admin:s3cr3t@/$withBlockedSuffix0?token=$puaExceptE000",
+                credentialPlaceholder = "[MASK_CRED]",
+                pathPlaceholder = "[MASK_PATH]",
+            )
+        assertFalse(redacted.hasConcreteContent)
+        assertFalse(redacted.value.contains("s3cr3t"))
+        assertFalse(redacted.value.contains('\uE000'))
+        assertFalse(redacted.value.contains('\uE001'))
+        assertFalse(redacted.value.contains('\uE002'))
+        assertFalse(redacted.value.contains('\uE003'))
+        assertTrue(redacted.value.contains("[MASK_CRED]"))
+        assertTrue(redacted.value.contains("[MASK_PATH]"))
+        assertFalse(
+            hasConcreteApprovalText(
+                "\uE000\uE0010",
+                extraCredentialTokens = listOf("\uE000"),
+                extraPathTokens = listOf("\uE000\uE0010"),
+            ),
+        )
+
+        // (b) 64 KB PUA-heavy input completes cleanly without O(6400 * N) stalling.
+        val pua64k = puaExceptE000.repeat(11).take(65_536)
+        val startedNanos = System.nanoTime()
+        val heavyHost =
+            sanitizeApprovalHostStructured(
+                "/etc/$pua64k",
+                credentialPlaceholder = "[MASK_CRED]",
+                hostCredentialPlaceholder = "[MASK_HOST_CRED]",
+                pathPlaceholder = "[MASK_PATH]",
+            )
+        val heavyCreds =
+            redactApprovalCredentialsAndAddressesStructured(
+                "https://admin:s3cr3t@/$pua64k?token=$pua64k",
+                credentialPlaceholder = "[MASK_CRED]",
+                pathPlaceholder = "[MASK_PATH]",
+            )
+        val elapsedMs = (System.nanoTime() - startedNanos) / 1_000_000L
+        assertTrue("Expected linear completion on 64 KB PUA input, took ${elapsedMs}ms", elapsedMs < 2_000L)
+        assertFalse(heavyHost.hasConcreteContent)
+        assertEquals("[MASK_PATH]", heavyHost.value)
+        assertFalse(heavyCreds.hasConcreteContent)
+        assertFalse(heavyCreds.value.contains('\uE001'))
+
+        // (c) sanitizeApprovalHostStructured prefix-collision cases report hasConcreteContent == false.
+        val hostPathCollision =
+            sanitizeApprovalHostStructured(
+                "/etc/$puaExceptE000",
+                credentialPlaceholder = "[MASK_CRED]",
+                hostCredentialPlaceholder = "[MASK_HOST_CRED]",
+                pathPlaceholder = "[MASK_PATH]",
+            )
+        assertFalse(hostPathCollision.hasConcreteContent)
+        assertEquals("[MASK_PATH]", hostPathCollision.value)
+        assertFalse(hostPathCollision.value.contains('\uE001'))
+
+        val hostUrlCollision =
+            sanitizeApprovalHostStructured(
+                "https://admin:s3cr3t@/$puaExceptE000",
+                credentialPlaceholder = "[MASK_CRED]",
+                hostCredentialPlaceholder = "[MASK_HOST_CRED]",
+                pathPlaceholder = "[MASK_PATH]",
+            )
+        assertFalse(hostUrlCollision.hasConcreteContent)
+        assertEquals("https://[MASK_CRED]@/[MASK_PATH]", hostUrlCollision.value)
+        assertFalse(hostUrlCollision.value.contains('\uE001'))
+    }
 }
