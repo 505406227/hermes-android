@@ -97,11 +97,17 @@ class TaskControlDeviceTest {
             .performScrollTo()
             .assertIsDisplayed()
             .performClick()
+        val resources =
+            InstrumentationRegistry
+                .getInstrumentation()
+                .targetContext
+                .forHermesLocale(HermesLocale.ZH_CN)
+                .resources
+        val expectedLabel = compactErrorActionLabel(primary.kind, resources)
         ui
-            .onNodeWithText(compactErrorActionLabel(primary.kind), useUnmergedTree = true)
+            .onNodeWithText(expectedLabel, useUnmergedTree = true)
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
         val layout = layouts.single()
-        val expectedLabel = compactErrorActionLabel(primary.kind)
         assertFalse(
             "$expectedLabel height overflow: ${layout.size} / ${layout.multiParagraph.height}",
             layout.didOverflowHeight,

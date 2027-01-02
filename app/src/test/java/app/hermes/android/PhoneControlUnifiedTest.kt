@@ -378,17 +378,21 @@ class PhoneControlUnifiedTest {
         assertEquals(GrantPermissionActionKind.PickSharedFolder, folderItem.action)
         assertEquals("选择共享文件夹", folderItem.actionLabel)
 
+        val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
         assertEquals(
             "Documents",
-            formatSafFolderLabel("content://com.android.externalstorage.documents/tree/primary%3ADocuments"),
+            formatSafFolderLabel("content://com.android.externalstorage.documents/tree/primary%3ADocuments", zhRes),
         )
         assertEquals(
             "my-repo",
-            formatSafFolderLabel("content://com.android.externalstorage.documents/tree/primary%3AProjects%2Fmy-repo"),
+            formatSafFolderLabel(
+                "content://com.android.externalstorage.documents/tree/primary%3AProjects%2Fmy-repo",
+                zhRes,
+            ),
         )
         assertEquals(
             "内部存储",
-            formatSafFolderLabel("content://com.android.externalstorage.documents/tree/primary%3A"),
+            formatSafFolderLabel("content://com.android.externalstorage.documents/tree/primary%3A", zhRes),
         )
     }
 

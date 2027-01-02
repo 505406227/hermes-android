@@ -114,7 +114,15 @@ class MobileActionFlowTest {
             assertEquals(at, Instant.parse("2026-11-01T$due:00Z"), alarm.whenDue)
             assertFalse(parsed.requestedRecurringReminder)
             val ambiguity = requireNotNull(parsed.substantiveAmbiguity)
-            val review = parsed.action.review(zone, 25_000, ConfirmationReason.SUBSTANTIVE_AMBIGUITY, ambiguity, null)
+            val review =
+                parsed.action.review(
+                    zone,
+                    25_000,
+                    ConfirmationReason.SUBSTANTIVE_AMBIGUITY,
+                    ambiguity,
+                    null,
+                    resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
+                )
             assertTrue("2026-11-01 01:30:00 $offset" in review.details)
             assertNull(request.action(reminders.grant, null, clock, zone))
         }

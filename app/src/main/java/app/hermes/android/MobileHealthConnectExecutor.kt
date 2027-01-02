@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.content.Context
+import android.content.res.Resources
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.aggregate.AggregateMetric
 import androidx.health.connect.client.aggregate.AggregationResult
@@ -615,14 +616,23 @@ internal fun resolveEffectiveHealthSummaryMetrics(
     return result
 }
 
-internal fun formatHealthMetricsSummaryZh(metrics: Collection<String>): String {
-    val labels =
+internal fun formatHealthMetricsSummary(
+    metrics: Collection<String>,
+    locale: HermesLocale,
+    resources: Resources,
+): String {
+    val labels = MobileGrantPolicyLabels(locale, resources)
+    val rendered =
         metrics
             .map { it.trim().lowercase() }
             .filter { it.isNotEmpty() }
             .distinct()
-            .map(::healthMetricLabelZh)
-    return if (labels.isEmpty()) "按当前授权指标" else labels.joinToString("、")
+            .map { metric -> labels.healthMetricLabel(metric) }
+    return if (rendered.isEmpty()) {
+        resources.getString(R.string.grants_health_metrics_current_allowed)
+    } else {
+        rendered.joinToString(labels.listSeparator)
+    }
 }
 
 internal class MobileHealthConnectExecutor(

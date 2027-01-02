@@ -743,4 +743,121 @@ class MobileGrantPolicyLabelsTest {
         val calUntitled = MobileCalendarInfo("2", 2L, "未命名日历", "local", "LOCAL", writable = true)
         assertEquals(emptySet<String>(), defaultInitialCalendarSelection(listOf(calBlank, calUntitled), "未命名日历"))
     }
+
+    @Test
+    fun summariesAndSafFolderPlaceholdersLocalizeAcrossNonCjkLocalesWithoutStrayHan() {
+        val nonCjkLocales =
+            listOf(
+                HermesLocale.EN,
+                HermesLocale.AR,
+                HermesLocale.DE,
+                HermesLocale.ES,
+                HermesLocale.FR,
+                HermesLocale.KO,
+                HermesLocale.PT_BR,
+            )
+        val allMetrics =
+            listOf(
+                "steps",
+                "walking_running_distance",
+                "cycling_distance",
+                "flights_climbed",
+                "active_energy",
+                "resting_energy",
+                "exercise_minutes",
+                "stand_minutes",
+                "heart_rate",
+                "resting_heart_rate",
+                "walking_heart_rate",
+                "heart_rate_variability",
+                "vo2_max",
+                "respiratory_rate",
+                "blood_oxygen",
+                "blood_pressure",
+                "blood_glucose",
+                "wrist_temperature",
+                "weight",
+                "body_fat",
+                "lean_body_mass",
+                "body_mass_index",
+                "height",
+                "sleep",
+                "mindful_minutes",
+                "workouts",
+                "dietary_energy",
+                "protein",
+                "carbohydrates",
+                "fat",
+                "sugar",
+                "fiber",
+                "sodium",
+                "caffeine",
+                "water",
+            )
+        for (locale in nonCjkLocales) {
+            val res = TestXmlResources.resourcesFor(locale)
+            val healthSamples =
+                listOf(
+                    formatHealthMetricsSummary(emptyList(), locale, res),
+                    formatHealthMetricsSummary(allMetrics, locale, res),
+                )
+            val contactSamples =
+                listOf(
+                    formatContactSearchSummary(1, emptySet(), locale, res),
+                    formatContactSearchSummary(1, setOf("phone"), locale, res),
+                    formatContactSearchSummary(5, setOf("name", "phone", "email", "birthday", "address"), locale, res),
+                )
+            val folderPlaceholders =
+                listOf(
+                    formatSafFolderLabel("content://com.android.externalstorage.documents/tree/primary%3A", res),
+                    formatSafFolderLabel("primary:", res),
+                    formatSafFolderLabel("primary", res),
+                    formatSafFolderLabel("", res),
+                )
+            for (sample in healthSamples + contactSamples + folderPlaceholders) {
+                assertTrue("Blank localized string in $locale", sample.isNotBlank())
+                assertFalse("Unexpected Han in $locale: $sample", cjk.containsMatchIn(sample))
+            }
+            if (locale == HermesLocale.FR || locale == HermesLocale.PT_BR || locale == HermesLocale.EN) {
+                assertTrue(
+                    "Expected numeric 1 in $locale singular contact summary",
+                    formatContactSearchSummary(1, setOf("phone"), locale, res).contains("1"),
+                )
+            }
+            assertEquals(
+                "Documents",
+                formatSafFolderLabel("content://com.android.externalstorage.documents/tree/primary%3ADocuments", res),
+            )
+            assertEquals(
+                "my-repo",
+                formatSafFolderLabel(
+                    "content://com.android.externalstorage.documents/tree/primary%3AProjects%2Fmy-repo",
+                    res,
+                ),
+            )
+        }
+
+        val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+        assertEquals("按当前授权指标", formatHealthMetricsSummary(emptyList(), HermesLocale.ZH_CN, zhRes))
+        assertEquals("步数、睡眠", formatHealthMetricsSummary(listOf("steps", "sleep"), HermesLocale.ZH_CN, zhRes))
+        assertEquals("最多 3 人，姓名", formatContactSearchSummary(3, emptySet(), HermesLocale.ZH_CN, zhRes))
+        assertEquals(
+            "最多 5 人，姓名、电话、邮箱、生日和地址",
+            formatContactSearchSummary(
+                5,
+                setOf("name", "phone", "email", "birthday", "address"),
+                HermesLocale.ZH_CN,
+                zhRes,
+            ),
+        )
+        assertEquals(
+            "内部存储",
+            formatSafFolderLabel("content://com.android.externalstorage.documents/tree/primary%3A", zhRes),
+        )
+        assertEquals("授权文件夹", formatSafFolderLabel("", zhRes))
+        assertEquals(
+            "Documents",
+            formatSafFolderLabel("content://com.android.externalstorage.documents/tree/primary%3ADocuments", zhRes),
+        )
+    }
 }

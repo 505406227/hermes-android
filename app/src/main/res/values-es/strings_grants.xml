@@ -483,4 +483,16 @@
         <item quantity="many">Faltan %1$d permisos</item>
         <item quantity="other">Faltan %1$d permisos</item>
     </plurals>
+
+    <!-- Contact search summary, health summary fallback, and SAF folder placeholders -->
+    <string name="grants_contact_field_name">Nombre</string>
+    <string name="grants_list_pair_and">%1$s y %2$s</string>
+    <plurals name="grants_contact_search_summary">
+        <item quantity="one">Hasta %1$d contacto, %2$s</item>
+        <item quantity="many">Hasta %1$d contactos, %2$s</item>
+        <item quantity="other">Hasta %1$d contactos, %2$s</item>
+    </plurals>
+    <string name="grants_health_metrics_current_allowed">Métricas permitidas actualmente</string>
+    <string name="grants_folder_internal_storage">Almacenamiento interno</string>
+    <string name="grants_folder_authorized_default">Carpeta autorizada</string>
 </resources>

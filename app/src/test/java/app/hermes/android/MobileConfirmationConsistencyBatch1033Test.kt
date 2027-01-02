@@ -299,7 +299,13 @@ class MobileConfirmationConsistencyBatch1033Test {
                 val outcome = dispatcher.executeWithDecision(req, screenUnlocked = true, inForeground = true)
                 assertTrue(outcome is MobileDispatchOutcome.NeedsConfirmation)
                 val needs = outcome as MobileDispatchOutcome.NeedsConfirmation
-                val enriched = dispatcher.enrichConfirmationReview(req, needs.decision, confirmedPlan = needs.confirmedPlan)
+                val enriched =
+                    dispatcher.enrichConfirmationReview(
+                        req,
+                        needs.decision,
+                        confirmedPlan = needs.confirmedPlan,
+                        resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
+                    )
                 val review = requireNotNull(enriched.review)
                 assertEquals(2, review.calendarTargets.size)
                 assertNull(review.preselectedCalendarId)
@@ -315,7 +321,12 @@ class MobileConfirmationConsistencyBatch1033Test {
                 val singleOut = dispatcher.executeWithDecision(reqSingle, screenUnlocked = true, inForeground = true)
                 val singleNeeds = singleOut as MobileDispatchOutcome.NeedsConfirmation
                 val singleEnriched =
-                    dispatcher.enrichConfirmationReview(reqSingle, singleNeeds.decision, confirmedPlan = singleNeeds.confirmedPlan)
+                    dispatcher.enrichConfirmationReview(
+                        reqSingle,
+                        singleNeeds.decision,
+                        confirmedPlan = singleNeeds.confirmedPlan,
+                        resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
+                    )
                 assertTrue(requireNotNull(singleEnriched.review).details.contains("工作（alice@example.com · #2）"))
                 assertTrue(requireNotNull(singleEnriched.review).details.contains("同步日历"))
                 val executed =
@@ -666,7 +677,14 @@ class MobileConfirmationConsistencyBatch1033Test {
         for (op in listOf("alarms.list", "alarms.cancel")) {
             val args = if (op == "alarms.list") JSONObject() else JSONObject().put("id", UUID.randomUUID().toString())
             val request = calReq(op, now).copy(operation = op, arguments = args)
-            assertNull(dispatcher.enrichConfirmationReview(request, decision).review)
+            assertNull(
+                dispatcher
+                    .enrichConfirmationReview(
+                        request,
+                        decision,
+                        resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
+                    ).review,
+            )
         }
     }
 
@@ -735,7 +753,13 @@ class MobileConfirmationConsistencyBatch1033Test {
                                 as MobileDispatchOutcome.NeedsConfirmation
                         val plan = requireNotNull(needs.confirmedPlan)
                         if (!explicit) zone = ZoneId.of("Asia/Shanghai")
-                        val enriched = dispatcher.enrichConfirmationReview(req, needs.decision, confirmedPlan = plan)
+                        val enriched =
+                            dispatcher.enrichConfirmationReview(
+                                req,
+                                needs.decision,
+                                confirmedPlan = plan,
+                                resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
+                            )
                         val details = requireNotNull(enriched.review).details
                         assertTrue(details, display in details)
                         assertTrue(details, "单次提醒" in details)
@@ -828,7 +852,13 @@ class MobileConfirmationConsistencyBatch1033Test {
                 // Advance past 07:00 before enriching review; MUST still display pinned Monday 2026-12-28 07:00!
                 now = monBefore.toInstant().plusSeconds(2).toEpochMilli()
                 val enriched =
-                    dispatcher.enrichConfirmationReview(req, needs.decision, zone = zone, confirmedPlan = needs.confirmedPlan)
+                    dispatcher.enrichConfirmationReview(
+                        req,
+                        needs.decision,
+                        zone = zone,
+                        confirmedPlan = needs.confirmedPlan,
+                        resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
+                    )
                 val review = requireNotNull(enriched.review)
                 assertEquals("设置重复定时提醒？", review.title)
                 assertTrue(review.details.contains("每周一、周三、周五"))
@@ -910,6 +940,7 @@ class MobileConfirmationConsistencyBatch1033Test {
                 reasonDetail = "需确认",
                 existing = "晨跑 · 2026-12-28 07:00 Z · 每周一、周三、周五（取消将停用整组重复提醒）",
                 existingWeekdays = listOf("monday", "wednesday", "friday"),
+                resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
             )
         assertEquals("取消整组重复提醒？", cancelReview.title)
         assertNotNull(cancelReview.details)
@@ -1307,7 +1338,13 @@ class MobileConfirmationConsistencyBatch1033Test {
                 val needs =
                     dispatcher.executeWithDecision(reqValid, screenUnlocked = true, inForeground = true)
                         as MobileDispatchOutcome.NeedsConfirmation
-                val enriched = dispatcher.enrichConfirmationReview(reqValid, needs.decision, confirmedPlan = needs.confirmedPlan)
+                val enriched =
+                    dispatcher.enrichConfirmationReview(
+                        reqValid,
+                        needs.decision,
+                        confirmedPlan = needs.confirmedPlan,
+                        resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
+                    )
                 val details = requireNotNull(enriched.review).details
                 assertTrue(details.contains(longTitle))
                 val okOut =

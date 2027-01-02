@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import android.content.res.Resources
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,6 +30,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -163,54 +167,65 @@ private fun errorBadgeTone(category: ErrorRecoveryCategory): HermesBadgeTone =
         -> HermesBadgeTone.Waiting
     }
 
+@StringRes
+internal fun compactErrorPillTextRes(report: StructuredErrorReport): Int =
+    when {
+        report.interruptedDuringModelWait || report.title == "任务已中断" -> R.string.chat_misc_error_pill_interrupted
+        report.category == ErrorRecoveryCategory.RATE_LIMIT || report.httpStatus == 429 ->
+            R.string.chat_misc_error_pill_rate_limit
+        report.category == ErrorRecoveryCategory.QUOTA -> R.string.chat_misc_error_pill_quota
+        report.category == ErrorRecoveryCategory.AUTH -> R.string.chat_misc_error_pill_auth
+        report.category == ErrorRecoveryCategory.BILLING_PAYMENT -> R.string.chat_misc_error_pill_billing
+        report.category == ErrorRecoveryCategory.NETWORK -> R.string.chat_misc_error_pill_network
+        report.category == ErrorRecoveryCategory.STREAM -> R.string.chat_misc_error_pill_stream
+        report.category == ErrorRecoveryCategory.GATEWAY -> R.string.chat_misc_error_pill_gateway
+        report.category == ErrorRecoveryCategory.MODEL -> R.string.chat_misc_error_pill_model
+        report.category == ErrorRecoveryCategory.PROVIDER -> R.string.chat_misc_error_pill_provider
+        report.category == ErrorRecoveryCategory.ENDPOINT -> R.string.chat_misc_error_pill_endpoint
+        report.category == ErrorRecoveryCategory.PERMISSION -> R.string.chat_misc_error_pill_permission
+        report.category == ErrorRecoveryCategory.DISK -> R.string.chat_misc_error_pill_disk
+        report.category == ErrorRecoveryCategory.TOOL -> R.string.chat_misc_error_pill_tool
+        report.category == ErrorRecoveryCategory.LOCAL_RUNTIME -> R.string.chat_misc_error_pill_local_runtime
+        report.category == ErrorRecoveryCategory.ACCOUNT -> R.string.chat_misc_error_pill_account
+        else -> R.string.chat_misc_error_pill_send_failed
+    }
+
 internal fun formatCompactErrorPillText(
     report: StructuredErrorReport,
+    resources: Resources,
     countdownText: String? = null,
 ): String {
-    val base =
-        when {
-            report.interruptedDuringModelWait || report.title == "任务已中断" -> "任务已中断"
-            report.category == ErrorRecoveryCategory.RATE_LIMIT || report.httpStatus == 429 -> "429 · 频率上限"
-            report.category == ErrorRecoveryCategory.QUOTA -> "额度已用尽"
-            report.category == ErrorRecoveryCategory.AUTH -> "认证失效"
-            report.category == ErrorRecoveryCategory.BILLING_PAYMENT -> "账单或额度异常"
-            report.category == ErrorRecoveryCategory.NETWORK -> "网络未连接"
-            report.category == ErrorRecoveryCategory.STREAM -> "连接中断"
-            report.category == ErrorRecoveryCategory.GATEWAY -> "服务暂不可用"
-            report.category == ErrorRecoveryCategory.MODEL -> "模型不可用"
-            report.category == ErrorRecoveryCategory.PROVIDER -> "服务商异常"
-            report.category == ErrorRecoveryCategory.ENDPOINT -> "接口配置异常"
-            report.category == ErrorRecoveryCategory.PERMISSION -> "缺少权限"
-            report.category == ErrorRecoveryCategory.DISK -> "存储空间不足"
-            report.category == ErrorRecoveryCategory.TOOL -> "工具执行失败"
-            report.category == ErrorRecoveryCategory.LOCAL_RUNTIME -> "本机服务异常"
-            report.category == ErrorRecoveryCategory.ACCOUNT -> "账号异常"
-            else -> "发送失败"
-        }
+    val base = resources.getString(compactErrorPillTextRes(report))
     return if (countdownText.isNullOrBlank()) base else "$base · $countdownText"
 }
 
-internal fun compactErrorActionLabel(kind: ErrorRecoveryActionKind): String =
+@StringRes
+internal fun compactErrorActionLabelRes(kind: ErrorRecoveryActionKind): Int =
     when (kind) {
-        ErrorRecoveryActionKind.SWITCH_MODEL -> "换模型"
-        ErrorRecoveryActionKind.SWITCH_PROVIDER -> "换服务商"
-        ErrorRecoveryActionKind.RELOGIN -> "去登录"
-        ErrorRecoveryActionKind.OPEN_PLAN_AND_QUOTA -> "看额度"
-        ErrorRecoveryActionKind.RECONNECT -> "重连"
-        ErrorRecoveryActionKind.RETRY_IN_PLACE -> "重试"
-        ErrorRecoveryActionKind.ARM_RETRY_AFTER -> "恢复后重试"
-        ErrorRecoveryActionKind.CANCEL_ARMED_RETRY -> "取消预约"
-        ErrorRecoveryActionKind.RECOVER_DRAFT -> "放回输入框"
-        ErrorRecoveryActionKind.INSPECT_PARTIAL_RESULTS -> "查看状态"
-        ErrorRecoveryActionKind.COMPACT_CONTEXT -> "压缩"
-        ErrorRecoveryActionKind.OPEN_ENDPOINT_SETTINGS -> "检查配置"
-        ErrorRecoveryActionKind.RESTART_LOCAL_RUNTIME -> "重启服务"
-        ErrorRecoveryActionKind.FREE_STORAGE -> "看存储"
-        ErrorRecoveryActionKind.OPEN_PERMISSIONS_OR_GRANTS -> "去授权"
-        ErrorRecoveryActionKind.START_NEW_CHAT -> "新对话"
-        ErrorRecoveryActionKind.OPEN_LOGS -> "看日志"
-        ErrorRecoveryActionKind.RUN_DOCTOR -> "诊断"
+        ErrorRecoveryActionKind.SWITCH_MODEL -> R.string.chat_misc_error_action_switch_model
+        ErrorRecoveryActionKind.SWITCH_PROVIDER -> R.string.chat_misc_error_action_switch_provider
+        ErrorRecoveryActionKind.RELOGIN -> R.string.chat_misc_error_action_relogin
+        ErrorRecoveryActionKind.OPEN_PLAN_AND_QUOTA -> R.string.chat_misc_error_action_open_quota
+        ErrorRecoveryActionKind.RECONNECT -> R.string.chat_misc_error_action_reconnect
+        ErrorRecoveryActionKind.RETRY_IN_PLACE -> R.string.parity_action_retry
+        ErrorRecoveryActionKind.ARM_RETRY_AFTER -> R.string.chat_misc_error_action_arm_retry_after
+        ErrorRecoveryActionKind.CANCEL_ARMED_RETRY -> R.string.chat_misc_error_action_cancel_armed_retry
+        ErrorRecoveryActionKind.RECOVER_DRAFT -> R.string.chat_misc_error_action_recover_draft
+        ErrorRecoveryActionKind.INSPECT_PARTIAL_RESULTS -> R.string.chat_misc_error_action_inspect_status
+        ErrorRecoveryActionKind.COMPACT_CONTEXT -> R.string.chat_misc_error_action_compact
+        ErrorRecoveryActionKind.OPEN_ENDPOINT_SETTINGS -> R.string.chat_misc_error_action_check_config
+        ErrorRecoveryActionKind.RESTART_LOCAL_RUNTIME -> R.string.chat_misc_error_action_restart_service
+        ErrorRecoveryActionKind.FREE_STORAGE -> R.string.chat_misc_error_action_view_storage
+        ErrorRecoveryActionKind.OPEN_PERMISSIONS_OR_GRANTS -> R.string.chat_misc_error_action_open_grants
+        ErrorRecoveryActionKind.START_NEW_CHAT -> R.string.chat_misc_error_action_new_chat
+        ErrorRecoveryActionKind.OPEN_LOGS -> R.string.chat_misc_error_action_view_logs
+        ErrorRecoveryActionKind.RUN_DOCTOR -> R.string.chat_misc_error_action_diagnose
     }
+
+internal fun compactErrorActionLabel(
+    kind: ErrorRecoveryActionKind,
+    resources: Resources,
+): String = resources.getString(compactErrorActionLabelRes(kind))
 
 /** Picks at most one crisp, safe action for the lightweight error pill (never a wall of buttons). */
 internal fun selectPrimaryPillAction(report: StructuredErrorReport): ErrorRecoveryAction? {
@@ -446,7 +461,15 @@ internal fun ErrorRecoveryCard(
     val isArmed = armedTask?.status == ArmedRetryStatus.ARMED
     val primaryAction = remember(report) { selectPrimaryPillAction(report) }
 
-    val headline = formatCompactErrorPillText(report, countdown?.compactCountdownText)
+    val context = LocalContext.current
+    val locale = LocalHermesLocale.current
+    val configuration = LocalConfiguration.current
+    val localizedContext = LocalLocalizedContext.current
+    val localizedResources =
+        remember(localizedContext, context, locale, configuration) {
+            localizedContext?.resources ?: context.forHermesLocale(locale).resources
+        }
+    val headline = formatCompactErrorPillText(report, localizedResources, countdown?.compactCountdownText)
     val subtitle =
         when {
             isArmed -> "已预约恢复后重试一次"
@@ -463,22 +486,22 @@ internal fun ErrorRecoveryCard(
     val resolvedActionTag: String?
     when {
         isArmed && onCancelArmedRetry != null && armedTask != null -> {
-            resolvedActionLabel = "取消"
+            resolvedActionLabel = localizedResources.getString(R.string.parity_action_cancel)
             resolvedActionClick = { onCancelArmedRetry(armedTask.taskId) }
             resolvedActionTag = "error-cancel-armed-retry"
         }
         !failedDraftText.isNullOrBlank() && onReturnDraftToComposer != null -> {
-            resolvedActionLabel = "放回输入框"
+            resolvedActionLabel = localizedResources.getString(R.string.chat_misc_error_action_recover_draft)
             resolvedActionClick = { onReturnDraftToComposer(failedDraftText) }
             resolvedActionTag = "error-return-draft"
         }
         countdown != null && !countdown.isReady && report.retryPolicy.canArmAutoRetry && onArmRetryAfter != null -> {
-            resolvedActionLabel = "恢复后重试"
+            resolvedActionLabel = localizedResources.getString(R.string.chat_misc_error_action_arm_retry_after)
             resolvedActionClick = onArmRetryAfter
             resolvedActionTag = "error-arm-retry-after"
         }
         primaryAction != null -> {
-            resolvedActionLabel = compactErrorActionLabel(primaryAction.kind)
+            resolvedActionLabel = compactErrorActionLabel(primaryAction.kind, localizedResources)
             resolvedActionClick = {
                 if (primaryAction.kind == ErrorRecoveryActionKind.ARM_RETRY_AFTER && onArmRetryAfter != null) {
                     onArmRetryAfter()

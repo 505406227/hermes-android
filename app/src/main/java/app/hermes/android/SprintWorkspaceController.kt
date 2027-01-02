@@ -2364,7 +2364,8 @@ internal class SprintWorkspaceController(
                     modelCatalogs.remove(profile)
                     modelCatalogErrors[profile] = "当前账号无权读取该 Bot 的模型目录"
                 } else {
-                    modelCatalogErrors[profile] = deferred?.message ?: issue.reason
+                    modelCatalogErrors[profile] =
+                        deferred?.message ?: issue.reason(appContext.currentHermesResources())
                 }
             } finally {
                 if (catalogRequests[profile] === token) {
@@ -4832,7 +4833,7 @@ internal class SprintWorkspaceController(
                     is SessionMutationOutcome.ConfirmationRequired -> onHint(outcome.summary)
                     SessionMutationOutcome.Unavailable -> {
                         onRestriction(ControlIssue.Unsupported)
-                        onHint(ControlIssue.Unsupported.reason)
+                        onHint(ControlIssue.Unsupported.reason(appContext.currentHermesResources()))
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -4845,7 +4846,7 @@ internal class SprintWorkspaceController(
                 } else if (allowed()) {
                     val issue = error.controlIssue()
                     if (issue == ControlIssue.Denied) onRestriction(issue)
-                    onHint(issue.reason)
+                    onHint(issue.reason(appContext.currentHermesResources()))
                 } else {
                     invalidate()
                 }

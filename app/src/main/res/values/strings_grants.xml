@@ -472,4 +472,15 @@
         <item quantity="one">Missing %1$d permission</item>
         <item quantity="other">Missing %1$d permissions</item>
     </plurals>
+
+    <!-- Contact search summary, health summary fallback, and SAF folder placeholders -->
+    <string name="grants_contact_field_name">Name</string>
+    <string name="grants_list_pair_and">%1$s and %2$s</string>
+    <plurals name="grants_contact_search_summary">
+        <item quantity="one">Up to %1$d contact, %2$s</item>
+        <item quantity="other">Up to %1$d contacts, %2$s</item>
+    </plurals>
+    <string name="grants_health_metrics_current_allowed">Currently permitted metrics</string>
+    <string name="grants_folder_internal_storage">Internal storage</string>
+    <string name="grants_folder_authorized_default">Authorized folder</string>
 </resources>

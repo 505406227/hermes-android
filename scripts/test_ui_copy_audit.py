@@ -379,7 +379,7 @@ class UiCopyAuditXmlLayoutTest(unittest.TestCase):
                     self._assert_plural_placeholders("values", pname, qty, text, items)
         en_translatable = set().union(*en_translatable_by_file.values())
         self.assertEqual(len(self.BASE_FILES), 14)
-        self.assertEqual(len(en_default_plurals), 31)
+        self.assertEqual(len(en_default_plurals), 32)
 
         en_parity = self._read_strings(self.RES / "values/strings_parity.xml")
         ar_parity = self._read_strings(self.RES / "values-ar/strings_parity.xml")

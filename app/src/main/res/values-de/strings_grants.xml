@@ -472,4 +472,15 @@
         <item quantity="one">%1$d Berechtigung fehlt</item>
         <item quantity="other">%1$d Berechtigungen fehlen</item>
     </plurals>
+
+    <!-- Contact search summary, health summary fallback, and SAF folder placeholders -->
+    <string name="grants_contact_field_name">Name</string>
+    <string name="grants_list_pair_and">%1$s und %2$s</string>
+    <plurals name="grants_contact_search_summary">
+        <item quantity="one">Bis zu %1$d Kontakt, %2$s</item>
+        <item quantity="other">Bis zu %1$d Kontakte, %2$s</item>
+    </plurals>
+    <string name="grants_health_metrics_current_allowed">Aktuell erlaubte Messwerte</string>
+    <string name="grants_folder_internal_storage">Interner Speicher</string>
+    <string name="grants_folder_authorized_default">Autorisierter Ordner</string>
 </resources>

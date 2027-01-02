@@ -570,7 +570,11 @@ internal fun MobileGrantPolicyOverview(
                                                     .filter { it.isReadPermission && it.isWritePermission }
                                                     .mapTo(mutableSetOf()) { it.uri.toString() }
                                             }.getOrNull()
-                                        missingWritableFolderLabels(primary.dataScope.fileRoots, writableUris)
+                                        missingWritableFolderLabels(
+                                            primary.dataScope.fileRoots,
+                                            writableUris,
+                                            context.forHermesLocale(locale).resources,
+                                        )
                                     } else {
                                         emptyList()
                                     }
@@ -1872,8 +1876,13 @@ internal fun MobileGrantEditorDialog(
         releaseLocalPickedRoots()
         onDismiss()
     }
+    val permissionLocale = LocalHermesLocale.current
+    val permissionResources =
+        remember(permissionDialogContext, permissionLocale) {
+            permissionDialogContext.forHermesLocale(permissionLocale).resources
+        }
     val nonWritableFolderLabels =
-        remember(capability, selectedFileRoots, activePermissionSnapshot) {
+        remember(capability, selectedFileRoots, activePermissionSnapshot, permissionResources) {
             if (capability == MobileCapability.FILES && selectedFileRoots.isNotEmpty()) {
                 val writableUris =
                     runCatching {
@@ -1881,13 +1890,12 @@ internal fun MobileGrantEditorDialog(
                             .filter { it.isReadPermission && it.isWritePermission }
                             .mapTo(mutableSetOf()) { it.uri.toString() }
                     }.getOrNull()
-                missingWritableFolderLabels(selectedFileRoots, writableUris)
+                missingWritableFolderLabels(selectedFileRoots, writableUris, permissionResources)
             } else {
                 emptyList()
             }
         }
     val selectedFolderWritable = nonWritableFolderLabels.isEmpty()
-    val permissionLocale = LocalHermesLocale.current
     val healthBackground =
         if (capability == MobileCapability.HEALTH) {
             healthBackgroundOption(selectedOps, activePermissionSnapshot, permissionLocale, permissionDialogContext)
@@ -2471,7 +2479,7 @@ internal fun MobileGrantEditorDialog(
                                             verticalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
                                             for (root in allAvailableFolderRoots) {
-                                                val baseName = formatSafFolderLabel(root)
+                                                val baseName = formatSafFolderLabel(root, permissionResources)
                                                 val chipLabel =
                                                     if (root in persistedWrites) {
                                                         baseName

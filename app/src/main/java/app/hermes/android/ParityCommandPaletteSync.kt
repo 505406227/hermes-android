@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -698,8 +699,8 @@ internal fun RootParityAndDeepLinkTailHost(
     val modelIssue =
         when {
             modelOwner == null -> "先打开可切换模型的对话。"
-            choices?.modelIssue != null -> choices.modelIssue.reason
-            else -> sprint.modelCatalogIssues[parityBot]?.reason
+            choices?.modelIssue != null -> stringResource(choices.modelIssue.reasonRes)
+            else -> sprint.modelCatalogIssues[parityBot]?.let { stringResource(it.reasonRes) }
         }
     val modelFavorites = sprint.modelLibrary(parityBot, uiAuth)?.favorites.orEmpty()
     val modelEntries =

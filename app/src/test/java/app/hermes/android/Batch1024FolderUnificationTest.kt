@@ -423,6 +423,7 @@ class Batch1024FolderUnificationTest {
             grant = addedGrant,
             site = site,
             hasOsWritePermission = { it == folderC },
+            resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
         )
         val afterAdd = multi.listFolders("acct-b2", "default").associateBy { it.treeUri }
         assertEquals(setOf(folderA, folderB, folderC), afterAdd.keys)
@@ -439,6 +440,7 @@ class Batch1024FolderUnificationTest {
             grant = modeOnlyEdit,
             site = site,
             hasOsWritePermission = { true },
+            resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
         )
         val afterModeEdit = multi.listFolders("acct-b2", "default").associateBy { it.treeUri }
         assertFalse(afterModeEdit.getValue(folderA).writable)
@@ -461,6 +463,7 @@ class Batch1024FolderUnificationTest {
             grant = revokedB,
             site = site,
             hasOsWritePermission = { true },
+            resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
         )
         val afterRevokeB = multi.listFolders("acct-b2", "default").associateBy { it.treeUri }
         assertEquals(setOf(folderA, folderC), afterRevokeB.keys)
@@ -777,6 +780,7 @@ class Batch1024FolderUnificationTest {
             site = site,
             hasOsWritePermission = { it == folderA },
             writableRegrantRoots = setOf(folderA),
+            resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
         )
         val after = multi.listFolders("acct-b2", "default").associateBy { it.treeUri }
         assertTrue(after.getValue(folderA).writable)
@@ -791,6 +795,7 @@ class Batch1024FolderUnificationTest {
             site = site,
             hasOsWritePermission = { true },
             writableRegrantRoots = emptySet(),
+            resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
         )
         assertFalse(multi.listFolders("acct-b2", "default").first { it.treeUri == folderB }.writable)
     }
@@ -1368,6 +1373,7 @@ class Batch1024FolderUnificationTest {
                 grant = replaceWithB,
                 site = site,
                 hasOsWritePermission = { true },
+                resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
             )
             fail("Expected syncMultiFolderRootsForGrant to throw when adding B fails")
         } catch (_: IllegalStateException) {

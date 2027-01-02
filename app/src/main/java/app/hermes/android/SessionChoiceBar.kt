@@ -654,8 +654,8 @@ internal fun SessionChoiceBar(
                 Box(Modifier.widthIn(min = HandTarget, max = 128.dp)) {
                     ChoiceButton(
                         tag = "session-reasoning",
-                        label = "思考",
-                        description = "思考强度",
+                        label = resources.getString(R.string.chat_misc_reasoning_title),
+                        description = resources.getString(R.string.chat_misc_reasoning_effort_description),
                         enabled = false,
                         issue = state.reasoningIssue,
                         borderless = borderless,
@@ -756,16 +756,8 @@ private fun ChoiceButton(
             (tag == "session-model" && it == ControlIssue.Unsupported) ||
                 it == ControlIssue.Checking
         }
-    val visibleIssueLabel =
-        when (visibleIssue) {
-            ControlIssue.Unknown -> stringResource(R.string.parity_menu_unknown)
-            else -> visibleIssue?.label
-        }
-    val issueReason =
-        when (issue) {
-            ControlIssue.Unknown -> stringResource(R.string.parity_menu_pause_unknown)
-            else -> issue?.reason
-        }
+    val visibleIssueLabel = visibleIssue?.let { stringResource(it.labelRes) }
+    val issueReason = issue?.let { stringResource(it.reasonRes) }
     val activeStatus = if (visibleIssue == null) status else null
     val statusColor =
         when (activeStatus?.tone) {
@@ -1233,7 +1225,7 @@ private fun ModelList(
                 ?.takeIf {
                     it in setOf(ControlIssue.Offline, ControlIssue.Restricted, ControlIssue.Unknown, ControlIssue.Denied)
                 }?.let {
-                    if (it == ControlIssue.Unknown) stringResource(R.string.parity_menu_pause_unknown) else it.reason
+                    stringResource(it.reasonRes)
                 }
         (controls.error ?: stale ?: library?.notice)?.let {
             Row(verticalAlignment = Alignment.CenterVertically) {

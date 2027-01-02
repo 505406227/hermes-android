@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import android.content.res.Resources
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import org.json.JSONObject
 import java.io.IOException
@@ -23,18 +25,78 @@ internal fun JSONObject.checkControlOwner(
 internal enum class ControlIssue(
     val label: String,
     val reason: String,
+    @param:StringRes val labelRes: Int,
+    @param:StringRes val reasonRes: Int,
     val canCheck: Boolean = false,
 ) {
-    Checking("加载中", "正在加载可用功能"),
-    Offline("离线", "连接中断，联网后再重试", true),
-    Restricted("联网受限", "请检查系统对此应用的联网设置", true),
-    Unknown("暂未连上", "暂时无法连接，请重试", true),
-    Denied("无权限", "当前账号没有此项权限"),
-    Unsupported("不支持", "当前服务不支持此功能"),
-    Model("模型不支持", "当前模型未提供此功能"),
-    Missing("暂不可用", "当前会话没有可用的目标"),
-    NewSession("建聊后", "开始对话后可用"),
-    Busy("任务中", "当前任务结束后可用"),
+    Checking(
+        label = "加载中",
+        reason = "正在加载可用功能",
+        labelRes = R.string.parity_menu_loading,
+        reasonRes = R.string.chat_misc_control_issue_checking_reason,
+    ),
+    Offline(
+        label = "离线",
+        reason = "连接中断，联网后再重试",
+        labelRes = R.string.parity_menu_offline,
+        reasonRes = R.string.parity_menu_pause_offline,
+        canCheck = true,
+    ),
+    Restricted(
+        label = "联网受限",
+        reason = "请检查系统对此应用的联网设置",
+        labelRes = R.string.parity_menu_restricted,
+        reasonRes = R.string.parity_menu_pause_network,
+        canCheck = true,
+    ),
+    Unknown(
+        label = "暂未连上",
+        reason = "暂时无法连接，请重试",
+        labelRes = R.string.parity_menu_unknown,
+        reasonRes = R.string.parity_menu_pause_unknown,
+        canCheck = true,
+    ),
+    Denied(
+        label = "无权限",
+        reason = "当前账号没有此项权限",
+        labelRes = R.string.parity_menu_denied,
+        reasonRes = R.string.chat_misc_control_issue_denied_reason,
+    ),
+    Unsupported(
+        label = "不支持",
+        reason = "当前服务不支持此功能",
+        labelRes = R.string.parity_menu_unsupported,
+        reasonRes = R.string.chat_misc_control_issue_unsupported_reason,
+    ),
+    Model(
+        label = "模型不支持",
+        reason = "当前模型未提供此功能",
+        labelRes = R.string.parity_menu_model,
+        reasonRes = R.string.chat_misc_control_issue_model_reason,
+    ),
+    Missing(
+        label = "暂不可用",
+        reason = "当前会话没有可用的目标",
+        labelRes = R.string.parity_menu_missing,
+        reasonRes = R.string.chat_misc_control_issue_missing_reason,
+    ),
+    NewSession(
+        label = "建聊后",
+        reason = "开始对话后可用",
+        labelRes = R.string.parity_menu_after_start,
+        reasonRes = R.string.chat_misc_control_issue_new_session_reason,
+    ),
+    Busy(
+        label = "任务中",
+        reason = "当前任务结束后可用",
+        labelRes = R.string.parity_menu_busy,
+        reasonRes = R.string.chat_misc_control_issue_busy_reason,
+    ),
+    ;
+
+    fun label(resources: Resources): String = resources.getString(labelRes)
+
+    fun reason(resources: Resources): String = resources.getString(reasonRes)
 }
 
 internal fun Exception.controlIssue(): ControlIssue =

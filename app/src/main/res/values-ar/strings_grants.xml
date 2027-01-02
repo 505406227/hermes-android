@@ -516,4 +516,19 @@
         <item quantity="many">%1$d إذنًا مفقودًا</item>
         <item quantity="other">%1$d إذن مفقود</item>
     </plurals>
+
+    <!-- Contact search summary, health summary fallback, and SAF folder placeholders -->
+    <string name="grants_contact_field_name">الاسم</string>
+    <string name="grants_list_pair_and">%1$s و%2$s</string>
+    <plurals name="grants_contact_search_summary">
+        <item quantity="zero">بحد أقصى %1$d جهة اتصال، %2$s</item>
+        <item quantity="one">بحد أقصى %1$d جهة اتصال، %2$s</item>
+        <item quantity="two">بحد أقصى %1$d جهتي اتصال، %2$s</item>
+        <item quantity="few">بحد أقصى %1$d جهات اتصال، %2$s</item>
+        <item quantity="many">بحد أقصى %1$d جهة اتصال، %2$s</item>
+        <item quantity="other">بحد أقصى %1$d جهة اتصال، %2$s</item>
+    </plurals>
+    <string name="grants_health_metrics_current_allowed">المقاييس المسموح بها حاليًا</string>
+    <string name="grants_folder_internal_storage">التخزين الداخلي</string>
+    <string name="grants_folder_authorized_default">مجلد مصرّح به</string>
 </resources>

@@ -24,9 +24,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -81,6 +84,14 @@ fun ReasoningBlock(
 ) {
     val last = segments.lastOrNull() ?: return
     val typography = MaterialTheme.typography
+    val context = LocalContext.current
+    val locale = LocalHermesLocale.current
+    val configuration = LocalConfiguration.current
+    val localizedContext = LocalLocalizedContext.current
+    val localizedResources =
+        remember(localizedContext, context, locale, configuration) {
+            localizedContext?.resources ?: context.forHermesLocale(locale).resources
+        }
     val holdReading = LocalHoldReadingPosition.current
     val armed = rememberHermesMotionArmed()
     val reducedMotion = rememberReducedMotion()
@@ -122,7 +133,11 @@ fun ReasoningBlock(
             if (live && !last.done) (nowMs - last.startedAtMs).coerceAtLeast(0L) else 0L
     val label =
         buildString {
-            append(if (live) "思考中" else "思考")
+            append(
+                localizedResources.getString(
+                    if (live) R.string.chat_misc_process_thinking else R.string.chat_misc_reasoning_title,
+                ),
+            )
             if (segments.size > 1) append(" · ${segments.size} 段")
             if (elapsed >= 1000 && (!live || !showPreview)) append(" · ${elapsed / 1000} 秒")
         }

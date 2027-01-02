@@ -3,6 +3,7 @@ package app.hermes.android
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.res.Resources
 import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -2402,7 +2403,16 @@ internal suspend fun executeUnifiedForegroundV2Request(
                     hasActiveSessionCap = hasActiveSessionCap || outcome.confirmedPlan?.expectedSessionCapGeneration != null,
                 )
             if (legacyHandlesOp) return ForegroundV2DispatchStep.FALLBACK_LEGACY
-            val enriched = dispatcher.enrichConfirmationReview(claimed, outcome.decision, confirmedPlan = outcome.confirmedPlan)
+            val activeLocale = AppLocaleManager(context.applicationContext).effectiveLocale.value
+            val localizedRes = context.forHermesLocale(activeLocale).resources
+            val enriched =
+                dispatcher.enrichConfirmationReview(
+                    request = claimed,
+                    decision = outcome.decision,
+                    confirmedPlan = outcome.confirmedPlan,
+                    locale = activeLocale,
+                    resources = localizedRes,
+                )
             val missingPreview =
                 when (claimed.operation.trim().lowercase()) {
                     "calendar.create" -> "无法生成日程确认预览，未执行"
@@ -2817,6 +2827,8 @@ internal class MobileBackgroundRequestDispatcher(
         decision: MobileGrantDecision.RequireConfirmation,
         zone: ZoneId = zoneProvider(),
         confirmedPlan: MobileConfirmedExecutionPlan? = null,
+        locale: HermesLocale = HermesLocale.ZH_CN,
+        resources: Resources,
     ): MobileGrantDecision.RequireConfirmation {
         if (decision.review != null) return decision
         val opName = request.operation.trim().lowercase()
@@ -2871,26 +2883,31 @@ internal class MobileBackgroundRequestDispatcher(
                 is MobileScopedAction.ReminderUpdate -> remindersExecutor.findItemSummary(scopedAction.id)
                 is MobileScopedAction.ReminderComplete -> remindersExecutor.findItemSummary(scopedAction.id)
                 is MobileScopedAction.ContactsSearch ->
-                    formatContactSearchSummaryZh(
+                    formatContactSearchSummary(
                         limit = scopedAction.limit,
                         requestedFields = scopedAction.fields,
+                        locale = locale,
+                        resources = resources,
                         grantFields = decision.grant?.dataScope?.contactFields,
                     )
                 is MobileScopedAction.HealthSummary -> {
                     val pinned = confirmedPlan?.confirmedHealthMetrics
                     if (pinned != null) {
-                        formatHealthMetricsSummaryZh(pinned)
+                        formatHealthMetricsSummary(pinned, locale, resources)
                     } else {
                         val allowedMetrics =
                             decision.grant
                                 ?.dataScope
                                 ?.healthReadMetrics
                                 .orEmpty()
-                        formatHealthMetricsSummaryZh(
-                            resolveEffectiveHealthSummaryMetrics(
-                                requestedMetrics = scopedAction.metrics,
-                                allowedReadMetrics = allowedMetrics,
-                            ),
+                        formatHealthMetricsSummary(
+                            metrics =
+                                resolveEffectiveHealthSummaryMetrics(
+                                    requestedMetrics = scopedAction.metrics,
+                                    allowedReadMetrics = allowedMetrics,
+                                ),
+                            locale = locale,
+                            resources = resources,
                         )
                     }
                 }
@@ -2935,6 +2952,8 @@ internal class MobileBackgroundRequestDispatcher(
                 reasonDetail = decision.detail,
                 existing = existingSummary,
                 existingWeekdays = existingWeekdays,
+                locale = locale,
+                resources = resources,
             )
         val review =
             if (scopedAction is MobileScopedAction.CalendarCreate && confirmedPlan != null) {
@@ -2945,6 +2964,8 @@ internal class MobileBackgroundRequestDispatcher(
                         reason = decision.reason,
                         reasonDetail = decision.detail,
                         existing = null,
+                        locale = locale,
+                        resources = resources,
                     )
                 MobileActionReview(
                     title = baseReview.title,

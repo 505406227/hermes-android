@@ -2890,10 +2890,11 @@ class MobileGrantPolicyTest {
     fun missingWritableFolderLabelsChecksAllRootsAndHealthLoadErrorStaysUnloaded() {
         val rootA = "content://com.android.externalstorage.documents/tree/primary%3ADocsA"
         val rootB = "content://com.android.externalstorage.documents/tree/primary%3ADocsB"
-        val missing = missingWritableFolderLabels(setOf(rootA, rootB), setOf(rootA))
+        val zhRes = TestXmlResources.resourcesFor(HermesLocale.ZH_CN)
+        val missing = missingWritableFolderLabels(setOf(rootA, rootB), setOf(rootA), zhRes)
         assertEquals(listOf("DocsB"), missing)
-        assertTrue(missingWritableFolderLabels(setOf(rootA, rootB), setOf(rootA, rootB)).isEmpty())
-        assertEquals(listOf("DocsA", "DocsB"), missingWritableFolderLabels(setOf(rootA, rootB), null))
+        assertTrue(missingWritableFolderLabels(setOf(rootA, rootB), setOf(rootA, rootB), zhRes).isEmpty())
+        assertEquals(listOf("DocsA", "DocsB"), missingWritableFolderLabels(setOf(rootA, rootB), null, zhRes))
 
         val zhContext = TestXmlResources.contextFor(HermesLocale.ZH_CN)
         val fileItems =

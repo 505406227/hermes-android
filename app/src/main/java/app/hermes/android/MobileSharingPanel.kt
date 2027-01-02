@@ -914,7 +914,7 @@ internal fun MobileSharingControls(
                     folderStatus = "不允许选择应用私有目录，请选择外部共享文件夹。"
                     return@rememberLauncherForActivityResult
                 }
-                val label = formatSafFolderLabel(uri.toString())
+                val label = formatSafFolderLabel(uri.toString(), localized.resources)
                 val folders = PhoneFolders(context)
                 val synced =
                     runCatching {

@@ -885,7 +885,14 @@ class MobileV2FencingAndCacheBatch3B2bTest {
                 JSONObject().put("id", "r1").put("title", "交周报").put("due", JSONObject.NULL),
             ).toMobileTask().parseScopedAction(tue, zone)!!
         val updateReview =
-            updateReq.action.review(zone, 2_000_000L, ConfirmationReason.USER_ALWAYS_ASK, "需确认", "「旧标题」")
+            updateReq.action.review(
+                zone,
+                2_000_000L,
+                ConfirmationReason.USER_ALWAYS_ASK,
+                "需确认",
+                "「旧标题」",
+                resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
+            )
         assertTrue(updateReview.details.contains("旧标题"))
         assertTrue(updateReview.details.contains("交周报"))
         assertTrue(updateReview.details.contains("清除"))
@@ -901,7 +908,15 @@ class MobileV2FencingAndCacheBatch3B2bTest {
                         JSONArray().put(JSONObject().put("metric", "water").put("value", 500).put("food", "矿泉水")),
                     ),
             ).toMobileTask().parseScopedAction(tue, zone)!!
-        val healthReview = healthReq.action.review(zone, 2_000_000L, ConfirmationReason.USER_ALWAYS_ASK, "需确认", null)
+        val healthReview =
+            healthReq.action.review(
+                zone,
+                2_000_000L,
+                ConfirmationReason.USER_ALWAYS_ASK,
+                "需确认",
+                null,
+                resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
+            )
         assertTrue(healthReview.details.contains("500.0 ml"))
         assertTrue(healthReview.details.contains("矿泉水"))
 
@@ -2934,7 +2949,12 @@ class MobileV2FencingAndCacheBatch3B2bTest {
                 )
             val conOutcome = dispatcher.executeWithDecision(conReq, screenUnlocked = true, inForeground = true)
             assertTrue(conOutcome is MobileDispatchOutcome.NeedsConfirmation)
-            val conEnriched = dispatcher.enrichConfirmationReview(conReq, (conOutcome as MobileDispatchOutcome.NeedsConfirmation).decision)
+            val conEnriched =
+                dispatcher.enrichConfirmationReview(
+                    conReq,
+                    (conOutcome as MobileDispatchOutcome.NeedsConfirmation).decision,
+                    resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
+                )
             val conDetails = conEnriched.review?.details.orEmpty()
             assertTrue(conDetails.contains("最多 5 人，姓名、电话和邮箱"))
             assertFalse(conDetails.contains("请求省略 fields"))
@@ -2955,6 +2975,7 @@ class MobileV2FencingAndCacheBatch3B2bTest {
                 dispatcher.enrichConfirmationReview(
                     alarmReq,
                     (alarmOutcome as MobileDispatchOutcome.NeedsConfirmation).decision,
+                    resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
                 )
             assertTrue(
                 alarmEnriched.review
@@ -2967,7 +2988,14 @@ class MobileV2FencingAndCacheBatch3B2bTest {
             val flowReview =
                 MobileScopedAction
                     .ContactsSearch(query = "Alice", limit = 5, fields = setOf("phone", "email"))
-                    .review(ZoneId.of("UTC"), 8_000_000L, ConfirmationReason.USER_ALWAYS_ASK, "需确认", null)
+                    .review(
+                        ZoneId.of("UTC"),
+                        8_000_000L,
+                        ConfirmationReason.USER_ALWAYS_ASK,
+                        "需确认",
+                        null,
+                        resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
+                    )
             assertTrue(flowReview.details.contains("最多 5 人，姓名、电话和邮箱"))
             assertFalse(flowReview.details.contains("phone"))
             assertFalse(flowReview.details.contains("email"))
@@ -3018,6 +3046,7 @@ class MobileV2FencingAndCacheBatch3B2bTest {
                     cancelReq,
                     MobileGrantDecision.RequireConfirmation(ConfirmationReason.USER_ALWAYS_ASK, null, "需确认"),
                     zone = ZoneId.of("Asia/Shanghai"),
+                    resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
                 )
             val cancelDetails = cancelEnriched.review?.details.orEmpty()
             assertTrue(cancelDetails.contains("15:00"))
@@ -3931,7 +3960,12 @@ class MobileV2FencingAndCacheBatch3B2bTest {
                     screenUnlocked = true,
                     inForeground = true,
                 ) as MobileDispatchOutcome.NeedsConfirmation
-            val enriched = dispatcher.enrichConfirmationReview(req, ask.decision)
+            val enriched =
+                dispatcher.enrichConfirmationReview(
+                    req,
+                    ask.decision,
+                    resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
+                )
             val details = enriched.review?.details.orEmpty()
             assertTrue("Expected Chinese health labels in '$details'", details.contains("睡眠") && details.contains("步数"))
             assertEquals(setOf("sleep", "steps"), ask.confirmedPlan?.confirmedHealthMetrics)
@@ -3944,7 +3978,14 @@ class MobileV2FencingAndCacheBatch3B2bTest {
                         Instant.parse("2026-12-29T00:00:00Z"),
                         setOf("steps", "sleep"),
                         null,
-                    ).review(ZoneId.of("UTC"), 11_035_000L, ConfirmationReason.USER_ALWAYS_ASK, "需确认", null)
+                    ).review(
+                        ZoneId.of("UTC"),
+                        11_035_000L,
+                        ConfirmationReason.USER_ALWAYS_ASK,
+                        "需确认",
+                        null,
+                        resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
+                    )
             assertTrue(directReview.details.contains("步数、睡眠"))
 
             // Expanding grant to include heart_rate before execution must NOT expand beyond previewed {sleep, steps}!

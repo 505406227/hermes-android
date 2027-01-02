@@ -291,7 +291,14 @@ class V4AutonomousAcceptanceTest {
                 is MobileDispatchOutcome.NeedsConfirmation -> {
                     promptCount.incrementAndGet()
                     val review =
-                        dispatcher.enrichConfirmationReview(req, out.decision, zone, out.confirmedPlan).review
+                        dispatcher
+                            .enrichConfirmationReview(
+                                req,
+                                out.decision,
+                                zone,
+                                out.confirmedPlan,
+                                resources = TestXmlResources.resourcesFor(HermesLocale.ZH_CN),
+                            ).review
                             ?: MobileActionReview(out.decision.detail, out.decision.detail, 0L, out.decision.reason)
                     if (!onPrompt(review)) {
                         JSONObject().put("status", "unavailable").put("error", out.decision.detail)

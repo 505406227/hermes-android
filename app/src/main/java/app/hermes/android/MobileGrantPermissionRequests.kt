@@ -143,6 +143,7 @@ internal data class MobileGrantOsPermissionSnapshot(
 internal fun missingWritableFolderLabels(
     fileRoots: Set<String>,
     persistedReadWriteUris: Set<String>?,
+    resources: Resources,
 ): List<String> {
     if (fileRoots.isEmpty()) return emptyList()
     val roots = fileRoots.sorted()
@@ -152,15 +153,18 @@ internal fun missingWritableFolderLabels(
         } else {
             roots.filterNot { it in persistedReadWriteUris }
         }
-    return missing.map(::formatSafFolderLabel).distinct()
+    return missing.map { formatSafFolderLabel(it, resources) }.distinct()
 }
 
-internal fun formatSafFolderLabel(raw: String): String {
+internal fun formatSafFolderLabel(
+    raw: String,
+    resources: Resources,
+): String {
     val decoded =
         runCatching { URLDecoder.decode(raw, StandardCharsets.UTF_8.name()) }
             .getOrDefault(raw)
             .trim()
-    if (decoded.isEmpty()) return "授权文件夹"
+    if (decoded.isEmpty()) return resources.getString(R.string.grants_folder_authorized_default)
     val afterTree =
         if (decoded.contains("/tree/")) {
             decoded.substringAfterLast("/tree/").substringBefore("/document/")
@@ -168,7 +172,7 @@ internal fun formatSafFolderLabel(raw: String): String {
             decoded
         }
     if (afterTree.equals("primary:", ignoreCase = true) || afterTree.equals("primary", ignoreCase = true)) {
-        return "内部存储"
+        return resources.getString(R.string.grants_folder_internal_storage)
     }
     val afterColon = afterTree.substringAfterLast(':').trim('/', ' ')
     val candidate =
@@ -178,8 +182,8 @@ internal fun formatSafFolderLabel(raw: String): String {
             else -> afterTree
         }.trim()
     return when {
-        candidate.isEmpty() -> "授权文件夹"
-        candidate.equals("primary", ignoreCase = true) -> "内部存储"
+        candidate.isEmpty() -> resources.getString(R.string.grants_folder_authorized_default)
+        candidate.equals("primary", ignoreCase = true) -> resources.getString(R.string.grants_folder_internal_storage)
         else -> candidate
     }
 }
@@ -376,55 +380,6 @@ internal fun rememberHealthSourceSnapshot(
     }
     return snapshot.copy(localHealthSources = sources)
 }
-
-internal fun contactFieldLabelZh(field: String): String =
-    when (field.trim().lowercase()) {
-        "phone" -> "电话"
-        "email" -> "邮箱"
-        "birthday" -> "生日"
-        "address" -> "地址"
-        else -> field
-    }
-
-internal fun healthMetricLabelZh(metric: String): String =
-    when (metric.trim().lowercase()) {
-        "steps" -> "步数"
-        "walking_running_distance" -> "步行/跑步距离"
-        "cycling_distance" -> "骑行距离"
-        "flights_climbed" -> "已爬楼层"
-        "active_energy" -> "活动能量"
-        "resting_energy" -> "静息能量"
-        "exercise_minutes" -> "锻炼时长"
-        "stand_minutes" -> "站立分钟"
-        "heart_rate" -> "心率"
-        "resting_heart_rate" -> "静息心率"
-        "walking_heart_rate" -> "步行心率"
-        "heart_rate_variability" -> "心率变异性 (HRV)"
-        "vo2_max" -> "最大摄氧量"
-        "respiratory_rate" -> "呼吸频率"
-        "blood_oxygen" -> "血氧饱和度"
-        "blood_pressure" -> "血压"
-        "blood_glucose" -> "血糖"
-        "wrist_temperature" -> "手腕皮肤温度"
-        "weight" -> "体重"
-        "body_fat" -> "体脂率"
-        "lean_body_mass" -> "去脂体重"
-        "body_mass_index" -> "身体质量指数 (BMI)"
-        "height" -> "身高"
-        "sleep" -> "睡眠"
-        "mindful_minutes" -> "正念冥想"
-        "workouts" -> "运动记录"
-        "dietary_energy" -> "膳食热量"
-        "protein" -> "蛋白质"
-        "carbohydrates" -> "碳水化合物"
-        "fat" -> "脂肪"
-        "sugar" -> "糖分"
-        "fiber" -> "膳食纤维"
-        "sodium" -> "钠"
-        "caffeine" -> "咖啡因"
-        "water" -> "饮水量"
-        else -> metric
-    }
 
 internal fun evaluateCapabilityPermissionItems(
     capability: MobileCapability,
@@ -1889,7 +1844,7 @@ internal fun rememberMobileGrantPermissionController(
                     ?.origin
                     ?.toString()
                     ?.removeSuffix("/")
-            val label = formatSafFolderLabel(uri.toString())
+            val label = formatSafFolderLabel(uri.toString(), localizedRes)
             if (!persistOnPick) {
                 val flagsReadWrite =
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION

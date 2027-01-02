@@ -3691,6 +3691,8 @@ internal fun SidebarSessionRow(
                 horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.Start),
             ) {
                 if (swipePolicy.showArchive) {
+                    val archiveIssueLabel = swipePolicy.shelfIssue?.let { stringResource(it.labelRes) }
+                    val archiveIssueReason = swipePolicy.shelfIssue?.let { stringResource(it.reasonRes) }
                     Box(
                         modifier =
                             Modifier
@@ -3701,7 +3703,7 @@ internal fun SidebarSessionRow(
                                 .clickable(enabled = swipePolicy.canArchive, role = Role.Button) { performArchiveAction() }
                                 .semantics {
                                     contentDescription =
-                                        listOfNotNull(swipePolicy.archiveLabel, swipePolicy.shelfIssue?.reason)
+                                        listOfNotNull(swipePolicy.archiveLabel, archiveIssueReason)
                                             .joinToString("，")
                                 },
                         contentAlignment = Alignment.Center,
@@ -3716,7 +3718,7 @@ internal fun SidebarSessionRow(
                                 tint = if (swipePolicy.canArchive) scheme.onSurface else scheme.onSurfaceVariant,
                             )
                             Text(
-                                text = swipePolicy.shelfIssue?.label ?: if (isArchived) "还原" else "归档",
+                                text = archiveIssueLabel ?: if (isArchived) "还原" else "归档",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = scheme.onSurface,

@@ -461,4 +461,14 @@
     <plurals name="grants_readiness_missing_multiple">
         <item quantity="other">권한 %1$d개 누락</item>
     </plurals>
+
+    <!-- Contact search summary, health summary fallback, and SAF folder placeholders -->
+    <string name="grants_contact_field_name">이름</string>
+    <string name="grants_list_pair_and">%1$s 및 %2$s</string>
+    <plurals name="grants_contact_search_summary">
+        <item quantity="other">최대 %1$d명, %2$s</item>
+    </plurals>
+    <string name="grants_health_metrics_current_allowed">현재 허용된 지표</string>
+    <string name="grants_folder_internal_storage">내부 저장소</string>
+    <string name="grants_folder_authorized_default">허용된 폴더</string>
 </resources>

@@ -48,6 +48,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
@@ -318,7 +319,7 @@ internal fun MessageList(
                     if (pin != null) action(if (row.pinned) "取消置顶" else "置顶", R.drawable.ic_pin, pin)
                     if (shelfIssue != null && !row.archived) {
                         ContextActionItem(
-                            (if (row.pinned) "取消置顶" else "置顶") + " · ${shelfIssue.label}",
+                            (if (row.pinned) "取消置顶" else "置顶") + " · ${stringResource(shelfIssue.labelRes)}",
                             R.drawable.ic_pin,
                             enabled = false,
                         ) {}
@@ -347,7 +348,7 @@ internal fun MessageList(
                     if (archive != null) action(if (row.archived) "恢复" else "归档", R.drawable.ic_archive, archive)
                     if (shelfIssue != null) {
                         ContextActionItem(
-                            (if (row.archived) "恢复" else "归档") + " · ${shelfIssue.label}",
+                            (if (row.archived) "恢复" else "归档") + " · ${stringResource(shelfIssue.labelRes)}",
                             R.drawable.ic_archive,
                             enabled = false,
                         ) {}
@@ -435,6 +436,8 @@ private fun SwipeConversation(
                         archive()
                     }
                 } else if (shelfIssue != null) {
+                    val shelfIssueLabel = stringResource(shelfIssue.labelRes)
+                    val shelfIssueReason = stringResource(shelfIssue.reasonRes)
                     Column(
                         Modifier
                             .size(width, height)
@@ -443,13 +446,13 @@ private fun SwipeConversation(
                             .background(colors.surfaceContainerHigh)
                             .semantics {
                                 disabled()
-                                contentDescription = "$archiveLabel，${shelfIssue.reason}"
+                                contentDescription = "$archiveLabel，$shelfIssueReason"
                             },
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
                         Text(archiveLabel, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                        Text(shelfIssue.label, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                        Text(shelfIssueLabel, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                     }
                 }
                 if (delete != null) {

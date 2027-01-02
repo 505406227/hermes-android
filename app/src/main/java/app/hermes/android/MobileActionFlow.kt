@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.res.Resources
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -79,11 +80,14 @@ internal sealed interface MobileAction {
  * reminders, recurring alarms, timers, location, contacts, health, and file operations
  * without artificial 5-key, 31-day, or 86400s client caps.
  */
-internal fun formatContactSearchSummaryZh(
+internal fun formatContactSearchSummary(
     limit: Int,
     requestedFields: Set<String>,
+    locale: HermesLocale,
+    resources: Resources,
     grantFields: Set<String>? = null,
 ): String {
+    val labels = MobileGrantPolicyLabels(locale, resources)
     val rawExtras =
         when {
             requestedFields.isNotEmpty() -> requestedFields
@@ -101,16 +105,21 @@ internal fun formatContactSearchSummaryZh(
                     val idx = extraOrder.indexOf(field)
                     if (idx >= 0) idx else extraOrder.size
                 }, { it }),
-            ).map(::contactFieldLabelZh)
+            ).map { field -> labels.contactFieldLabel(field) }
             .distinct()
-    val fields = listOf("姓名") + extraLabels
+    val fields = listOf(resources.getString(R.string.grants_contact_field_name)) + extraLabels
     val fieldSummary =
         when (fields.size) {
             1 -> fields.single()
-            2 -> "${fields[0]}和${fields[1]}"
-            else -> fields.dropLast(1).joinToString("、") + "和" + fields.last()
+            2 -> resources.getString(R.string.grants_list_pair_and, fields[0], fields[1])
+            else ->
+                resources.getString(
+                    R.string.grants_list_pair_and,
+                    fields.dropLast(1).joinToString(labels.listSeparator),
+                    fields.last(),
+                )
         }
-    return "最多 $limit 人，$fieldSummary"
+    return resources.getQuantityString(R.plurals.grants_contact_search_summary, limit, limit, fieldSummary)
 }
 
 internal fun formatWeekdaysZh(weekdays: Collection<String>): List<String> {
@@ -1054,6 +1063,8 @@ internal fun MobileScopedAction.review(
     reasonDetail: String,
     existing: String?,
     existingWeekdays: List<String> = emptyList(),
+    locale: HermesLocale = HermesLocale.ZH_CN,
+    resources: Resources,
 ): MobileActionReview {
     val fmt = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss XXX").withZone(zone)
 
@@ -1144,7 +1155,9 @@ internal fun MobileScopedAction.review(
         is MobileScopedAction.LocationRead ->
             MobileActionReview("共享当前位置？", "$header\n精度 · ${requestedPrecision?.label ?: "按授权精度"}", deadline, reason)
         is MobileScopedAction.ContactsSearch -> {
-            val summary = existing?.takeIf { it.isNotBlank() } ?: formatContactSearchSummaryZh(limit, fields)
+            val summary =
+                existing?.takeIf { it.isNotBlank() }
+                    ?: formatContactSearchSummary(limit, fields, locale, resources)
             MobileActionReview(
                 "查询联系人？",
                 "$header\n关键词 · $query\n返回范围 · $summary",
@@ -1156,7 +1169,10 @@ internal fun MobileScopedAction.review(
             MobileActionReview(
                 "读取健康数据？",
                 "$header\n范围 · ${display(start)} 至 ${display(end)}\n" +
-                    "指标 · ${existing?.takeIf { it.isNotBlank() } ?: formatHealthMetricsSummaryZh(metrics)}",
+                    "指标 · ${
+                        existing?.takeIf { it.isNotBlank() }
+                            ?: formatHealthMetricsSummary(metrics, locale, resources)
+                    }",
                 deadline,
                 reason,
             )
