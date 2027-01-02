@@ -865,9 +865,8 @@ internal class LoopbackTicketGatekeeper(
     private fun isValidWebSocketKey(key: String): Boolean = runCatching { Base64.getDecoder().decode(key).size == 16 }.getOrDefault(false)
 
     private fun isValidHeaderName(name: String): Boolean {
-        return name.isNotEmpty() &&
-            name.length <= 128 &&
-            name.all { ch -> ch.code in 33..126 && ch != ':' }
+        if (name.isEmpty() || name.length > 128) return false
+        return name.all { ch -> ch.code in 33..126 && ch != ':' }
     }
 
     private fun isValidHeaderValue(value: String): Boolean = value.none { ch -> (ch.code < 32 && ch != '\t') || ch.code == 127 }
