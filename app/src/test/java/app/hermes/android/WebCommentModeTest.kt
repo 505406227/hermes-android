@@ -92,7 +92,13 @@ class WebCommentModeTest {
         store.startDraft(scope, elementDraft("footer>a", tag = "a", text = "Docs", note = "Fix link color"))
         val p3 = store.saveDraft(scope)!!
 
-        assertEquals(listOf(1, 2, 3), store.stateFor(scope).stack.pins.map { it.number })
+        assertEquals(
+            listOf(1, 2, 3),
+            store
+                .stateFor(scope)
+                .stack.pins
+                .map { it.number },
+        )
         assertEquals(4, store.stateFor(scope).stack.nextNumber)
 
         // Delete pin #2 — pins #1 and #3 MUST retain their exact numbers!
@@ -105,14 +111,26 @@ class WebCommentModeTest {
         store.startDraft(scope, elementDraft("main>button.cta", tag = "button", text = "Buy", note = "Round corners"))
         val p4 = store.saveDraft(scope)!!
         assertEquals(4, p4.number)
-        assertEquals(listOf(1, 3, 4), store.stateFor(scope).stack.pins.map { it.number })
+        assertEquals(
+            listOf(1, 3, 4),
+            store
+                .stateFor(scope)
+                .stack.pins
+                .map { it.number },
+        )
 
         // Editing pin #3 preserves its number #3
         store.beginEditPin(scope, p3.id)
         val updatedP3 = store.saveDraft(scope, noteOverride = "Use accent color for footer link")!!
         assertEquals(3, updatedP3.number)
         assertEquals("Use accent color for footer link", updatedP3.note)
-        assertEquals(listOf(1, 3, 4), store.stateFor(scope).stack.pins.map { it.number })
+        assertEquals(
+            listOf(1, 3, 4),
+            store
+                .stateFor(scope)
+                .stack.pins
+                .map { it.number },
+        )
 
         // Flushing pins to composer clears active pins while keeping nextNumber monotonic
         var handedOff: WebCommentHandoffPayload? = null
@@ -125,7 +143,12 @@ class WebCommentModeTest {
         assertNotNull(result)
         assertFalse(result!!.autoSent)
         assertEquals(listOf(1, 3, 4), handedOff!!.attachments.map { it.pinNumber })
-        assertTrue(store.stateFor(scope).stack.pins.isEmpty())
+        assertTrue(
+            store
+                .stateFor(scope)
+                .stack.pins
+                .isEmpty(),
+        )
         assertEquals(5, store.stateFor(scope).stack.nextNumber)
 
         // New pin after flush gets #5
@@ -423,9 +446,14 @@ MIIEowIBAAKCAQEA
                         .put("scrollX", 0.0)
                         .put("scrollY", 50.0)
                         .put("devicePixelRatio", 3.0),
-                )
-                .put("rect", JSONObject().put("x", 20.0).put("y", 40.0).put("width", 200.0).put("height", 50.0))
-                .put(
+                ).put(
+                    "rect",
+                    JSONObject()
+                        .put("x", 20.0)
+                        .put("y", 40.0)
+                        .put("width", 200.0)
+                        .put("height", 50.0),
+                ).put(
                     "identity",
                     JSONObject()
                         .put("tag", "input")
@@ -454,7 +482,14 @@ MIIEowIBAAKCAQEA
                     JSONArray().put(
                         JSONObject()
                             .put("number", 3)
-                            .put("rect", JSONObject().put("x", 10.0).put("y", 25.0).put("width", 100.0).put("height", 40.0)),
+                            .put(
+                                "rect",
+                                JSONObject()
+                                    .put("x", 10.0)
+                                    .put("y", 25.0)
+                                    .put("width", 100.0)
+                                    .put("height", 40.0),
+                            ),
                     ),
                 )
         val repo = WebCommentBridgeProtocol.decodeEvent(repoJson) as WebCommentBridgeEvent.Reposition
@@ -664,9 +699,23 @@ MIIEowIBAAKCAQEA
         hostStore.saveDraft(botBetaSess1.scope)
 
         assertEquals(1, hostStore.pinCount(botAlphaSess1.scope))
-        assertEquals("Alpha S1", hostStore.stateFor(botAlphaSess1.scope).stack.pins.single().note)
+        assertEquals(
+            "Alpha S1",
+            hostStore
+                .stateFor(botAlphaSess1.scope)
+                .stack.pins
+                .single()
+                .note,
+        )
         assertEquals(1, hostStore.pinCount(botBetaSess1.scope))
-        assertEquals("Beta S1", hostStore.stateFor(botBetaSess1.scope).stack.pins.single().note)
+        assertEquals(
+            "Beta S1",
+            hostStore
+                .stateFor(botBetaSess1.scope)
+                .stack.pins
+                .single()
+                .note,
+        )
         assertEquals(0, hostStore.pinCount(botAlphaSess2.scope))
         assertEquals(0, fallback.pinCount(botAlphaSess1.scope))
 
