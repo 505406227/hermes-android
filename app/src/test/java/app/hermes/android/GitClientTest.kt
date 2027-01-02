@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import okhttp3.Dns
 import okhttp3.OkHttpClient
@@ -761,5 +763,363 @@ class GitClientTest {
                 assertFalse(readErr.maybeAccepted)
                 assertEquals("45", readErr.retryAfterHeader)
             }
+        }
+
+    @Test
+    fun gitTurnBaselineStoreEnforcesMonotonicityAliasesIsolationLruAndClearScopes() {
+        val store = GitTurnBaselineStore()
+        val ownerA =
+            TaskOwner(
+                server = "https://hermes.example",
+                account = "acct-a",
+                login = 1,
+                authentication = 10L,
+                profile = "dev",
+                grant = 5L,
+                profileEpoch = 0L to 0L,
+            )
+        val ownerAKey = gitTurnOwnerKey(ownerA)
+        assertEquals(
+            taskKey(
+                ownerA.server,
+                ownerA.account,
+                ownerA.login.toString(),
+                ownerA.authentication.toString(),
+                ownerA.profile,
+                ownerA.grant.toString(),
+            ),
+            ownerAKey,
+        )
+        val ownerBKey = gitTurnOwnerKey(ownerA.copy(profile = "ops"))
+        val ownerCKey = gitTurnOwnerKey(ownerA.copy(account = "acct-b"))
+        val ownerDKey = gitTurnOwnerKey(ownerA.copy(login = 2))
+        val ownerEKey = gitTurnOwnerKey(ownerA.copy(authentication = 11L))
+        val ownerFKey = gitTurnOwnerKey(ownerA.copy(grant = 6L))
+        assertEquals(6, setOf(ownerAKey, ownerBKey, ownerCKey, ownerDKey, ownerEKey, ownerFKey).size)
+
+        fun snap(
+            repo: String,
+            sha: String,
+            capturedAtMs: Long,
+            turnStartedAt: Long? = capturedAtMs,
+            ownerKey: String = ownerAKey,
+        ) = GitTurnSnapshot(
+            baseSha = sha,
+            capturedAtMs = capturedAtMs,
+            preTurnFiles = emptyMap(),
+            repoPath = repo,
+            ownerKey = ownerKey,
+            turnStartedAt = turnStartedAt,
+        )
+
+        // Invalid keys and conflicting owner snapshots are ignored.
+        store.record("", "s1", null, snap("/repo", "bad0", 1_000L), profile = "dev")
+        store.record(ownerAKey, "", null, snap("/repo", "bad1", 1_000L), profile = "dev")
+        store.record(ownerAKey, "s1", null, snap("/", "bad2", 1_000L), profile = "dev")
+        store.record(ownerAKey, "s1", null, snap("C:\\", "bad3", 1_000L), profile = "dev")
+        store.record(ownerAKey, "s1", null, snap("/repo/../other", "bad4", 1_000L), profile = "dev")
+        store.record(ownerAKey, "s1", null, snap("/repo", "bad5", 1_000L, ownerKey = ownerBKey), profile = "dev")
+        assertNull(store.latestFor(ownerAKey, "s1", null, "/repo"))
+
+        // Monotonic guard: newer turn wins over older turn and older capture at same turn timestamp.
+        store.record(ownerAKey, "s1", null, snap("C:\\repos\\demo\\", "sha-new", 2_000L, turnStartedAt = 2_000L), profile = "dev")
+        store.record(ownerAKey, "s1", "sid-old", snap("C:/repos/demo", "sha-old", 1_500L, turnStartedAt = 1_500L), profile = "dev")
+        store.record(ownerAKey, "s1", null, snap("C:/repos/demo", "sha-stale-cap", 1_900L, turnStartedAt = 2_000L), profile = "dev")
+        assertEquals("sha-new", store.latestFor(ownerAKey, "s1", null, "C:/repos/demo")?.baseSha)
+        assertNull(store.latestFor(ownerAKey, "s-other", "sid-old", "C:/repos/demo"))
+
+        // bindSessionId attaches alias strictly to matching (ownerKey, sessionKey).
+        store.bindSessionId(ownerAKey, "s1", "sid-1")
+        assertEquals("sha-new", store.latestFor(ownerAKey, "s-reopened", "sid-1", "C:\\repos\\demo\\")?.baseSha)
+
+        // Strict isolation across owner, profile, session, and repo.
+        assertNull(store.latestFor(ownerBKey, "s1", "sid-1", "C:/repos/demo"))
+        assertNull(store.latestFor(ownerCKey, "s1", "sid-1", "C:/repos/demo"))
+        assertNull(store.latestFor(ownerAKey, "s2", "sid-2", "C:/repos/demo"))
+        assertNull(store.latestFor(ownerAKey, "s1", "sid-1", "C:/repos/demo2"))
+
+        // Newer turn on same (ownerKey, sessionKey, repo) keeps existing sessionId alias.
+        store.record(ownerAKey, "s1", null, snap("C:/repos/demo", "sha-newer", 3_000L, turnStartedAt = 3_000L), profile = "dev")
+        assertEquals("sha-newer", store.latestFor(ownerAKey, "s-reopened", "sid-1", "C:/repos/demo")?.baseSha)
+
+        // Clear scopes.
+        store.record(ownerAKey, "s-keep", null, snap("/repos/a", "keep-a", 1_000L), profile = "dev")
+        store.record(ownerBKey, "s-ops", null, snap("/repos/a", "ops-a", 1_000L), profile = "ops")
+        store.clearForSessionKeys(setOf("s1"))
+        assertNull(store.latestFor(ownerAKey, "s1", "sid-1", "C:/repos/demo"))
+        assertEquals("keep-a", store.latestFor(ownerAKey, "s-keep", null, "/repos/a")?.baseSha)
+        store.clearForOwner(ownerBKey)
+        assertNull(store.latestFor(ownerBKey, "s-ops", null, "/repos/a"))
+        store.record(ownerBKey, "s-ops2", null, snap("/repos/a", "ops-a2", 1_000L), profile = "ops")
+        store.clearForProfile("ops")
+        assertNull(store.latestFor(ownerBKey, "s-ops2", null, "/repos/a"))
+        assertEquals("keep-a", store.latestFor(ownerAKey, "s-keep", null, "/repos/a")?.baseSha)
+        store.clearAll()
+        assertNull(store.latestFor(ownerAKey, "s-keep", null, "/repos/a"))
+
+        // LRU eviction at 32 entries: touching s0 promotes it so s1 is evicted on entry #32.
+        repeat(MAX_GIT_TURN_BASELINE_ENTRIES) { idx ->
+            store.record(ownerAKey, "s-$idx", null, snap("/repos/lru", "sha-$idx", idx.toLong() + 1L), profile = "dev")
+        }
+        assertEquals("sha-0", store.latestFor(ownerAKey, "s-0", null, "/repos/lru")?.baseSha)
+        store.record(ownerAKey, "s-32", null, snap("/repos/lru", "sha-32", 100L), profile = "dev")
+        assertEquals("sha-0", store.latestFor(ownerAKey, "s-0", null, "/repos/lru")?.baseSha)
+        assertNull(store.latestFor(ownerAKey, "s-1", null, "/repos/lru"))
+        assertEquals("sha-32", store.latestFor(ownerAKey, "s-32", null, "/repos/lru")?.baseSha)
+    }
+
+    @Test
+    fun resolveAgentTouchedRepoRelativePathsFiltersPrefixTraversalAndTimestamps() {
+        val capturedAtMs = 10_000L
+        val unixTouched =
+            resolveAgentTouchedRepoRelativePaths(
+                repoPath = "/repo/",
+                artifactPaths =
+                    listOf(
+                        "/repo/src/Agent.kt" to 10_500L,
+                        "/repo/./docs/Note.md" to 9_000L, // exact -1_000ms boundary accepted
+                        "/repo/old/Stale.kt" to 8_999L, // older than -1_000ms rejected
+                        "/repo2/Sibling.kt" to 10_500L, // sibling prefix rejected
+                        "/repo/src/../escape.kt" to 10_500L, // parent traversal rejected
+                        "/repo/dir/" to 10_500L, // directory rejected
+                        "/repo/" to 10_500L,
+                    ),
+                capturedAtMs = capturedAtMs,
+            )
+        assertEquals(setOf("src/Agent.kt", "docs/Note.md"), unixTouched)
+
+        val windowsTouched =
+            resolveAgentTouchedRepoRelativePaths(
+                repoPath = "C:\\Repos\\Demo\\",
+                artifactPaths =
+                    listOf(
+                        "C:\\repos\\demo\\app\\Main.kt" to 10_100L,
+                        "c:/REPOS/DEMO/README.md" to 9_500L,
+                        "D:\\repos\\demo\\WrongDrive.kt" to 10_100L,
+                        "C:\\repos\\demo2\\Sibling.kt" to 10_100L,
+                        "C:\\repos\\demo\\..\\secret.txt" to 10_100L,
+                    ),
+                capturedAtMs = capturedAtMs,
+            )
+        assertEquals(setOf("app/Main.kt", "README.md"), windowsTouched)
+
+        assertTrue(resolveAgentTouchedRepoRelativePaths("/", listOf("/a.kt" to 10_000L), 10_000L).isEmpty())
+        assertTrue(resolveAgentTouchedRepoRelativePaths("C:\\", listOf("C:\\a.kt" to 10_000L), 10_000L).isEmpty())
+        assertEquals(
+            setOf("a.kt"),
+            resolveAgentTouchedRepoRelativePaths("/repo", listOf("/repo/a.kt" to Long.MIN_VALUE), Long.MIN_VALUE),
+        )
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun gitReviewControllerUsesBaselineStoreForClientBaselineAndFallsBackWhenMissing() =
+        runTest {
+            val owner =
+                TaskOwner(
+                    server = "https://hermes.example",
+                    account = "acct-1",
+                    login = 1,
+                    authentication = 7L,
+                    profile = "dev",
+                    grant = 3L,
+                    profileEpoch = 0L to 0L,
+                )
+            val expectedOwnerKey = gitTurnOwnerKey(owner)
+            val repo = "/repos/demo"
+            val store = GitTurnBaselineStore()
+            val preTurn =
+                GitTurnSnapshot(
+                    baseSha = "base-sha",
+                    capturedAtMs = 5_000L,
+                    preTurnFiles =
+                        mapOf(
+                            "user_only.kt" to GitTurnFileBaseline("user_only.kt", added = 3, removed = 0, status = "M", staged = false),
+                            "mixed.kt" to GitTurnFileBaseline("mixed.kt", added = 2, removed = 0, status = "M", staged = false),
+                        ),
+                    repoPath = repo,
+                    ownerKey = expectedOwnerKey,
+                    sessionKey = "session-1",
+                    turnStartedAt = 5_000L,
+                    preTurnEntries =
+                        mapOf(
+                            gitTurnBaselineKey("user_only.kt", false) to
+                                GitTurnFileBaseline("user_only.kt", added = 3, removed = 0, status = "M", staged = false),
+                            gitTurnBaselineKey("mixed.kt", false) to
+                                GitTurnFileBaseline("mixed.kt", added = 2, removed = 0, status = "M", staged = false),
+                        ),
+                )
+            store.record(expectedOwnerKey, "session-1", "sid-1", preTurn, profile = "dev")
+
+            val postFiles =
+                listOf(
+                    GitReviewFile("user_only.kt", added = 3, removed = 0, status = "M", staged = false),
+                    GitReviewFile("mixed.kt", added = 2, removed = 0, status = "M", staged = false),
+                    GitReviewFile("agent_new.kt", added = 12, removed = 0, status = "?", staged = false),
+                )
+            var serverLastTurn = GitReviewFileList(files = emptyList(), base = null)
+            val gateway =
+                object : GitReviewGateway {
+                    override suspend fun getDefaultWorkspace(profile: String?) = GitWorkspaceDefault(repo, "main")
+
+                    override suspend fun discoverGitRoot(
+                        path: String,
+                        profile: String?,
+                    ) = repo
+
+                    override suspend fun getStatus(path: String) =
+                        GitRepoStatus("main", "main", false, 0, 0, 0, 2, 1, 0, 3, 17, 0, emptyList())
+
+                    override suspend fun revParse(
+                        path: String,
+                        ref: String?,
+                    ) = "head-sha"
+
+                    override suspend fun listReviewFiles(
+                        path: String,
+                        scope: GitReviewScope,
+                        base: String?,
+                    ) = when (scope) {
+                        GitReviewScope.LAST_TURN -> serverLastTurn
+                        else -> GitReviewFileList(files = postFiles, base = null)
+                    }
+
+                    override suspend fun getReviewDiff(
+                        path: String,
+                        file: String,
+                        scope: GitReviewScope,
+                        base: String?,
+                        staged: Boolean,
+                    ) = ""
+
+                    override suspend fun getCommitContext(path: String) = GitCommitContext("", "")
+
+                    override suspend fun listBranches(path: String) = emptyList<GitBranchInfo>()
+
+                    override suspend fun listBaseBranches(path: String) = emptyList<GitBaseBranchInfo>()
+
+                    override suspend fun listWorktrees(path: String) = emptyList<GitWorktreeEntry>()
+
+                    override suspend fun getShipInfo(path: String) = GitShipInfo(false, null)
+
+                    override suspend fun getGhAuthStatus(refresh: Boolean) = GitGhAuthStatus(false, false)
+
+                    override suspend fun listPrs(
+                        path: String,
+                        branches: List<String>,
+                        numbers: List<Int>,
+                    ) = GitPrListResult(false, emptyList())
+
+                    override suspend fun stage(
+                        path: String,
+                        file: String?,
+                    ) = false
+
+                    override suspend fun unstage(
+                        path: String,
+                        file: String?,
+                    ) = false
+
+                    override suspend fun revert(
+                        path: String,
+                        file: String?,
+                    ) = false
+
+                    override suspend fun commit(
+                        path: String,
+                        message: String,
+                        push: Boolean,
+                    ) = false
+
+                    override suspend fun push(path: String) = false
+
+                    override suspend fun createPr(path: String) = GitCreatedPr("")
+
+                    override suspend fun switchBranch(
+                        path: String,
+                        branch: String,
+                    ) = branch
+
+                    override suspend fun addWorktree(
+                        path: String,
+                        name: String?,
+                        branch: String?,
+                        base: String?,
+                        existingBranch: String?,
+                        ignoreDiskSpace: Boolean,
+                    ): GitWorktreeAddResult = GitWorktreeAddResult.Created(path, branch ?: "wt", path)
+
+                    override suspend fun removeWorktree(
+                        path: String,
+                        worktreePath: String,
+                        force: Boolean,
+                    ) = worktreePath
+                }
+
+            val access =
+                object : GitReviewAccess {
+                    override val serverLabel = "srv"
+                    override val profile = "dev"
+                    override val profileLabel = "Dev"
+                    override val ownerKey = expectedOwnerKey
+
+                    override fun isAuthorized() = true
+
+                    override fun onUnauthorized() = Unit
+                }
+
+            val matchedController =
+                GitReviewController(
+                    gateway = gateway,
+                    access = access,
+                    scope = this,
+                    baselineProvider = { repoPath ->
+                        val snap = store.latestFor(expectedOwnerKey, "session-1", "sid-1", repoPath)
+                        if (snap == null) {
+                            null
+                        } else {
+                            val touched =
+                                resolveAgentTouchedRepoRelativePaths(
+                                    repoPath = repoPath,
+                                    artifactPaths = listOf("$repoPath/mixed.kt" to 5_100L),
+                                    capturedAtMs = snap.capturedAtMs,
+                                )
+                            GitTurnBaselineInput(snapshot = snap, agentTouchedPaths = touched)
+                        }
+                    },
+                )
+            matchedController.initialLoad(repo)
+            advanceUntilIdle()
+            matchedController.selectScope(GitReviewScope.LAST_TURN)
+            advanceUntilIdle()
+            assertEquals(GitLastTurnState.CLIENT_BASELINE, matchedController.state.lastTurnState)
+            val byPath = matchedController.state.lastTurnClassified.associateBy { it.file.path }
+            assertEquals(GitEditOrigin.AGENT_TURN, byPath["agent_new.kt"]?.origin)
+            assertEquals(GitEditOrigin.MIXED_USER_AND_AGENT, byPath["mixed.kt"]?.origin)
+            assertEquals(GitEditOrigin.USER_PREEXISTING, byPath["user_only.kt"]?.origin)
+
+            // Cross-session lookup returns null -> UNAVAILABLE when server has no baseline.
+            val missingController =
+                GitReviewController(
+                    gateway = gateway,
+                    access = access,
+                    scope = this,
+                    baselineProvider = { repoPath ->
+                        store
+                            .latestFor(expectedOwnerKey, "other-session", "other-sid", repoPath)
+                            ?.let { GitTurnBaselineInput(snapshot = it) }
+                    },
+                )
+            missingController.initialLoad(repo)
+            advanceUntilIdle()
+            missingController.selectScope(GitReviewScope.LAST_TURN)
+            advanceUntilIdle()
+            assertEquals(GitLastTurnState.UNAVAILABLE, missingController.state.lastTurnState)
+
+            // When server returns a baseline commit, missing client baseline falls back to SERVER_BASELINE.
+            serverLastTurn = GitReviewFileList(files = postFiles.take(1), base = "srv123456")
+            missingController.refresh(manual = true)
+            advanceUntilIdle()
+            assertEquals(GitLastTurnState.SERVER_BASELINE, missingController.state.lastTurnState)
         }
 }

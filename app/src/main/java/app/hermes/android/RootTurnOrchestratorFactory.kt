@@ -37,6 +37,9 @@ internal fun createRootTurnOrchestrator(
     settlementPorts: (accessGuard: RetirableTurnAccessGuard, ownerIdentity: () -> String) -> TurnSettlementPorts,
     connectPorts: (ownerIdentity: () -> String) -> TurnConnectPorts,
     dispatchPorts: () -> TurnDispatchPorts,
+    onBeforeTurnDispatch: (
+        (session: SessionState, profile: String, turnStartedAt: Long, projectOpening: ProjectOpening?) -> Unit
+    )? = null,
 ): TurnOrchestrator {
     val accessGuard = RetirableTurnAccessGuard(state, state.authGeneration, initialPolicy)
     val ownerId = { accessGuard.dashboardAccount?.storage?.identity ?: accountKey }
@@ -45,7 +48,9 @@ internal fun createRootTurnOrchestrator(
         settlementPorts = settlementPorts(accessGuard, ownerId),
         connectPorts = connectPorts(ownerId),
         dispatchPorts = dispatchPorts(),
-    )
+    ).also { orchestrator ->
+        orchestrator.dispatch.onBeforeTurnDispatch = onBeforeTurnDispatch
+    }
 }
 
 /** Bundle of turn orchestration, cold-start restore, and hosted-group send runtime handles. */
@@ -256,6 +261,22 @@ private fun rememberRootTurnRuntimeImpl(
                         },
                         handle401 = { gen -> latestWorkspace.value.lifecycle.handle401(gen) },
                     )
+                },
+                onBeforeTurnDispatch = { session, profile, turnStartedAt, projectOpening ->
+                    val currentWorkspace = latestWorkspace.value
+                    val currentIdentity = latestIdentity.value
+                    val owner = currentWorkspace.taskAccess.owner(profile)
+                    if (owner != null && currentWorkspace.taskAccess.retains(owner)) {
+                        currentWorkspace.sprint.captureGitTurnBaselineAsync(
+                            session = session,
+                            ownerKey = gitTurnOwnerKey(owner),
+                            profile = profile,
+                            authGeneration = currentIdentity.state.authGeneration,
+                            turnStartedAt = turnStartedAt,
+                            owner = owner,
+                            projectOpening = projectOpening,
+                        )
+                    }
                 },
             )
         }
