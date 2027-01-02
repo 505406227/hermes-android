@@ -537,7 +537,7 @@ internal fun RootChatRecoveryActionsHost(
     onSwitchServer: () -> Unit,
 ) {
     val session = target.session
-    val capturedStoredSessionId = remember(target, recovery) { session.storedSessionId }
+    val capturedStoredSessionId = remember(session, recovery) { session.storedSessionId }
     val modelCommands = parity.sessionModelCommands
     ErrorRecoveryHost(
         controller = parity.errorRecoveryController,

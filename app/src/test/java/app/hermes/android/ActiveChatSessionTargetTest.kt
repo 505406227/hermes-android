@@ -883,6 +883,7 @@ class ActiveChatSessionTargetTest {
             refreshRoster(listOf("other"))
             assertFalse(localLoader.inspectSessionHistory(session))
             assertNoDismissWhenUninspectable(validTarget, validTicket, capturedStoredSessionId = originalStored)
+            assertEquals(REVOKED_BOT_HISTORY_ERROR, session.historyError)
             assertNull(session.historyRequest)
             assertFalse(session.historyRetrying)
 

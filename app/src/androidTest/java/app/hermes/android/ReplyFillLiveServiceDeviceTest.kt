@@ -6,21 +6,16 @@ import android.app.UiAutomation
 import android.content.ComponentName
 import android.content.Intent
 import android.content.SharedPreferences
-import android.graphics.Color
 import android.os.Bundle
+import android.os.Parcel
 import android.os.ParcelFileDescriptor
+import android.os.ResultReceiver
 import android.os.SystemClock
-import android.text.InputFilter
-import android.text.InputType
 import android.util.Log
-import android.view.Gravity
-import android.view.View
+import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Button
-import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.TextView
 import androidx.compose.runtime.MutableState
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.LargeTest
@@ -41,176 +36,31 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.lang.reflect.Field
 import java.util.UUID
-import kotlin.math.roundToInt
-
-/**
- * Zero-data, zero-network synthetic launcher target used exclusively by
- * [ReplyFillLiveServiceDeviceTest] to exercise live `ACTION_SET_TEXT` reply insertion through
- * [PhoneAssistService] without touching user or third-party applications.
- *
- * Registered after [LaunchReadinessSyntheticTargetActivity] in `app/src/androidTest/AndroidManifest.xml`
- * so `phoneAssistTargets(...).distinctBy { it.activityInfo.packageName }` continues resolving the
- * launch probe first for `app.hermes.android.debug.test`.
- */
-class ReplyFillSyntheticTargetActivity : Activity() {
-    private lateinit var normalField: EditText
-    private lateinit var passwordField: EditText
-    private lateinit var overflowField: EditText
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        if (intent?.getBooleanExtra(EXTRA_FINISH, false) == true) {
-            finishAndRemoveTask()
-            return
-        }
-        val root =
-            LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.TOP
-                setBackgroundColor(Color.WHITE)
-                setPadding(dp(16), dp(72), dp(16), dp(24))
-            }
-        root.addView(
-            TextView(this).apply {
-                text = LABEL
-                textSize = 18f
-                setTextColor(Color.BLACK)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-                setPadding(0, 0, 0, dp(12))
-            },
-        )
-        normalField =
-            buildField(
-                description = NORMAL_FIELD_DESC,
-                fieldInputType = InputType.TYPE_CLASS_TEXT,
-                fieldFilters = emptyArray(),
-            )
-        passwordField =
-            buildField(
-                description = PASSWORD_FIELD_DESC,
-                fieldInputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
-                fieldFilters = emptyArray(),
-            )
-        overflowField =
-            buildField(
-                description = OVERFLOW_FIELD_DESC,
-                fieldInputType = InputType.TYPE_CLASS_TEXT,
-                fieldFilters = arrayOf(InputFilter.LengthFilter(MAX_SHORT_LENGTH)),
-            )
-        addLabeledField(root, "Normal", normalField)
-        addLabeledField(root, "Password", passwordField)
-        addLabeledField(root, "Short (max $MAX_SHORT_LENGTH)", overflowField)
-        setContentView(root)
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        if (intent.getBooleanExtra(EXTRA_FINISH, false)) {
-            finishAndRemoveTask()
-        }
-    }
-
-    fun resetFields(
-        normal: String = "",
-        password: String = "",
-        overflow: String = "",
-    ) {
-        normalField.setText(normal)
-        passwordField.setText(password)
-        overflowField.setText(overflow)
-    }
-
-    fun focusNormal() {
-        focusField(normalField)
-    }
-
-    fun focusPassword() {
-        focusField(passwordField)
-    }
-
-    fun focusOverflow() {
-        focusField(overflowField)
-    }
-
-    fun normalText(): String = normalField.text?.toString().orEmpty()
-
-    fun passwordText(): String = passwordField.text?.toString().orEmpty()
-
-    fun overflowText(): String = overflowField.text?.toString().orEmpty()
-
-    private fun focusField(field: EditText) {
-        field.requestFocus()
-        field.setSelection(field.text?.length ?: 0)
-    }
-
-    private fun addLabeledField(
-        parent: LinearLayout,
-        title: String,
-        field: EditText,
-    ) {
-        parent.addView(
-            TextView(this).apply {
-                text = title
-                textSize = 14f
-                setTextColor(Color.DKGRAY)
-                setPadding(0, dp(8), 0, dp(2))
-            },
-        )
-        parent.addView(
-            field,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ),
-        )
-    }
-
-    private fun buildField(
-        description: String,
-        fieldInputType: Int,
-        fieldFilters: Array<InputFilter>,
-    ): EditText =
-        EditText(this).apply {
-            contentDescription = description
-            inputType = fieldInputType
-            filters = fieldFilters
-            isSaveEnabled = false
-            isFocusable = true
-            isFocusableInTouchMode = true
-            isEnabled = true
-            minimumHeight = dp(52)
-            setTextColor(Color.BLACK)
-            setBackgroundColor(Color.rgb(244, 244, 246))
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-        }
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
-
-    companion object {
-        const val LABEL = "Hermes Reply Fill Probe"
-        const val NORMAL_FIELD_DESC = "PH10 Normal Field"
-        const val PASSWORD_FIELD_DESC = "PH10 Password Field"
-        const val OVERFLOW_FIELD_DESC = "PH10 Short Field"
-        const val MAX_SHORT_LENGTH = 8
-        const val EXTRA_FINISH = "finish_reply_fill_probe"
-    }
-}
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Isolated API 34+ live [PhoneAssistService] verification for PH10 manual reply-fill invariants:
  * normal `ACTION_SET_TEXT` insertion, password refusal (`Private`), `maxLength` refusal (`TooLong`),
  * and pre-`beginInput` / pre-`applyTask` revocation refusal with clean overlay/task teardown.
  *
- * Note: Android instrumentation executes in the same UID/process as the target app even though
- * [ReplyFillSyntheticTargetActivity] is registered under the distinct `app.hermes.android.debug.test`
- * package. Third-party cross-process WebView and custom editor quirks therefore remain a real-device
- * smoke check.
+ * Drives [LaunchReadinessSyntheticTargetActivity] in `EXTRA_REPLY_FILL_MODE` over broadcast +
+ * [ResultReceiver] IPC because Android executes the test target APK (`app.hermes.android.debug.test`)
+ * in a separate package/UID from `app.hermes.android.debug`. Third-party WebView and custom editor
+ * quirks remain a real-device smoke check.
  */
 @LargeTest
 @RunWith(AndroidJUnit4::class)
 class ReplyFillLiveServiceDeviceTest {
+    private data class ProbeFields(
+        val normal: String,
+        val password: String,
+        val overflow: String,
+    )
+
     private val tag = "PH10ReplyFillLive"
     private val inst get() = InstrumentationRegistry.getInstrumentation()
     private val targetCtx get() = inst.targetContext
@@ -244,14 +94,12 @@ class ReplyFillLiveServiceDeviceTest {
             assertTrue(PhoneAssistPolicy(enabled = true, read = false, fill = true).save(syntheticPrefs))
 
             val sessions = DashboardSessions.get(targetCtx)
-            val stateField =
-                DashboardSessions::class.java.getDeclaredField("account\$delegate").apply { isAccessible = true }
 
             @Suppress("UNCHECKED_CAST")
-            val state = stateField.get(sessions) as MutableState<DashboardAccount?>
-            accountState = state
+            val state = DASHBOARD_ACCOUNT_FIELD.get(sessions) as MutableState<DashboardAccount?>
             inst.runOnMainSync {
                 previousAccount = state.value
+                accountState = state
                 state.value = syntheticAccount
                 service.finishSession()
             }
@@ -261,13 +109,13 @@ class ReplyFillLiveServiceDeviceTest {
                 targetCtx.packageName,
                 syntheticPkg,
             )
-            val component = ComponentName(syntheticPkg, ReplyFillSyntheticTargetActivity::class.java.name)
+            val component = ComponentName(syntheticPkg, LaunchReadinessSyntheticTargetActivity::class.java.name)
             val inLaunchers =
                 phoneAssistLaunchers(service, allowSelfApp = false, allowSystemUi = false).any {
                     it.activityInfo.packageName == syntheticPkg && it.activityInfo.name == component.className
                 }
             assertTrue("Expected $component to be visible in phoneAssistLaunchers", inLaunchers)
-            target = PhoneAssistTarget(component, ReplyFillSyntheticTargetActivity.LABEL)
+            target = PhoneAssistTarget(component, LaunchReadinessSyntheticTargetActivity.LABEL)
         } catch (t: Throwable) {
             tearDown()
             throw t
@@ -298,15 +146,17 @@ class ReplyFillLiveServiceDeviceTest {
     @Test
     fun normalFieldFilledViaLiveServiceOverlayAndActionSetText() {
         val reply = "PH10_LIVE_REPLY_OK"
-        withSyntheticTarget { activity ->
-            inst.runOnMainSync {
-                activity.resetFields(normal = "", password = "", overflow = "")
-                activity.focusNormal()
-            }
+        withSyntheticTarget {
+            configureProbe(
+                normal = "",
+                password = "",
+                overflow = "",
+                focus = LaunchReadinessSyntheticTargetActivity.FOCUS_NORMAL,
+            )
             awaitFocusedField(
-                description = ReplyFillSyntheticTargetActivity.NORMAL_FIELD_DESC,
+                description = LaunchReadinessSyntheticTargetActivity.NORMAL_FIELD_DESC,
             ) { node ->
-                node.contentDescription?.toString() == ReplyFillSyntheticTargetActivity.NORMAL_FIELD_DESC &&
+                node.contentDescription?.toString() == LaunchReadinessSyntheticTargetActivity.NORMAL_FIELD_DESC &&
                     !node.sensitive() &&
                     node.maxTextLength < 0 &&
                     node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT }
@@ -319,17 +169,19 @@ class ReplyFillLiveServiceDeviceTest {
                     fillPhoneAssistField(root, syntheticPkg, reply)
                 }
             assertEquals(PhoneAssistFillResult.Filled, directResult)
-            assertEquals(reply, readOnMain { activity.normalText() })
+            assertEquals(reply, queryProbeFields().normal)
 
-            // Phase B: prove full live PhoneAssistService.begin -> updateTarget -> overlay button -> applyTask path.
-            inst.runOnMainSync {
-                activity.resetFields(normal = "", password = "", overflow = "")
-                activity.focusNormal()
-            }
+            // Phase B: prove full live PhoneAssistService.begin -> overlay button -> applyTask path.
+            configureProbe(
+                normal = "",
+                password = "",
+                overflow = "",
+                focus = LaunchReadinessSyntheticTargetActivity.FOCUS_NORMAL,
+            )
             awaitFocusedField(
-                description = ReplyFillSyntheticTargetActivity.NORMAL_FIELD_DESC,
+                description = LaunchReadinessSyntheticTargetActivity.NORMAL_FIELD_DESC,
             ) { node ->
-                node.contentDescription?.toString() == ReplyFillSyntheticTargetActivity.NORMAL_FIELD_DESC &&
+                node.contentDescription?.toString() == LaunchReadinessSyntheticTargetActivity.NORMAL_FIELD_DESC &&
                     !node.sensitive() &&
                     node.maxTextLength < 0 &&
                     node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT }
@@ -341,7 +193,7 @@ class ReplyFillLiveServiceDeviceTest {
             val fillButton = awaitOverlayFillButton()
             inst.runOnMainSync { fillButton.performClick() }
 
-            assertEquals(reply, readOnMain { activity.normalText() })
+            assertEquals(reply, queryProbeFields().normal)
             assertNull("Accepted fill must finish PhoneAssistService task", currentTask())
             assertNull("Accepted fill must remove PhoneAssistOverlay", currentOverlay())
         }
@@ -351,15 +203,17 @@ class ReplyFillLiveServiceDeviceTest {
     fun passwordFieldRefusedAsPrivateAndUnchanged() {
         val initial = "keep-pw-1"
         val reply = "PH10_LIVE_REPLY_OK"
-        withSyntheticTarget { activity ->
-            inst.runOnMainSync {
-                activity.resetFields(normal = "", password = initial, overflow = "")
-                activity.focusPassword()
-            }
+        withSyntheticTarget {
+            configureProbe(
+                normal = "",
+                password = initial,
+                overflow = "",
+                focus = LaunchReadinessSyntheticTargetActivity.FOCUS_PASSWORD,
+            )
             awaitFocusedField(
-                description = ReplyFillSyntheticTargetActivity.PASSWORD_FIELD_DESC,
+                description = LaunchReadinessSyntheticTargetActivity.PASSWORD_FIELD_DESC,
             ) { node ->
-                node.contentDescription?.toString() == ReplyFillSyntheticTargetActivity.PASSWORD_FIELD_DESC &&
+                node.contentDescription?.toString() == LaunchReadinessSyntheticTargetActivity.PASSWORD_FIELD_DESC &&
                     node.sensitive()
             }
 
@@ -371,7 +225,7 @@ class ReplyFillLiveServiceDeviceTest {
                 }
             assertEquals(PhoneAssistFillResult.Private, directResult)
             assertFalse(requireNotNull(directResult).accepted)
-            assertEquals(initial, readOnMain { activity.passwordText() })
+            assertEquals(initial, queryProbeFields().password)
 
             // Phase B: live PhoneAssistService overlay fill keeps password unchanged and leaves task active.
             val source = createReplySource(reply = reply, serverId = 102L)
@@ -381,7 +235,7 @@ class ReplyFillLiveServiceDeviceTest {
             val fillButton = awaitOverlayFillButton()
             inst.runOnMainSync { fillButton.performClick() }
 
-            assertEquals(initial, readOnMain { activity.passwordText() })
+            assertEquals(initial, queryProbeFields().password)
             assertNotNull("Refused Private fill must keep session open so user can pick another field", currentTask())
             inst.runOnMainSync { service.finishSession() }
             assertNull(currentTask())
@@ -393,17 +247,19 @@ class ReplyFillLiveServiceDeviceTest {
     fun overflowFieldRefusedAsTooLongAndUnchanged() {
         val initial = "keep"
         val reply = "PH10_OVERFLOW_REPLY_12345"
-        withSyntheticTarget { activity ->
-            inst.runOnMainSync {
-                activity.resetFields(normal = "", password = "", overflow = initial)
-                activity.focusOverflow()
-            }
+        withSyntheticTarget {
+            configureProbe(
+                normal = "",
+                password = "",
+                overflow = initial,
+                focus = LaunchReadinessSyntheticTargetActivity.FOCUS_OVERFLOW,
+            )
             awaitFocusedField(
-                description = ReplyFillSyntheticTargetActivity.OVERFLOW_FIELD_DESC,
+                description = LaunchReadinessSyntheticTargetActivity.OVERFLOW_FIELD_DESC,
             ) { node ->
-                node.contentDescription?.toString() == ReplyFillSyntheticTargetActivity.OVERFLOW_FIELD_DESC &&
+                node.contentDescription?.toString() == LaunchReadinessSyntheticTargetActivity.OVERFLOW_FIELD_DESC &&
                     !node.sensitive() &&
-                    node.maxTextLength == ReplyFillSyntheticTargetActivity.MAX_SHORT_LENGTH &&
+                    node.maxTextLength == LaunchReadinessSyntheticTargetActivity.MAX_SHORT_LENGTH &&
                     node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT }
             }
 
@@ -415,7 +271,7 @@ class ReplyFillLiveServiceDeviceTest {
                 }
             assertEquals(PhoneAssistFillResult.TooLong, directResult)
             assertFalse(requireNotNull(directResult).accepted)
-            assertEquals(initial, readOnMain { activity.overflowText() })
+            assertEquals(initial, queryProbeFields().overflow)
 
             // Phase B: live PhoneAssistService overlay fill keeps short field unchanged and leaves task active.
             val source = createReplySource(reply = reply, serverId = 103L)
@@ -425,7 +281,7 @@ class ReplyFillLiveServiceDeviceTest {
             val fillButton = awaitOverlayFillButton()
             inst.runOnMainSync { fillButton.performClick() }
 
-            assertEquals(initial, readOnMain { activity.overflowText() })
+            assertEquals(initial, queryProbeFields().overflow)
             assertNotNull("Refused TooLong fill must keep session open so user can pick another field", currentTask())
             inst.runOnMainSync { service.finishSession() }
             assertNull(currentTask())
@@ -437,15 +293,17 @@ class ReplyFillLiveServiceDeviceTest {
     fun preBeginInputRevokeRefusesWriteAndClearsServiceSession() {
         val initial = "keep-orig"
         val reply = "PH10_REVOKED_REPLY"
-        withSyntheticTarget { activity ->
-            inst.runOnMainSync {
-                activity.resetFields(normal = initial, password = "", overflow = "")
-                activity.focusNormal()
-            }
+        withSyntheticTarget {
+            configureProbe(
+                normal = initial,
+                password = "",
+                overflow = "",
+                focus = LaunchReadinessSyntheticTargetActivity.FOCUS_NORMAL,
+            )
             awaitFocusedField(
-                description = ReplyFillSyntheticTargetActivity.NORMAL_FIELD_DESC,
+                description = LaunchReadinessSyntheticTargetActivity.NORMAL_FIELD_DESC,
             ) { node ->
-                node.contentDescription?.toString() == ReplyFillSyntheticTargetActivity.NORMAL_FIELD_DESC &&
+                node.contentDescription?.toString() == LaunchReadinessSyntheticTargetActivity.NORMAL_FIELD_DESC &&
                     !node.sensitive() &&
                     node.maxTextLength < 0 &&
                     node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT }
@@ -470,7 +328,7 @@ class ReplyFillLiveServiceDeviceTest {
             assertEquals(PhoneAssistFillResult.PickField, directResult)
             assertFalse(requireNotNull(directResult).accepted)
             assertNotNull(directResult.message)
-            assertEquals(initial, readOnMain { activity.normalText() })
+            assertEquals(initial, queryProbeFields().normal)
 
             // Phase B: synchronous revoke before overlay applyTask triggers finishInvalidReplyFill with zero write.
             val sourceB = createReplySource(reply = reply, serverId = 105L)
@@ -486,11 +344,11 @@ class ReplyFillLiveServiceDeviceTest {
             assertTrue(sourceB.isRevoked)
             assertNull("Revoked applyTask must clear task immediately", currentTask())
             assertNull("Revoked applyTask must remove overlay immediately", currentOverlay())
-            assertEquals(initial, readOnMain { activity.normalText() })
+            assertEquals(initial, queryProbeFields().normal)
             inst.waitForIdleSync()
             assertNull("Queued onRevoked callback must remain a clean no-op", currentTask())
             assertNull(currentOverlay())
-            assertEquals(initial, readOnMain { activity.normalText() })
+            assertEquals(initial, queryProbeFields().normal)
 
             // Revoked source cannot start a new service task either.
             var restartWithRevoked = true
@@ -508,22 +366,131 @@ class ReplyFillLiveServiceDeviceTest {
                 "Async revocation must clear PhoneAssistService task and overlay",
                 waitUntil(3_000L) { currentTask() == null && currentOverlay() == null },
             )
-            assertEquals(initial, readOnMain { activity.normalText() })
+            assertEquals(initial, queryProbeFields().normal)
         }
     }
 
-    private fun withSyntheticTarget(block: (ReplyFillSyntheticTargetActivity) -> Unit) {
+    private fun withSyntheticTarget(block: () -> Unit) {
         val intent =
-            Intent
-                .makeMainActivity(target.component)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-        val activity = inst.startActivitySync(intent) as ReplyFillSyntheticTargetActivity
+            Intent()
+                .setComponent(target.component)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(LaunchReadinessSyntheticTargetActivity.EXTRA_REPLY_FILL_MODE, true)
+        targetCtx.startActivity(intent)
         try {
-            block(activity)
+            val ready =
+                waitUntil(5_000L) {
+                    val isForeground = withActiveAppRoot { it.packageName?.toString() == syntheticPkg } == true
+                    isForeground && sendProbeCommand(timeoutMs = 500L) != null
+                }
+            assertTrue("Timed out waiting for cross-process reply-fill probe in $syntheticPkg", ready)
+            block()
         } finally {
             runCatching { inst.runOnMainSync { service.finishSession() } }
-            runCatching { inst.runOnMainSync { activity.finishAndRemoveTask() } }
-            inst.waitForIdleSync()
+            runCatching {
+                targetCtx.sendBroadcast(
+                    Intent(LaunchReadinessSyntheticTargetActivity.ACTION_REPLY_FILL_CONTROL)
+                        .setPackage(syntheticPkg)
+                        .putExtra(LaunchReadinessSyntheticTargetActivity.EXTRA_FINISH, true),
+                )
+            }
+            runCatching {
+                targetCtx.startActivity(
+                    Intent()
+                        .setComponent(target.component)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        .putExtra(LaunchReadinessSyntheticTargetActivity.EXTRA_FINISH, true),
+                )
+            }
+            waitUntil(2_000L) {
+                withActiveAppRoot { it.packageName?.toString() != syntheticPkg } == true
+            }
+        }
+    }
+
+    private fun configureProbe(
+        normal: String = "",
+        password: String = "",
+        overflow: String = "",
+        focus: String,
+    ) {
+        val actual =
+            sendProbeCommand(
+                reset = true,
+                normal = normal,
+                password = password,
+                overflow = overflow,
+                focus = focus,
+            )
+        assertNotNull("Timed out waiting for reply-fill probe control response", actual)
+        assertEquals(ProbeFields(normal = normal, password = password, overflow = overflow), actual)
+    }
+
+    private fun queryProbeFields(): ProbeFields {
+        val fields = sendProbeCommand()
+        return requireNotNull(fields) { "Timed out querying cross-process reply-fill probe fields" }
+    }
+
+    private fun sendProbeCommand(
+        reset: Boolean = false,
+        normal: String = "",
+        password: String = "",
+        overflow: String = "",
+        focus: String? = null,
+        timeoutMs: Long = 3_000L,
+    ): ProbeFields? {
+        val latch = CountDownLatch(1)
+        val resultRef = AtomicReference<ProbeFields?>()
+        val localReceiver =
+            object : ResultReceiver(null) {
+                override fun onReceiveResult(
+                    resultCode: Int,
+                    resultData: Bundle?,
+                ) {
+                    if (resultCode == Activity.RESULT_OK && resultData != null) {
+                        resultRef.set(
+                            ProbeFields(
+                                normal =
+                                    resultData
+                                        .getString(LaunchReadinessSyntheticTargetActivity.KEY_NORMAL)
+                                        .orEmpty(),
+                                password =
+                                    resultData
+                                        .getString(LaunchReadinessSyntheticTargetActivity.KEY_PASSWORD)
+                                        .orEmpty(),
+                                overflow =
+                                    resultData
+                                        .getString(LaunchReadinessSyntheticTargetActivity.KEY_OVERFLOW)
+                                        .orEmpty(),
+                            ),
+                        )
+                    }
+                    latch.countDown()
+                }
+            }
+        val intent =
+            Intent(LaunchReadinessSyntheticTargetActivity.ACTION_REPLY_FILL_CONTROL)
+                .setPackage(syntheticPkg)
+                .putExtra(LaunchReadinessSyntheticTargetActivity.EXTRA_RESET, reset)
+                .putExtra(LaunchReadinessSyntheticTargetActivity.EXTRA_NORMAL_TEXT, normal)
+                .putExtra(LaunchReadinessSyntheticTargetActivity.EXTRA_PASSWORD_TEXT, password)
+                .putExtra(LaunchReadinessSyntheticTargetActivity.EXTRA_OVERFLOW_TEXT, overflow)
+                .putExtra(LaunchReadinessSyntheticTargetActivity.EXTRA_QUERY_RECEIVER, localReceiver.asIpcReceiver())
+        if (focus != null) {
+            intent.putExtra(LaunchReadinessSyntheticTargetActivity.EXTRA_FOCUS_FIELD, focus)
+        }
+        targetCtx.sendBroadcast(intent)
+        return if (latch.await(timeoutMs, TimeUnit.MILLISECONDS)) resultRef.get() else null
+    }
+
+    private fun ResultReceiver.asIpcReceiver(): ResultReceiver {
+        val parcel = Parcel.obtain()
+        try {
+            writeToParcel(parcel, 0)
+            parcel.setDataPosition(0)
+            return ResultReceiver.CREATOR.createFromParcel(parcel)
+        } finally {
+            parcel.recycle()
         }
     }
 
@@ -558,13 +525,12 @@ class ReplyFillLiveServiceDeviceTest {
             waitUntil(5_000L) {
                 inst.runOnMainSync {
                     val overlayObj = currentOverlayOnMain() ?: return@runOnMainSync
-                    val windowField =
-                        PhoneAssistOverlay::class.java.getDeclaredField("window").apply { isAccessible = true }
-                    val localeField =
-                        PhoneAssistOverlay::class.java.getDeclaredField("activeLocale").apply { isAccessible = true }
-                    val overlayWindow = windowField.get(overlayObj) as? AssistOverlayWindow ?: return@runOnMainSync
+                    val overlayWindow =
+                        OVERLAY_WINDOW_FIELD.get(overlayObj) as? AssistOverlayWindow ?: return@runOnMainSync
                     if (!overlayWindow.attached) return@runOnMainSync
-                    val locale = (localeField.get(overlayObj) as? HermesLocale) ?: resolveTakeoverLocale(service)
+                    val locale =
+                        (OVERLAY_LOCALE_FIELD.get(overlayObj) as? HermesLocale)
+                            ?: resolveTakeoverLocale(service)
                     val label =
                         service
                             .forHermesLocale(locale)
@@ -590,7 +556,11 @@ class ReplyFillLiveServiceDeviceTest {
         inst.runOnMainSync {
             val layers = service.windows
             try {
-                val apps = layers.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                val apps =
+                    layers.filter {
+                        it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                            it.displayId == Display.DEFAULT_DISPLAY
+                    }
                 val window =
                     apps.firstOrNull { it.isActive && it.isFocused }
                         ?: apps.firstOrNull { it.isFocused }
@@ -613,19 +583,12 @@ class ReplyFillLiveServiceDeviceTest {
 
     private fun currentTask(): Any? = readOnMain { currentTaskOnMain() }
 
-    private fun currentTaskOnMain(): Any? {
-        val field = PhoneAssistService::class.java.getDeclaredField("task\$delegate").apply { isAccessible = true }
-
-        @Suppress("UNCHECKED_CAST")
-        return (field.get(service) as MutableState<Any?>).value
-    }
+    @Suppress("UNCHECKED_CAST")
+    private fun currentTaskOnMain(): Any? = (SERVICE_TASK_FIELD.get(service) as MutableState<Any?>).value
 
     private fun currentOverlay(): Any? = readOnMain { currentOverlayOnMain() }
 
-    private fun currentOverlayOnMain(): Any? {
-        val field = PhoneAssistService::class.java.getDeclaredField("overlay").apply { isAccessible = true }
-        return field.get(service)
-    }
+    private fun currentOverlayOnMain(): Any? = SERVICE_OVERLAY_FIELD.get(service)
 
     private fun <T> readOnMain(block: () -> T): T {
         var result: Any? = null
@@ -780,4 +743,17 @@ class ReplyFillLiveServiceDeviceTest {
     }
 
     private fun shellQuote(value: String): String = "'${value.replace("'", "'\\''")}'"
+
+    companion object {
+        private val DASHBOARD_ACCOUNT_FIELD: Field =
+            DashboardSessions::class.java.getDeclaredField("account\$delegate").apply { isAccessible = true }
+        private val OVERLAY_WINDOW_FIELD: Field =
+            PhoneAssistOverlay::class.java.getDeclaredField("window").apply { isAccessible = true }
+        private val OVERLAY_LOCALE_FIELD: Field =
+            PhoneAssistOverlay::class.java.getDeclaredField("activeLocale").apply { isAccessible = true }
+        private val SERVICE_TASK_FIELD: Field =
+            PhoneAssistService::class.java.getDeclaredField("task\$delegate").apply { isAccessible = true }
+        private val SERVICE_OVERLAY_FIELD: Field =
+            PhoneAssistService::class.java.getDeclaredField("overlay").apply { isAccessible = true }
+    }
 }
