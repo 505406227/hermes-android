@@ -24,7 +24,7 @@ internal fun PrivatePromptNotice.sameRecreateIdentity(other: PrivatePromptNotice
 
 private fun PrivatePromptNotice.isReattaching(revs: Map<String, Long>) = revs[target.sessionKey] == accessRevision
 
-private inline fun forEachEligiblePromptRequest(
+private fun forEachEligiblePromptRequest(
     sessions: Collection<SessionState>,
     allowed: (String?) -> Boolean,
     denied: (String?, String?) -> Boolean,
