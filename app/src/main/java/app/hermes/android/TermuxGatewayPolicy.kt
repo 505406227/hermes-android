@@ -74,7 +74,9 @@ internal sealed interface TermuxEndpointValidation {
         }
     }
 
-    data class Rejected(val reason: TermuxEndpointRejection) : TermuxEndpointValidation
+    data class Rejected(
+        val reason: TermuxEndpointRejection,
+    ) : TermuxEndpointValidation
 }
 
 internal enum class TermuxEndpointRejection {

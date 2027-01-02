@@ -40,6 +40,7 @@ import java.util.concurrent.atomic.AtomicReference
 class TermuxCompanionIntegrationTest {
     @get:Rule
     val temp = TemporaryFolder()
+
     private class InMemoryCredentialStore : NativeCredentialStore {
         private val slot = AtomicReference<NativeCredentials?>()
 

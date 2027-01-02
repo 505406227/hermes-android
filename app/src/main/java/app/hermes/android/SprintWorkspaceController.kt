@@ -663,8 +663,10 @@ internal class SprintWorkspaceController(
         return api.nativeGateway.readStoredReceipt(profile, sessionId, admissionId, auth, guard)
     }
 
-    internal fun ownsUpload(owner: NativeUploadOwner): Boolean =
-        api.identity?.let { api.storageScopeFor(it).identity } == owner.accountKey
+    internal fun ownsUpload(owner: NativeUploadOwner): Boolean {
+        val currentIdentity = api.identity?.let { api.storageScopeFor(it).identity }
+        return currentIdentity == owner.accountKey
+    }
 
     internal suspend fun readStoredEvents(
         profile: String,
