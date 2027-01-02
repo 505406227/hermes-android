@@ -7,7 +7,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
 import android.os.Bundle
-import android.os.ResultReceiver
 import android.text.InputFilter
 import android.text.InputType
 import android.view.Gravity
@@ -38,10 +37,23 @@ class LaunchReadinessSyntheticTargetActivity : Activity() {
             ) {
                 if (intent.getBooleanExtra(EXTRA_FINISH, false)) {
                     finishAndRemoveTask()
+                    if (isOrderedBroadcast) {
+                        setResultCode(RESULT_OK)
+                    }
                     return
                 }
                 if (!replyFillActive) return
                 applyControlExtras(intent)
+                if (isOrderedBroadcast) {
+                    setResultCode(RESULT_OK)
+                    setResultExtras(
+                        Bundle().apply {
+                            putString(KEY_NORMAL, normalField.text?.toString().orEmpty())
+                            putString(KEY_PASSWORD, passwordField.text?.toString().orEmpty())
+                            putString(KEY_OVERFLOW, overflowField.text?.toString().orEmpty())
+                        },
+                    )
+                }
             }
         }
 
@@ -180,16 +192,6 @@ class LaunchReadinessSyntheticTargetActivity : Activity() {
             focusTarget.requestFocus()
             focusTarget.setSelection(focusTarget.text?.length ?: 0)
         }
-        val receiver = intent.getParcelableExtra(EXTRA_QUERY_RECEIVER, ResultReceiver::class.java)
-        if (receiver != null) {
-            val bundle =
-                Bundle().apply {
-                    putString(KEY_NORMAL, normalField.text?.toString().orEmpty())
-                    putString(KEY_PASSWORD, passwordField.text?.toString().orEmpty())
-                    putString(KEY_OVERFLOW, overflowField.text?.toString().orEmpty())
-                }
-            receiver.send(RESULT_OK, bundle)
-        }
     }
 
     private fun addLabeledField(
@@ -248,7 +250,6 @@ class LaunchReadinessSyntheticTargetActivity : Activity() {
         const val EXTRA_PASSWORD_TEXT = "password_text"
         const val EXTRA_OVERFLOW_TEXT = "overflow_text"
         const val EXTRA_FOCUS_FIELD = "focus_field"
-        const val EXTRA_QUERY_RECEIVER = "query_receiver"
         const val FOCUS_NORMAL = "normal"
         const val FOCUS_PASSWORD = "password"
         const val FOCUS_OVERFLOW = "overflow"

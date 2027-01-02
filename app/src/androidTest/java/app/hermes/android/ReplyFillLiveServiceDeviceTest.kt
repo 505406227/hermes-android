@@ -3,13 +3,14 @@ package app.hermes.android
 import android.app.Activity
 import android.app.KeyguardManager
 import android.app.UiAutomation
+import android.content.BroadcastReceiver
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
-import android.os.Bundle
-import android.os.Parcel
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
-import android.os.ResultReceiver
 import android.os.SystemClock
 import android.util.Log
 import android.view.Display
@@ -47,10 +48,10 @@ import java.util.concurrent.atomic.AtomicReference
  * normal `ACTION_SET_TEXT` insertion, password refusal (`Private`), `maxLength` refusal (`TooLong`),
  * and pre-`beginInput` / pre-`applyTask` revocation refusal with clean overlay/task teardown.
  *
- * Drives [LaunchReadinessSyntheticTargetActivity] in `EXTRA_REPLY_FILL_MODE` over broadcast +
- * [ResultReceiver] IPC because Android executes the test target APK (`app.hermes.android.debug.test`)
- * in a separate package/UID from `app.hermes.android.debug`. Third-party WebView and custom editor
- * quirks remain a real-device smoke check.
+ * Drives [LaunchReadinessSyntheticTargetActivity] in `EXTRA_REPLY_FILL_MODE` over ordered broadcast
+ * IPC because Android executes the test target APK (`app.hermes.android.debug.test`) in a separate
+ * package/UID from `app.hermes.android.debug`. Third-party WebView and custom editor quirks remain
+ * a real-device smoke check.
  */
 @LargeTest
 @RunWith(AndroidJUnit4::class)
@@ -72,6 +73,8 @@ class ReplyFillLiveServiceDeviceTest {
     private lateinit var target: PhoneAssistTarget
     private var previousAccount: DashboardAccount? = null
     private var accountState: MutableState<DashboardAccount?>? = null
+    private var ipcThread: HandlerThread? = null
+    private var ipcHandler: Handler? = null
     private var accessibilitySnapshotSaved = false
     private var accessibilitySettingsModified = false
     private var originalEnabledServices = ""
@@ -89,6 +92,9 @@ class ReplyFillLiveServiceDeviceTest {
             )
 
             service = bindLivePhoneAssistService()
+            val thread = HandlerThread("ph10-probe-ipc").apply { start() }
+            ipcThread = thread
+            ipcHandler = Handler(thread.looper)
             syntheticAccount = createSyntheticAccount()
             syntheticPrefs = syntheticAccount.storage.chatPreferences(targetCtx)
             assertTrue(PhoneAssistPolicy(enabled = true, read = false, fill = true).save(syntheticPrefs))
@@ -138,6 +144,9 @@ class ReplyFillLiveServiceDeviceTest {
                 runCatching { syntheticPrefs.edit().clear().commit() }
                 runCatching { targetCtx.deleteSharedPreferences(syntheticAccount.storage.chatFile) }
             }
+            ipcThread?.quitSafely()
+            ipcThread = null
+            ipcHandler = null
         } finally {
             restoreAccessibilitySettings()
         }
@@ -376,31 +385,33 @@ class ReplyFillLiveServiceDeviceTest {
                 .setComponent(target.component)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .putExtra(LaunchReadinessSyntheticTargetActivity.EXTRA_REPLY_FILL_MODE, true)
-        targetCtx.startActivity(intent)
+        inst.runOnMainSync { service.startActivity(intent) }
         try {
-            val ready =
-                waitUntil(5_000L) {
-                    val isForeground = withActiveAppRoot { it.packageName?.toString() == syntheticPkg } == true
-                    isForeground && sendProbeCommand(timeoutMs = 500L) != null
+            val foregroundOk =
+                waitUntil(8_000L) {
+                    withActiveAppRoot { it.packageName?.toString() == syntheticPkg } == true
                 }
-            assertTrue("Timed out waiting for cross-process reply-fill probe in $syntheticPkg", ready)
+            assertTrue("Timed out waiting for synthetic foreground window in $syntheticPkg", foregroundOk)
+            val probeReady = waitUntil(5_000L) { sendProbeCommand(timeoutMs = 500L) != null }
+            assertTrue("Timed out waiting for ordered-broadcast reply-fill probe response", probeReady)
             block()
         } finally {
             runCatching { inst.runOnMainSync { service.finishSession() } }
             runCatching {
                 targetCtx.sendBroadcast(
                     Intent(LaunchReadinessSyntheticTargetActivity.ACTION_REPLY_FILL_CONTROL)
-                        .setPackage(syntheticPkg)
                         .putExtra(LaunchReadinessSyntheticTargetActivity.EXTRA_FINISH, true),
                 )
             }
             runCatching {
-                targetCtx.startActivity(
-                    Intent()
-                        .setComponent(target.component)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                        .putExtra(LaunchReadinessSyntheticTargetActivity.EXTRA_FINISH, true),
-                )
+                inst.runOnMainSync {
+                    service.startActivity(
+                        Intent()
+                            .setComponent(target.component)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            .putExtra(LaunchReadinessSyntheticTargetActivity.EXTRA_FINISH, true),
+                    )
+                }
             }
             waitUntil(2_000L) {
                 withActiveAppRoot { it.packageName?.toString() != syntheticPkg } == true
@@ -441,57 +452,55 @@ class ReplyFillLiveServiceDeviceTest {
     ): ProbeFields? {
         val latch = CountDownLatch(1)
         val resultRef = AtomicReference<ProbeFields?>()
-        val localReceiver =
-            object : ResultReceiver(null) {
-                override fun onReceiveResult(
-                    resultCode: Int,
-                    resultData: Bundle?,
+        val finalReceiver =
+            object : BroadcastReceiver() {
+                override fun onReceive(
+                    context: Context,
+                    intent: Intent,
                 ) {
-                    if (resultCode == Activity.RESULT_OK && resultData != null) {
-                        resultRef.set(
-                            ProbeFields(
-                                normal =
-                                    resultData
-                                        .getString(LaunchReadinessSyntheticTargetActivity.KEY_NORMAL)
-                                        .orEmpty(),
-                                password =
-                                    resultData
-                                        .getString(LaunchReadinessSyntheticTargetActivity.KEY_PASSWORD)
-                                        .orEmpty(),
-                                overflow =
-                                    resultData
-                                        .getString(LaunchReadinessSyntheticTargetActivity.KEY_OVERFLOW)
-                                        .orEmpty(),
-                            ),
-                        )
+                    if (resultCode == Activity.RESULT_OK) {
+                        val extras = getResultExtras(false)
+                        if (extras != null) {
+                            resultRef.set(
+                                ProbeFields(
+                                    normal =
+                                        extras
+                                            .getString(LaunchReadinessSyntheticTargetActivity.KEY_NORMAL)
+                                            .orEmpty(),
+                                    password =
+                                        extras
+                                            .getString(LaunchReadinessSyntheticTargetActivity.KEY_PASSWORD)
+                                            .orEmpty(),
+                                    overflow =
+                                        extras
+                                            .getString(LaunchReadinessSyntheticTargetActivity.KEY_OVERFLOW)
+                                            .orEmpty(),
+                                ),
+                            )
+                        }
                     }
                     latch.countDown()
                 }
             }
         val intent =
             Intent(LaunchReadinessSyntheticTargetActivity.ACTION_REPLY_FILL_CONTROL)
-                .setPackage(syntheticPkg)
                 .putExtra(LaunchReadinessSyntheticTargetActivity.EXTRA_RESET, reset)
                 .putExtra(LaunchReadinessSyntheticTargetActivity.EXTRA_NORMAL_TEXT, normal)
                 .putExtra(LaunchReadinessSyntheticTargetActivity.EXTRA_PASSWORD_TEXT, password)
                 .putExtra(LaunchReadinessSyntheticTargetActivity.EXTRA_OVERFLOW_TEXT, overflow)
-                .putExtra(LaunchReadinessSyntheticTargetActivity.EXTRA_QUERY_RECEIVER, localReceiver.asIpcReceiver())
         if (focus != null) {
             intent.putExtra(LaunchReadinessSyntheticTargetActivity.EXTRA_FOCUS_FIELD, focus)
         }
-        targetCtx.sendBroadcast(intent)
+        targetCtx.sendOrderedBroadcast(
+            intent,
+            null,
+            finalReceiver,
+            requireNotNull(ipcHandler),
+            Activity.RESULT_CANCELED,
+            null,
+            null,
+        )
         return if (latch.await(timeoutMs, TimeUnit.MILLISECONDS)) resultRef.get() else null
-    }
-
-    private fun ResultReceiver.asIpcReceiver(): ResultReceiver {
-        val parcel = Parcel.obtain()
-        try {
-            writeToParcel(parcel, 0)
-            parcel.setDataPosition(0)
-            return ResultReceiver.CREATOR.createFromParcel(parcel)
-        } finally {
-            parcel.recycle()
-        }
     }
 
     private fun awaitFocusedField(
@@ -674,7 +683,12 @@ class ReplyFillLiveServiceDeviceTest {
             runShell("settings put secure accessibility_enabled 1")
         }
 
-        if (awaitServiceActive(4_000L) != null) return requireNotNull(PhoneAssistService.active)
+        if (awaitServiceActive(4_000L) != null) {
+            val active = requireNotNull(PhoneAssistService.active)
+            service = active
+            waitUntil(3_000L) { withActiveAppRoot { true } == true }
+            return active
+        }
 
         accessibilitySettingsModified = true
         runShell("settings delete secure enabled_accessibility_services")
@@ -689,6 +703,8 @@ class ReplyFillLiveServiceDeviceTest {
             Log.e(tag, "PhoneAssistService failed to bind. dumpsys=$dump")
             error("PhoneAssistService did not bind within 10s")
         }
+        service = bound
+        waitUntil(3_000L) { withActiveAppRoot { true } == true }
         return bound
     }
 
