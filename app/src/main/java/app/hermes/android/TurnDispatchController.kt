@@ -18,6 +18,11 @@ internal class TurnDispatchController(
     private val settlement: TurnSettlementController,
     private val connect: TurnConnectController,
 ) {
+    @Volatile
+    var onBeforeTurnDispatch: (
+        (session: SessionState, profile: String, turnStartedAt: Long, projectOpening: ProjectOpening?) -> Unit
+    )? = null
+
     init {
         ports.state.onQueuedEntriesRemoved = ::onQueuedPromptsRemoved
         ports.state.onQueuedEntrySteerSettled = ::onQueuedPromptSteerSettled
@@ -605,6 +610,9 @@ internal class TurnDispatchController(
             return true
         }
         ports.startedForegroundReply(s, turn, restoring)
+        s.botProfile?.takeIf(String::isNotBlank)?.let { profile ->
+            onBeforeTurnDispatch?.invoke(s, profile, now, opening)
+        }
         val claimedChoiceEntries =
             if (fromQueue && !restoring) {
                 claimQueuedChoiceForDispatch(s, key, queueEntry?.choiceOrigin)

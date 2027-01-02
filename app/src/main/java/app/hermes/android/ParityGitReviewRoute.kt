@@ -5,6 +5,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 
 internal data class GitReviewInitialWorkspace(
     val preferredPath: String? = null,
@@ -117,6 +118,84 @@ internal fun resolveGitReviewInitialWorkspace(
     )
 }
 
+internal fun resolveSessionGitTurnBaseline(
+    owner: TaskOwner,
+    ownerKey: String,
+    sessionProfile: String?,
+    sessionPreviewUnavailable: Boolean,
+    sessionPlaceholderSid: Boolean,
+    sessionKey: String,
+    storedSessionId: String?,
+    runtimeSessionId: String?,
+    baselines: GitTurnBaselineStore,
+    repoPath: String,
+    isSessionRetained: (String) -> Boolean,
+    collectArtifactPaths: (String) -> List<Pair<String, Long>>,
+): GitTurnBaselineInput? {
+    if (sessionProfile != owner.profile || sessionPreviewUnavailable) return null
+    val cleanStoredSid = if (sessionPlaceholderSid) null else storedSessionId?.takeIf(String::isNotBlank)
+    val cleanRuntimeSid = if (sessionPlaceholderSid) null else runtimeSessionId?.takeIf(String::isNotBlank)
+    if (cleanStoredSid != null && !isSessionRetained(cleanStoredSid)) return null
+    if (cleanRuntimeSid != null && cleanRuntimeSid != cleanStoredSid && !isSessionRetained(cleanRuntimeSid)) return null
+    val currentSid = cleanStoredSid ?: cleanRuntimeSid
+    val snapshot =
+        baselines.latestFor(
+            ownerKey = ownerKey,
+            sessionKey = sessionKey,
+            sessionId = currentSid,
+            repoPath = repoPath,
+        ) ?: return null
+    val artifactPaths = if (currentSid == null) emptyList() else collectArtifactPaths(currentSid)
+    val touched =
+        resolveAgentTouchedRepoRelativePaths(
+            repoPath = repoPath,
+            artifactPaths = artifactPaths,
+            capturedAtMs = snapshot.capturedAtMs,
+        )
+    return GitTurnBaselineInput(
+        snapshot = snapshot,
+        agentTouchedPaths = touched,
+    )
+}
+
+internal fun resolveSessionGitTurnBaseline(
+    owner: TaskOwner,
+    ownerKey: String,
+    session: SessionState,
+    sprint: SprintWorkspaceController,
+    artifactTracker: ArtifactDiscoveryTracker?,
+    taskAccess: TaskAccess,
+    repoPath: String,
+): GitTurnBaselineInput? =
+    resolveSessionGitTurnBaseline(
+        owner = owner,
+        ownerKey = ownerKey,
+        sessionProfile = session.botProfile,
+        sessionPreviewUnavailable = session.previewUnavailable,
+        sessionPlaceholderSid = session.placeholderSid,
+        sessionKey = session.key,
+        storedSessionId = session.storedSessionId,
+        runtimeSessionId = session.sessionId,
+        baselines = sprint.gitTurnBaselines,
+        repoPath = repoPath,
+        isSessionRetained = { sid -> taskAccess.retains(owner, sid) },
+        collectArtifactPaths = { currentSid ->
+            artifactTracker
+                ?.allTrackedArtifacts(
+                    allowed = { source ->
+                        source.profile == owner.profile &&
+                            source.ownedBy(owner) &&
+                            source.sessionId == currentSid &&
+                            taskAccess.retains(owner, source.sessionId)
+                    },
+                ).orEmpty()
+                .mapNotNull { tracked ->
+                    val path = tracked.path?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+                    path to tracked.updatedAtMs
+                }
+        },
+    )
+
 @Composable
 internal fun ParityGitReviewRoute(
     api: Api,
@@ -131,7 +210,7 @@ internal fun ParityGitReviewRoute(
     onUnauthorized: (Int) -> Unit,
     onOpenUrl: (String) -> Unit,
     onBack: () -> Unit,
-    baselineProvider: (repoPath: String) -> GitTurnBaselineInput? = { null },
+    baselineProvider: ((repoPath: String) -> GitTurnBaselineInput?)? = null,
 ) {
     val owner = remember { taskAccess.owner(profile) }
     val retained = owner != null && owner.profile == profile && taskAccess.retains(owner)
@@ -143,9 +222,13 @@ internal fun ParityGitReviewRoute(
         return
     }
     val scope = rememberCoroutineScope()
-    val currentOnUnauthorized = androidx.compose.runtime.rememberUpdatedState(onUnauthorized)
-    val currentOnOpenUrl = androidx.compose.runtime.rememberUpdatedState(onOpenUrl)
-    val currentBaselineProvider = androidx.compose.runtime.rememberUpdatedState(baselineProvider)
+    val currentOnUnauthorized = rememberUpdatedState(onUnauthorized)
+    val currentOnOpenUrl = rememberUpdatedState(onOpenUrl)
+    val currentBaselineProvider = rememberUpdatedState(baselineProvider)
+    val currentSession = rememberUpdatedState(session)
+    val currentSprint = rememberUpdatedState(sprint)
+    val currentArtifactTracker = rememberUpdatedState(artifactTracker)
+    val currentTaskAccess = rememberUpdatedState(taskAccess)
     val routeRetainedFlag =
         remember(owner) {
             java.util.concurrent.atomic
@@ -227,7 +310,26 @@ internal fun ParityGitReviewRoute(
                 gateway = GitClientReviewGateway(client),
                 access = access,
                 scope = scope,
-                baselineProvider = { repoPath -> currentBaselineProvider.value(repoPath) },
+                baselineProvider = { repoPath ->
+                    if (!routeRetainedFlag.get() || !access.isAuthorized()) {
+                        null
+                    } else {
+                        val customProvider = currentBaselineProvider.value
+                        if (customProvider != null) {
+                            customProvider(repoPath)
+                        } else {
+                            resolveSessionGitTurnBaseline(
+                                owner = owner,
+                                ownerKey = access.ownerKey,
+                                session = currentSession.value,
+                                sprint = currentSprint.value,
+                                artifactTracker = currentArtifactTracker.value,
+                                taskAccess = currentTaskAccess.value,
+                                repoPath = repoPath,
+                            )
+                        }
+                    }
+                },
                 initialRepos = initialWorkspace.initialRepos,
                 onOpenPrUrl = { url -> currentOnOpenUrl.value(url) },
             ).also { ref = it }
