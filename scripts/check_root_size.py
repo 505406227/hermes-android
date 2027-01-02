@@ -26,56 +26,33 @@ ROOT_FILE_MAX_REMEMBERED_STATES = 0
 # does not make a profile lookup or permission check a navigation decision.
 ROUTES = {"page": "HermesWorkspace", "pane": "SplitSecondaryPane", "tab": "HomeTab"}
 
-COMPOSE_RUNTIME_PKG = "androidx.compose.runtime"
-COMPOSE_SAVEABLE_PKG = "androidx.compose.runtime.saveable"
-COMPOSE_SNAPSHOTS_PKG = "androidx.compose.runtime.snapshots"
+RUNTIME_PKG = "androidx.compose.runtime"
+SAVEABLE_PKG = "androidx.compose.runtime.saveable"
+SNAPSHOTS_PKG = "androidx.compose.runtime.snapshots"
 
-COMPOSE_COMPOSABLE_PACKAGES = {
-    COMPOSE_RUNTIME_PKG: frozenset({"Composable"}),
-}
+COMPOSE_COMPOSABLE_PACKAGES = {RUNTIME_PKG: frozenset({"Composable"})}
 COMPOSE_REMEMBER_PACKAGES = {
-    COMPOSE_RUNTIME_PKG: frozenset({"remember"}),
-    COMPOSE_SAVEABLE_PKG: frozenset({"rememberSaveable", "rememberSerializable"}),
+    RUNTIME_PKG: frozenset({"remember"}),
+    SAVEABLE_PKG: frozenset({"rememberSaveable", "rememberSerializable"}),
 }
 COMPOSE_STATE_FACTORY_PACKAGES = {
-    COMPOSE_RUNTIME_PKG: frozenset(
-        {
-            "mutableStateOf",
-            "mutableIntStateOf",
-            "mutableLongStateOf",
-            "mutableFloatStateOf",
-            "mutableDoubleStateOf",
-            "mutableStateListOf",
-            "mutableStateMapOf",
-            "mutableStateSetOf",
-        }
-    ),
-    COMPOSE_SNAPSHOTS_PKG: frozenset(
-        {
-            "SnapshotStateList",
-            "SnapshotStateMap",
-            "SnapshotStateSet",
-        }
-    ),
+    RUNTIME_PKG: frozenset({
+        "mutableStateOf", "mutableIntStateOf", "mutableLongStateOf", "mutableFloatStateOf",
+        "mutableDoubleStateOf", "mutableStateListOf", "mutableStateMapOf", "mutableStateSetOf",
+    }),
+    SNAPSHOTS_PKG: frozenset({"SnapshotStateList", "SnapshotStateMap", "SnapshotStateSet"}),
 }
+SCOPE_CALLS = frozenset({"run", "let", "also", "apply", "with"})
+def _fqns(table: dict[str, frozenset[str]]) -> frozenset[str]:
+    return frozenset(f"{p}.{n}" for p, ns in table.items() for n in ns)
 
-COMPOSE_COMPOSABLE_FQNS = frozenset(
-    f"{pkg}.{name}"
-    for pkg, names in COMPOSE_COMPOSABLE_PACKAGES.items()
-    for name in names
-)
-COMPOSE_REMEMBER_FQNS = frozenset(
-    f"{pkg}.{name}"
-    for pkg, names in COMPOSE_REMEMBER_PACKAGES.items()
-    for name in names
-)
-COMPOSE_STATE_FACTORY_FQNS = frozenset(
-    f"{pkg}.{name}"
-    for pkg, names in COMPOSE_STATE_FACTORY_PACKAGES.items()
-    for name in names
-)
 
-_IDENT_RE = re.compile(r"`[^`]+`|\w+")
+COMPOSE_COMPOSABLE_FQNS = _fqns(COMPOSE_COMPOSABLE_PACKAGES)
+COMPOSE_REMEMBER_FQNS = _fqns(COMPOSE_REMEMBER_PACKAGES)
+COMPOSE_STATE_FACTORY_FQNS = _fqns(COMPOSE_STATE_FACTORY_PACKAGES)
+
+_IDENT_RE = re.compile(r"`[^`\r\n]+`|\w+")
+_IDENT_SEG_RE = re.compile(r"^(?:`([^`\r\n]+)`|([A-Za-z_][A-Za-z0-9_]*))$")
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -129,32 +106,33 @@ def _line_index(text: str) -> list[int]:
 
 
 def _line_number(lines: list[int], offset: int) -> int:
-    if offset < 0:
-        return 1
-    return bisect.bisect_right(lines, offset)
+    return 1 if offset < 0 else bisect.bisect_right(lines, offset)
+
+
+def _unquote(name: str) -> str:
+    s = name.strip()
+    return s[1:-1] if len(s) >= 2 and s[0] == s[-1] == "`" else s
 
 
 def _skip_comment(text: str, i: int, n: int) -> int:
     if text.startswith("//", i):
-        nl = text.find("\n", i + 2)
-        return n if nl < 0 else nl + 1
-    if text.startswith("/*", i):
-        depth = 1
-        i += 2
-        while i < n and depth > 0:
-            if text.startswith("/*", i):
-                depth += 1
-                i += 2
-            elif text.startswith("*/", i):
-                depth -= 1
-                i += 2
-            else:
-                i += 1
+        return n if (nl := text.find("\n", i + 2)) < 0 else nl + 1
+    if not text.startswith("/*", i):
         return i
+    depth, i = 1, i + 2
+    while i < n and depth:
+        if text.startswith("/*", i):
+            depth, i = depth + 1, i + 2
+        elif text.startswith("*/", i):
+            depth, i = depth - 1, i + 2
+        else:
+            i += 1
     return i
 
 
-def _skip_string_or_char(text: str, i: int, n: int) -> int:
+def _skip_literal(text: str, i: int, n: int) -> int:
+    if (nxt := _skip_comment(text, i, n)) != i:
+        return nxt
     if text.startswith('"""', i):
         end = text.find('"""', i + 3)
         if end < 0:
@@ -172,22 +150,13 @@ def _skip_string_or_char(text: str, i: int, n: int) -> int:
         if ch == "\\":
             i += 2
         elif quote == '"' and text.startswith("${", i):
-            i += 2
-            depth = 1
-            while i < n and depth > 0:
-                nxt = _skip_comment(text, i, n)
-                if nxt != i:
+            depth, i = 1, i + 2
+            while i < n and depth:
+                if (nxt := _skip_literal(text, i, n)) != i:
                     i = nxt
-                    continue
-                nxt = _skip_string_or_char(text, i, n)
-                if nxt != i:
-                    i = nxt
-                    continue
-                if text[i] == "{":
-                    depth += 1
-                elif text[i] == "}":
-                    depth -= 1
-                i += 1
+                else:
+                    depth += (text[i] == "{") - (text[i] == "}")
+                    i += 1
         elif ch == quote:
             return i + 1
         else:
@@ -195,10 +164,9 @@ def _skip_string_or_char(text: str, i: int, n: int) -> int:
     return n
 
 
-def _skip_ws_and_comments(text: str, i: int, n: int) -> int:
+def _skip_ws(text: str, i: int, n: int) -> int:
     while i < n:
-        nxt = _skip_comment(text, i, n)
-        if nxt != i:
+        if (nxt := _skip_comment(text, i, n)) != i:
             i = nxt
         elif text[i].isspace():
             i += 1
@@ -207,90 +175,72 @@ def _skip_ws_and_comments(text: str, i: int, n: int) -> int:
     return i
 
 
-def _strip_comments_and_strings(text: str, *, strip_backticks: bool = False) -> str:
+def _strip_text(text: str, *, comments_only: bool = False, strip_backticks: bool = False) -> str:
     out: list[str] = []
-    i = 0
-    n = len(text)
+    i, n = 0, len(text)
     while i < n:
-        nxt = _skip_comment(text, i, n)
-        if nxt != i:
+        if (nxt := _skip_comment(text, i, n)) != i:
             out.append(" ")
             i = nxt
-            continue
-        if strip_backticks and text[i] == "`":
+        elif text[i] == "`":
             end = text.find("`", i + 1)
             if end >= 0 and "\n" not in text[i:end] and "\r" not in text[i:end]:
-                out.append(" ")
+                out.append(" " if strip_backticks else text[i : end + 1])
                 i = end + 1
-                continue
-        nxt = _skip_string_or_char(text, i, n)
-        if nxt != i:
+            else:
+                out.append(text[i])
+                i += 1
+        elif not comments_only and (nxt := _skip_literal(text, i, n)) != i:
             out.append(" ")
             i = nxt
-            continue
-        out.append(text[i])
-        i += 1
+        else:
+            out.append(text[i])
+            i += 1
     return "".join(out)
+
+
+def _read_dotted_ident(text: str, i: int, n: int, *, allow_target_reset: bool = False) -> tuple[list[str], int]:
+    parts: list[str] = []
+    i = _skip_ws(text, i, n)
+    while i < n and (match := _IDENT_RE.match(text, i)):
+        parts.append(match.group(0).strip("`"))
+        i = _skip_ws(text, match.end(), n)
+        if allow_target_reset and i < n and text[i] == ":":
+            parts.clear()
+            i = _skip_ws(text, i + 1, n)
+        elif i < n and text[i] == ".":
+            i = _skip_ws(text, i + 1, n)
+        else:
+            break
+    return parts, i
 
 
 def _function_annotations(source: str, start: int, end: int) -> list[str]:
     """Return annotation names (qualified when written qualified) before `fun`."""
     if start < 0 or end <= start or end > len(source):
         return []
-    text = source[start:end]
-    n = len(text)
-    i = 0
-    depth = 0
-    annotations: list[str] = []
+    text, i, n, depth, out = source[start:end], 0, end - start, 0, []
     while i < n:
-        nxt = _skip_comment(text, i, n)
-        if nxt != i:
-            i = nxt
-            continue
-        nxt = _skip_string_or_char(text, i, n)
-        if nxt != i:
+        if (nxt := _skip_literal(text, i, n)) != i:
             i = nxt
             continue
         ch = text[i]
         if ch in "([<":
-            depth += 1
-            i += 1
+            depth, i = depth + 1, i + 1
         elif ch in ")]>":
-            depth = max(0, depth - 1)
-            i += 1
+            depth, i = max(0, depth - 1), i + 1
         elif depth == 0 and ch == "@":
-            i = _skip_ws_and_comments(text, i + 1, n)
-            parts: list[str] = []
-            while i < n:
-                match = _IDENT_RE.match(text, i)
-                if not match:
-                    break
-                parts.append(match.group(0).strip("`"))
-                i = match.end()
-                saved = i
-                i = _skip_ws_and_comments(text, i, n)
-                if i < n and text[i] == ":":
-                    parts.clear()
-                    i = _skip_ws_and_comments(text, i + 1, n)
-                    continue
-                if i < n and text[i] == ".":
-                    i = _skip_ws_and_comments(text, i + 1, n)
-                    continue
-                i = saved
-                break
+            parts, i = _read_dotted_ident(text, i + 1, n, allow_target_reset=True)
             if parts:
-                annotations.append(".".join(parts))
-        elif depth == 0 and (ch == "_" or ch == "`" or ch.isalpha()):
+                out.append(".".join(parts))
+        elif depth == 0 and (ch in "_`" or ch.isalpha()):
             match = _IDENT_RE.match(text, i)
-            if not match:
-                i += 1
-                continue
-            if match.group(0) == "fun":
+            if match and match.group(0) == "fun":
                 break
-            i = match.end()
+            i = match.end() if match else i + 1
         else:
             i += 1
-    return annotations
+    return out
 
 
 def build_import_table(nodes: list) -> ImportTable:
@@ -298,204 +248,174 @@ def build_import_table(nodes: list) -> ImportTable:
     wildcards: set[str] = set()
     file_package = ""
     for node in nodes:
-        kind = node[0]
-        if kind == "K" and len(node) >= 4:
+        if node[0] == "K" and len(node) >= 4:
             file_package = node[3] or ""
-        elif kind == "U" and len(node) >= 6:
-            fq_name = node[3] or ""
-            alias = node[4]
-            is_all_under = bool(node[5])
-            if not fq_name:
-                continue
-            if is_all_under:
-                wildcards.add(fq_name)
+        elif node[0] == "U" and len(node) >= 6 and node[3]:
+            fq, alias, is_all = node[3], node[4], bool(node[5])
+            if is_all:
+                wildcards.add(fq)
             else:
-                local_name = _strip_identifier_backticks(alias) if alias else fq_name.rsplit(".", 1)[-1]
-                explicit.setdefault(local_name, set()).add(fq_name)
+                explicit.setdefault(_unquote(alias) if alias else fq.rsplit(".", 1)[-1], set()).add(fq)
     return ImportTable(explicit=explicit, wildcards=wildcards, file_package=file_package)
 
 
-def _resolves_to(
-    name: str,
-    imports: ImportTable,
-    package_members: dict[str, frozenset[str]],
-    target_fqns: frozenset[str],
-) -> bool:
+def _resolves_to(name: str, imports: ImportTable, pkg_members: dict[str, frozenset[str]], fqns: frozenset[str]) -> bool:
     if name in imports.explicit:
-        return bool(imports.explicit[name] & target_fqns)
-    if imports.file_package in package_members and name in package_members[imports.file_package]:
+        return bool(imports.explicit[name] & fqns)
+    if name in pkg_members.get(imports.file_package, ()):
         return True
-    return any(pkg in imports.wildcards and name in members for pkg, members in package_members.items())
-
-
-def _is_compose_annotation(raw_name: str, imports: ImportTable) -> bool:
-    if "." in raw_name:
-        return raw_name in COMPOSE_COMPOSABLE_FQNS
-    return _resolves_to(raw_name, imports, COMPOSE_COMPOSABLE_PACKAGES, COMPOSE_COMPOSABLE_FQNS)
-
-
-_IDENT_SEGMENT_RE = re.compile(r"^(?:`([^`\r\n]+)`|([A-Za-z_][A-Za-z0-9_]*))$")
-
-
-def _strip_identifier_backticks(name: str) -> str:
-    stripped = name.strip()
-    if len(stripped) >= 2 and stripped[0] == "`" and stripped[-1] == "`":
-        return stripped[1:-1]
-    return stripped
+    return any(pkg in imports.wildcards and name in members for pkg, members in pkg_members.items())
 
 
 def _normalize_receiver(raw: str) -> str:
-    out: list[str] = []
-    i, n = 0, len(raw)
-    while i < n:
-        after_comment = _skip_comment(raw, i, n)
-        if after_comment != i:
-            out.append(" ")
-            i = after_comment
-            continue
-        if raw[i] == "`":
-            end = raw.find("`", i + 1)
-            if end < 0 or "\n" in raw[i:end] or "\r" in raw[i:end]:
-                return ""
-            out.append(raw[i : end + 1])
-            i = end + 1
-            continue
-        out.append(raw[i])
-        i += 1
-    compact = "".join(out).strip()
+    compact = _strip_text(raw, comments_only=True).strip()
     if not compact:
         return ""
     parts: list[str] = []
-    for segment in compact.split("."):
-        match = _IDENT_SEGMENT_RE.fullmatch(segment.strip())
-        if not match:
+    for seg in compact.split("."):
+        if not (m := _IDENT_SEG_RE.fullmatch(seg.strip())):
             return ""
-        parts.append(match.group(1) if match.group(1) is not None else match.group(2))
+        parts.append(m.group(1) or m.group(2))
     return ".".join(parts)
 
 
 def _is_compose_call(
-    source: str,
-    callee: str,
-    recv_start: int,
-    recv_end: int,
-    imports: ImportTable,
-    package_members: dict[str, frozenset[str]],
-    target_fqns: frozenset[str],
+    source: str, callee: str, recv_start: int, recv_end: int, imports: ImportTable,
+    pkg_members: dict[str, frozenset[str]], fqns: frozenset[str],
 ) -> bool:
-    clean_callee = _strip_identifier_backticks(callee)
-    if recv_start >= 0 and recv_end >= recv_start:
-        receiver = _normalize_receiver(source[recv_start:recv_end])
-        return bool(receiver) and f"{receiver}.{clean_callee}" in target_fqns
-    if recv_start >= 0:
+    name = _unquote(callee)
+    if recv_start < 0:
+        return _resolves_to(name, imports, pkg_members, fqns)
+    receiver = "" if recv_end < recv_start else _normalize_receiver(source[recv_start:recv_end])
+    return bool(receiver) and f"{receiver}.{name}" in fqns
+
+
+def _is_scope_call(source: str, callee: str, recv_start: int, recv_end: int, imports: ImportTable) -> bool:
+    name = _unquote(callee)
+    if name not in SCOPE_CALLS:
         return False
-    return _resolves_to(clean_callee, imports, package_members, target_fqns)
+    if recv_start < 0:
+        explicit = imports.explicit.get(name)
+        return not explicit or f"kotlin.{name}" in explicit
+    return recv_end >= recv_start and (name != "with" or _normalize_receiver(source[recv_start:recv_end]) == "kotlin")
 
 
-def _is_var_delegated_property(source: str, prop_start: int, init_start: int) -> bool:
-    if prop_start < 0 or init_start <= prop_start:
-        return False
-    cleaned = _strip_comments_and_strings(source[prop_start:init_start], strip_backticks=True)
-    return bool(re.search(r"\bvar\b", cleaned) and re.search(r"\bby\s*$", cleaned))
+def _is_lambda_prefix(prefix: str) -> bool:
+    i, n = 0, len(prefix)
+    while i < n:
+        if prefix[i].isspace() or prefix[i] == "(":
+            i += 1
+        elif prefix[i] == "@":
+            parts, i = _read_dotted_ident(prefix, i + 1, n)
+            if not parts:
+                return False
+            if i < n and prefix[i] == "(":
+                depth, i = 1, i + 1
+                while i < n and depth:
+                    depth += (prefix[i] == "(") - (prefix[i] == ")")
+                    i += 1
+        elif match := _IDENT_RE.match(prefix, i):
+            i = _skip_ws(prefix, match.end(), n)
+            if i >= n or prefix[i] != "@":
+                return False
+            i += 1
+        else:
+            return False
+    return True
 
 
-def _delegate_starts_at_call(source: str, init_start: int, call_eff_start: int) -> bool:
-    if init_start < 0 or call_eff_start < init_start:
-        return False
-    if call_eff_start == init_start:
-        return True
-    prefix = _strip_comments_and_strings(source[init_start:call_eff_start])
-    return all(ch.isspace() or ch == "(" for ch in prefix)
+def _direct_arg_lambda(source: str, args: list | tuple, b_start: int, b_end: int) -> bool:
+    for _, a_start, a_end, *_ in args:
+        if a_start == b_start and a_end == b_end:
+            return True
+        if a_start <= b_start and b_end <= a_end and not _strip_text(source[b_end:a_end]).strip(" \t\r\n)"):
+            if _is_lambda_prefix(_strip_text(source[a_start:b_start])):
+                return True
+    return False
+
+
+def _opaque_spans(
+    source: str, rc_start: int, rc_end: int, rc_args: list | tuple,
+    lambdas: list[tuple[int, int]], functions: list[tuple[int, int]],
+    scope_calls: list[tuple[int, int, list | tuple]],
+) -> list[tuple[int, int]]:
+    # Local/anonymous functions always defer execution; lambdas are transparent only when passed
+    # directly to `remember*` or to a scope call whose own enclosing context is transparent.
+    opaque = [(s, e) for s, e in functions if rc_start < s and e <= rc_end]
+    scopes = [(s, e, a) for s, e, a in scope_calls if rc_start < s and e <= rc_end]
+    inner_bs = sorted((p for p in lambdas if rc_start < p[0] and p[1] <= rc_end), key=lambda p: (p[0], -p[1]))
+    for bs, be in inner_bs:
+        if any(os < bs and be <= oe for os, oe in opaque) or not (
+            _direct_arg_lambda(source, rc_args, bs, be)
+            or any(
+                not any(os < cs and ce <= oe for os, oe in opaque) and _direct_arg_lambda(source, ca, bs, be)
+                for cs, ce, ca in scopes
+            )
+        ):
+            opaque.append((bs, be))
+    return opaque
 
 
 def _count_composables(nodes: list, source: str, imports: ImportTable) -> int:
     count = 0
     for node in nodes:
-        if node[0] != "F":
+        if node[0] != "F" or len(node) <= 6 or not node[6]:
             continue
-        start, end = node[1], node[2]
-        short_annotations = node[6] if len(node) > 6 else ()
-        if not short_annotations:
-            continue
-        raw_annotations = _function_annotations(source, start, end)
-        candidates = raw_annotations if len(raw_annotations) == len(short_annotations) else short_annotations
-        if any(_is_compose_annotation(name, imports) for name in candidates):
-            count += 1
+        raw = _function_annotations(source, node[1], node[2])
+        names = raw if len(raw) == len(node[6]) else node[6]
+        count += any(
+            (name in COMPOSE_COMPOSABLE_FQNS) if "." in name
+            else _resolves_to(name, imports, COMPOSE_COMPOSABLE_PACKAGES, COMPOSE_COMPOSABLE_FQNS)
+            for name in names
+        )
     return count
 
 
 def _find_remember_state_violations(
-    nodes: list,
-    source: str,
-    rel_path: str,
-    line_starts: list[int],
-    imports: ImportTable,
+    nodes: list, source: str, rel_path: str, line_starts: list[int], imports: ImportTable,
 ) -> list[RootFileViolation]:
-    remember_calls: list[tuple[int, int, int, str]] = []
-    state_calls: list[tuple[int, int, str]] = []
-    delegated_vars: list[tuple[int, int]] = []
-
+    remember_calls, state_calls, scope_calls, lambdas, functions, delegated_vars = [], [], [], [], [], []
     for node in nodes:
         kind = node[0]
         if kind == "C":
-            c_start, c_end, callee, recv_start, recv_end = node[1], node[2], node[3], node[4], node[5]
+            cs, ce, callee, rs, re_ = node[1:6]
+            args = node[6] if len(node) > 6 else ()
+            if _is_compose_call(source, callee, rs, re_, imports, COMPOSE_REMEMBER_PACKAGES, COMPOSE_REMEMBER_FQNS):
+                remember_calls.append((rs if rs >= 0 else cs, cs, ce, callee, args))
             if _is_compose_call(
-                source,
-                callee,
-                recv_start,
-                recv_end,
-                imports,
-                COMPOSE_REMEMBER_PACKAGES,
-                COMPOSE_REMEMBER_FQNS,
+                source, callee, rs, re_, imports, COMPOSE_STATE_FACTORY_PACKAGES, COMPOSE_STATE_FACTORY_FQNS,
             ):
-                eff_start = recv_start if recv_start >= 0 else c_start
-                remember_calls.append((eff_start, c_start, c_end, callee))
-            if _is_compose_call(
-                source,
-                callee,
-                recv_start,
-                recv_end,
-                imports,
-                COMPOSE_STATE_FACTORY_PACKAGES,
-                COMPOSE_STATE_FACTORY_FQNS,
-            ):
-                state_calls.append((c_start, c_end, callee))
-        elif kind == "D":
-            d_start = node[1]
-            init_start, init_stop = node[5], node[6]
-            if init_start >= 0 and init_stop > init_start and _is_var_delegated_property(source, d_start, init_start):
-                delegated_vars.append((init_start, init_stop))
+                state_calls.append((cs, ce, callee))
+            if _is_scope_call(source, callee, rs, re_, imports):
+                scope_calls.append((cs, ce, args))
+        elif kind == "B":
+            lambdas.append((node[1], node[2]))
+        elif kind == "F":
+            functions.append((node[1], node[2]))
+        elif kind == "D" and node[1] >= 0 and node[5] > node[1] and node[6] > node[5]:
+            hdr = _strip_text(source[node[1] : node[5]], strip_backticks=True)
+            if re.search(r"\bvar\b", hdr) and re.search(r"\bby\s*$", hdr):
+                delegated_vars.append((node[5], node[6]))
 
     flagged: dict[tuple[int, int], RootFileViolation] = {}
-
-    for eff_start, rc_start, rc_end, r_name in remember_calls:
-        key = (rc_start, rc_end)
-        for sc_start, sc_end, s_name in state_calls:
-            if rc_start < sc_start and sc_end <= rc_end:
-                line = _line_number(line_starts, eff_start)
+    for eff, rs, re_, r_name, r_args in remember_calls:
+        key = (rs, re_)
+        nested = [(ss, se, sn) for ss, se, sn in state_calls if rs < ss and se <= re_]
+        if nested:
+            opaque = _opaque_spans(source, rs, re_, r_args, lambdas, functions, scope_calls)
+            hit = next((sn for ss, se, sn in nested if not any(os < ss and se <= oe for os, oe in opaque)), None)
+            if hit is not None:
                 flagged[key] = RootFileViolation(
-                    path=rel_path,
-                    line=line,
-                    kind="state",
-                    message=f"{_strip_identifier_backticks(r_name)} encloses {_strip_identifier_backticks(s_name)}",
+                    rel_path, _line_number(line_starts, eff), "state", f"{_unquote(r_name)} encloses {_unquote(hit)}",
                 )
-                break
-
-    for eff_start, rc_start, rc_end, r_name in remember_calls:
-        key = (rc_start, rc_end)
-        if key in flagged:
-            continue
-        for init_start, init_stop in delegated_vars:
-            if init_start <= eff_start < init_stop and _delegate_starts_at_call(source, init_start, eff_start):
-                line = _line_number(line_starts, eff_start)
-                flagged[key] = RootFileViolation(
-                    path=rel_path,
-                    line=line,
-                    kind="state",
-                    message=f"var ... by {_strip_identifier_backticks(r_name)}",
-                )
-                break
-
+                continue
+        if any(
+            ist <= eff < iend and (eff == ist or all(c.isspace() or c == "(" for c in _strip_text(source[ist:eff])))
+            for ist, iend in delegated_vars
+        ):
+            flagged[key] = RootFileViolation(
+                rel_path, _line_number(line_starts, eff), "state", f"var ... by {_unquote(r_name)}",
+            )
     return sorted(flagged.values(), key=lambda v: (v.line, v.message))
 
 
@@ -505,53 +425,34 @@ def read_normalized_text(path: Path) -> str:
 
 def discover_root_files(repo: Path) -> list[Path]:
     root_dir = repo / "app" / "src" / "main"
-    if not root_dir.is_dir():
-        return []
-    return sorted(p for p in root_dir.rglob("Root*.kt") if p.is_file())
+    return sorted(p for p in root_dir.rglob("Root*.kt") if p.is_file()) if root_dir.is_dir() else []
 
 
 def analyze_root_file(nodes: list, source: str, rel_path: str) -> RootFileResult:
-    line_count = len(source.splitlines())
-    line_starts = _line_index(source)
+    line_count, line_starts = len(source.splitlines()), _line_index(source)
     result = RootFileResult(path=rel_path, lines=line_count)
-
     if line_count > ROOT_FILE_MAX_LINES:
         result.violations.append(
-            RootFileViolation(
-                path=rel_path,
-                line=1,
-                kind="line",
-                message=f"{line_count} lines exceeds limit {ROOT_FILE_MAX_LINES}",
-            )
+            RootFileViolation(rel_path, 1, "line", f"{line_count} lines exceeds limit {ROOT_FILE_MAX_LINES}"),
         )
-
-    errors = [node for node in nodes if node[0] == "!"]
-    if errors:
-        for err in errors:
-            err_line = _line_number(line_starts, err[1])
-            err_desc = err[3] if len(err) > 3 else "syntax error"
-            result.violations.append(
-                RootFileViolation(
-                    path=rel_path,
-                    line=err_line,
-                    kind="syntax",
-                    message=f"Kotlin syntax error: {err_desc}",
-                )
+    if errors := [node for node in nodes if node[0] == "!"]:
+        result.violations.extend(
+            RootFileViolation(
+                rel_path, _line_number(line_starts, err[1]), "syntax",
+                f"Kotlin syntax error: {err[3] if len(err) > 3 else 'syntax error'}",
             )
+            for err in errors
+        )
         return result
-
     imports = build_import_table(nodes)
     result.composables = _count_composables(nodes, source, imports)
     if result.composables > ROOT_FILE_MAX_COMPOSABLES:
         result.violations.append(
             RootFileViolation(
-                path=rel_path,
-                line=1,
-                kind="composable",
-                message=f"{result.composables} @Composable functions exceeds limit {ROOT_FILE_MAX_COMPOSABLES}",
-            )
+                rel_path, 1, "composable",
+                f"{result.composables} @Composable functions exceeds limit {ROOT_FILE_MAX_COMPOSABLES}",
+            ),
         )
-
     state_violations = _find_remember_state_violations(nodes, source, rel_path, line_starts, imports)
     result.state_sites = len(state_violations)
     result.violations.extend(state_violations)
@@ -561,43 +462,24 @@ def analyze_root_file(nodes: list, source: str, rel_path: str) -> RootFileResult
 def check_root_files(repo: Path, parser=None) -> RootScanSummary:
     results: list[RootFileResult] = []
     for path in discover_root_files(repo):
-        rel_path = path.relative_to(repo).as_posix()
-        text = read_normalized_text(path)
-        if parser is None:
-            line_count = len(text.splitlines())
-            result = RootFileResult(path=rel_path, lines=line_count)
-            if line_count > ROOT_FILE_MAX_LINES:
-                result.violations.append(
-                    RootFileViolation(
-                        path=rel_path,
-                        line=1,
-                        kind="line",
-                        message=f"{line_count} lines exceeds limit {ROOT_FILE_MAX_LINES}",
-                    )
-                )
+        rel_path, text = path.relative_to(repo).as_posix(), read_normalized_text(path)
+        if parser is not None:
+            results.append(analyze_root_file(json.loads(parser.parse(text)), text, rel_path))
         else:
-            nodes = json.loads(parser.parse(text))
-            result = analyze_root_file(nodes, text, rel_path)
-        results.append(result)
-
-    line_files = sum(1 for r in results if any(v.kind == "line" for v in r.violations))
-    composable_files = sum(1 for r in results if any(v.kind == "composable" for v in r.violations))
-    state_files = sum(1 for r in results if any(v.kind == "state" for v in r.violations))
-    syntax_files = sum(1 for r in results if any(v.kind == "syntax" for v in r.violations))
-    failing_files = sum(1 for r in results if r.violations)
-    state_sites = sum(r.state_sites for r in results)
-
+            count = len(text.splitlines())
+            res = RootFileResult(path=rel_path, lines=count)
+            if count > ROOT_FILE_MAX_LINES:
+                res.violations.append(
+                    RootFileViolation(rel_path, 1, "line", f"{count} lines exceeds limit {ROOT_FILE_MAX_LINES}"),
+                )
+            results.append(res)
+    kinds = Counter(k for r in results for k in {v.kind for v in r.violations})
     return RootScanSummary(
-        results=results,
-        total_files=len(results),
-        total_lines=sum(r.lines for r in results),
-        total_composables=sum(r.composables for r in results),
-        line_files=line_files,
-        composable_files=composable_files,
-        state_files=state_files,
-        syntax_files=syntax_files,
-        failing_files=failing_files,
-        state_sites=state_sites,
+        results=results, total_files=len(results), total_lines=sum(r.lines for r in results),
+        total_composables=sum(r.composables for r in results), line_files=kinds["line"],
+        composable_files=kinds["composable"], state_files=kinds["state"],
+        syntax_files=kinds["syntax"], failing_files=sum(1 for r in results if r.violations),
+        state_sites=sum(r.state_sites for r in results),
     )
 
 
@@ -607,10 +489,7 @@ def format_root_summary(summary: RootScanSummary, structural: bool) -> str:
             f"Root*.kt: {summary.total_files} files, {summary.total_lines} lines, "
             f"{summary.failing_files} failing files (line limit: {ROOT_FILE_MAX_LINES})."
         )
-    parts = (
-        f"{summary.line_files} line / {summary.composable_files} composable / "
-        f"{summary.state_files} state"
-    )
+    parts = f"{summary.line_files} line / {summary.composable_files} composable / {summary.state_files} state"
     if summary.syntax_files:
         parts += f" / {summary.syntax_files} syntax"
     return (
@@ -622,7 +501,7 @@ def format_root_summary(summary: RootScanSummary, structural: bool) -> str:
 
 def structure(parser, source):
     nodes = json.loads(parser.parse(source))
-    root, = [n for n in nodes if n[0] == "F" and n[3] == "Root"]
+    (root,) = [n for n in nodes if n[0] == "F" and n[3] == "Root"]
     counts = Counter()
     for kind, start, end, *args in nodes:
         if not root[1] <= start < root[2]:
@@ -633,15 +512,16 @@ def structure(parser, source):
                 if re.match(r"(?:\w+\.)*remember\w*\b", source[init:stop]):
                     counts["state", name] += 1
         elif kind == "I":
-            counts["if", " ".join(source[args[0]:args[1]].split())] += 1
+            counts["if", " ".join(source[args[0] : args[1]].split())] += 1
         elif kind == "W":
             subject, labels, body = args
             route = ROUTES.get(subject)
-            if route and labels and all(
-                re.fullmatch(rf"(?:is\s+)?{route}\.\w+", label) for label in labels
-            ) and re.match(
-                r"(?:\w+\.)*(?:\w+(?:Screen|Pane|Workspace|Content)|SaveableStateProvider)\s*[({]",
-                source[body:end],
+            if (
+                route and labels and all(re.fullmatch(rf"(?:is\s+)?{route}\.\w+", label) for label in labels)
+                and re.match(
+                    r"(?:\w+\.)*(?:\w+(?:Screen|Pane|Workspace|Content)|SaveableStateProvider)\s*[({]",
+                    source[body:end],
+                )
             ):
                 continue
             counts["when", (subject, tuple(labels))] += 1
@@ -649,14 +529,12 @@ def structure(parser, source):
 
 
 def _check_structure_with_parser(parser, current, previous, target):
-    now = structure(parser, current)
-    before = structure(parser, previous)
+    now, before = structure(parser, current), structure(parser, previous)
     totals = Counter()
     for (kind, _), count in now.items():
         totals[kind] += count
     print(f"Root: {dict(totals)}. Target: <={STATE_TARGET} remembered vars, no business branches.")
-    added = now - before
-    for kind, key in list(added)[:10]:
+    for kind, key in list(added := now - before)[:10]:
         print(f"New Root {kind}: {str(key)[:120]}")
     if added or totals["state"] > 63 or totals["if"] > 902:
         raise SystemExit("Move new state and decisions to a StateHolder or ViewModel.")
@@ -666,10 +544,8 @@ def _check_structure_with_parser(parser, current, previous, target):
 
 def check_structure(current, previous, target, parser=None):
     if parser is not None:
-        _check_structure_with_parser(parser, current, previous, target)
-        return
-    parser_cls = _load_parser_class()
-    with parser_cls() as owned_parser:
+        return _check_structure_with_parser(parser, current, previous, target)
+    with _load_parser_class()() as owned_parser:
         _check_structure_with_parser(owned_parser, current, previous, target)
 
 
@@ -678,11 +554,9 @@ def root_lines(source: str) -> int:
     starts = [i for i, line in enumerate(lines) if re.match(r"^internal fun Root\s*\(", line)]
     if len(starts) != 1:
         raise ValueError("Expected one internal fun Root in MainActivity.kt. Check its location.")
-    start = starts[0]
-    # Nested blocks are indented. Include the declaration and closing brace.
-    for i in range(start + 1, len(lines)):
+    for i in range(starts[0] + 1, len(lines)):
         if lines[i].rstrip() == "}":
-            return i - start + 1
+            return i - starts[0] + 1
     raise ValueError("Could not find Root's top-level closing brace.")
 
 
@@ -699,27 +573,21 @@ def main(argv: list[str] | None = None) -> None:
     if base and base != "0" * 40:
         if not re.fullmatch(r"[0-9a-f]{40}", base):
             raise SystemExit("Invalid ROOT_BASE commit.")
-    elif os.environ.get("GITHUB_ACTIONS") == "true":
-        base = "HEAD^"
     else:
-        base = "HEAD"
+        base = "HEAD^" if os.environ.get("GITHUB_ACTIONS") == "true" else "HEAD"
     previous = subprocess.check_output(["git", "show", f"{base}:{SOURCE}"], cwd=repo).decode("utf-8")
     limit = min(MAX_LINES, root_lines(previous))
     progress = (
-        f"Root: {current} lines, limit: {limit}. "
-        f"Remove {max(0, current - MILESTONE)} to reach {MILESTONE}. "
+        f"Root: {current} lines, limit: {limit}. Remove {max(0, current - MILESTONE)} to reach {MILESTONE}. "
         f"Final goal: {FINAL_RANGE[0]}-{FINAL_RANGE[1]} lines."
     )
     print(progress)
-
-    failures: list[str] = []
-    if current > limit:
-        failures.append(f"Root exceeds its limit by {current - limit} lines. Extract a responsibility.")
-
+    failures = (
+        [f"Root exceeds its limit by {current - limit} lines. Extract a responsibility."] if current > limit else []
+    )
     structural = bool(options.structure or options.target)
     if structural:
-        parser_cls = _load_parser_class()
-        with parser_cls() as parser:
+        with _load_parser_class()() as parser:
             try:
                 _check_structure_with_parser(parser, source, previous, options.target)
             except SystemExit as exc:
@@ -727,22 +595,17 @@ def main(argv: list[str] | None = None) -> None:
             root_summary = check_root_files(repo, parser=parser)
     else:
         root_summary = check_root_files(repo, parser=None)
-
     for file_result in root_summary.results:
-        for violation in file_result.violations:
-            print(f"{violation.path}:{violation.line}: {violation.message}")
+        for v in file_result.violations:
+            print(f"{v.path}:{v.line}: {v.message}")
     summary_line = format_root_summary(root_summary, structural=structural)
     print(summary_line)
-
     if os.environ.get("GITHUB_STEP_SUMMARY") and not options.structure:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
             print(progress, file=summary)
             print(summary_line, file=summary)
-
     if root_summary.failing_files:
-        failures.append(
-            f"Root*.kt violates structural limits ({summary_line})."
-        )
+        failures.append(f"Root*.kt violates structural limits ({summary_line}).")
     if options.target and current > MILESTONE:
         failures.append(f"Root has not reached {MILESTONE} lines.")
     if failures:

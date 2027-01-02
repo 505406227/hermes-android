@@ -521,6 +521,147 @@ fun Qualified() {}
                 "@Composable fun Host() { val v = remember { run { mutableDoubleStateOf(1.0) } } }\n",
                 [(4, "remember encloses mutableDoubleStateOf")],
             ),
+            "remember_run_mutableStateOf": (
+                "import androidx.compose.runtime.Composable\n"
+                "import androidx.compose.runtime.remember\n"
+                "import androidx.compose.runtime.mutableStateOf\n"
+                "@Composable fun Host() { val v = remember { run { mutableStateOf(0) } } }\n",
+                [(4, "remember encloses mutableStateOf")],
+            ),
+            "remember_nested_run_chain": (
+                "import androidx.compose.runtime.Composable\n"
+                "import androidx.compose.runtime.remember\n"
+                "import androidx.compose.runtime.mutableStateOf\n"
+                "@Composable fun Host() { val v = remember { run { run { mutableStateOf(0) } } } }\n",
+                [(4, "remember encloses mutableStateOf")],
+            ),
+            "remember_kotlin_run": (
+                "import androidx.compose.runtime.Composable\n"
+                "import androidx.compose.runtime.remember\n"
+                "import androidx.compose.runtime.mutableStateOf\n"
+                "@Composable fun Host() { val v = remember { kotlin.run { mutableStateOf(0) } } }\n",
+                [(4, "remember encloses mutableStateOf")],
+            ),
+            "remember_mutableStateOf_also": (
+                "import androidx.compose.runtime.Composable\n"
+                "import androidx.compose.runtime.remember\n"
+                "import androidx.compose.runtime.mutableStateOf\n"
+                "@Composable fun Host() { val v = remember { mutableStateOf(0).also { } } }\n",
+                [(4, "remember encloses mutableStateOf")],
+            ),
+            "remember_holder_apply": (
+                "import androidx.compose.runtime.Composable\n"
+                "import androidx.compose.runtime.remember\n"
+                "import androidx.compose.runtime.mutableStateOf\n"
+                "@Composable fun Host() { val v = remember { Holder().apply { mutableStateOf(0) } } }\n",
+                [(4, "remember encloses mutableStateOf")],
+            ),
+            "remember_receiver_apply": (
+                "import androidx.compose.runtime.Composable\n"
+                "import androidx.compose.runtime.remember\n"
+                "import androidx.compose.runtime.mutableStateOf\n"
+                "@Composable fun Host(x: Any) { val v = remember { x.apply { mutableStateOf(0) } } }\n",
+                [(4, "remember encloses mutableStateOf")],
+            ),
+            "remember_safe_let": (
+                "import androidx.compose.runtime.Composable\n"
+                "import androidx.compose.runtime.remember\n"
+                "import androidx.compose.runtime.mutableStateOf\n"
+                "@Composable fun Host(x: Any?) { val v = remember { x?.let { mutableStateOf(0) } } }\n",
+                [(4, "remember encloses mutableStateOf")],
+            ),
+            "remember_with": (
+                "import androidx.compose.runtime.Composable\n"
+                "import androidx.compose.runtime.remember\n"
+                "import androidx.compose.runtime.mutableStateOf\n"
+                "@Composable fun Host(x: Any) { val v = remember { with(x) { mutableStateOf(0) } } }\n",
+                [(4, "remember encloses mutableStateOf")],
+            ),
+            "remember_kotlin_with": (
+                "import androidx.compose.runtime.Composable\n"
+                "import androidx.compose.runtime.remember\n"
+                "import androidx.compose.runtime.mutableStateOf\n"
+                "@Composable fun Host(x: Any) { val v = remember { kotlin.with(x) { mutableStateOf(0) } } }\n",
+                [(4, "remember encloses mutableStateOf")],
+            ),
+            "remember_key_expr_state_map": (
+                "import androidx.compose.runtime.Composable\n"
+                "import androidx.compose.runtime.remember\n"
+                "import androidx.compose.runtime.mutableStateMapOf\n"
+                "@Composable fun Host() { val v = remember(mutableStateMapOf<String, Int>()) { 1 } }\n",
+                [(4, "remember encloses mutableStateMapOf")],
+            ),
+            "remember_named_calculation_lambda": (
+                "import androidx.compose.runtime.Composable\n"
+                "import androidx.compose.runtime.remember\n"
+                "import androidx.compose.runtime.mutableStateOf\n"
+                "@Composable fun Host(k: Any) { val v = remember(k, calculation = { mutableStateOf(0) }) }\n",
+                [(4, "remember encloses mutableStateOf")],
+            ),
+            "remember_paren_calculation_lambda": (
+                "import androidx.compose.runtime.Composable\n"
+                "import androidx.compose.runtime.remember\n"
+                "import androidx.compose.runtime.mutableStateOf\n"
+                "@Composable fun Host() { val v = remember(calculation = ({ mutableStateOf(0) })) }\n",
+                [(4, "remember encloses mutableStateOf")],
+            ),
+            "remember_labeled_calculation_lambda": (
+                "import androidx.compose.runtime.Composable\n"
+                "import androidx.compose.runtime.remember\n"
+                "import androidx.compose.runtime.mutableStateOf\n"
+                "@Composable fun Host() { val v = remember(calculation = lbl@{ mutableStateOf(0) }) }\n",
+                [(4, "remember encloses mutableStateOf")],
+            ),
+            "remember_annotated_calculation_lambda": (
+                "import androidx.compose.runtime.Composable\n"
+                "import androidx.compose.runtime.remember\n"
+                "import androidx.compose.runtime.mutableStateOf\n"
+                '@Composable fun Host() { val v = remember(calculation = @Suppress("x") { mutableStateOf(0) }) }\n',
+                [(4, "remember encloses mutableStateOf")],
+            ),
+            "remember_saveable_named_init": (
+                "import androidx.compose.runtime.Composable\n"
+                "import androidx.compose.runtime.mutableStateOf\n"
+                "import androidx.compose.runtime.saveable.rememberSaveable\n"
+                "@Composable fun Host() { val v = rememberSaveable(init = { mutableStateOf(0) }) }\n",
+                [(4, "rememberSaveable encloses mutableStateOf")],
+            ),
+            "remember_backticked_normalized_message": (
+                "import androidx.compose.runtime.Composable\n"
+                "import androidx.compose.runtime.remember\n"
+                "import androidx.compose.runtime.mutableStateOf\n"
+                "@Composable fun Host() { val v = `remember` { mutableStateOf(0) } }\n",
+                [(4, "remember encloses mutableStateOf")],
+            ),
+            "remember_opaque_then_direct_state": (
+                "import androidx.compose.runtime.Composable\n"
+                "import androidx.compose.runtime.remember\n"
+                "import androidx.compose.runtime.mutableIntStateOf\n"
+                "import androidx.compose.runtime.mutableStateOf\n"
+                "@Composable fun Host() { val v = remember { { mutableIntStateOf(0) }; mutableStateOf(0) } }\n",
+                [(5, "remember encloses mutableStateOf")],
+            ),
+            "remember_nested_remember_flags_inner_only": (
+                "import androidx.compose.runtime.Composable\n"
+                "import androidx.compose.runtime.remember\n"
+                "import androidx.compose.runtime.mutableStateOf\n"
+                "@Composable fun Host() { val v = remember { remember { mutableStateOf(0) } } }\n",
+                [(4, "remember encloses mutableStateOf")],
+            ),
+            "remember_holder_eager_state_arg": (
+                "import androidx.compose.runtime.Composable\n"
+                "import androidx.compose.runtime.remember\n"
+                "import androidx.compose.runtime.mutableStateOf\n"
+                "@Composable fun Host(k: Any) { val v = remember(k) { Holder(mutableStateOf(0)) } }\n",
+                [(4, "remember encloses mutableStateOf")],
+            ),
+            "var_by_remember_returned_factory": (
+                "import androidx.compose.runtime.Composable\n"
+                "import androidx.compose.runtime.remember\n"
+                "import androidx.compose.runtime.mutableStateOf\n"
+                "@Composable fun Host() { var v by remember { { mutableStateOf(0) } } }\n",
+                [(4, "var ... by remember")],
+            ),
         }
         for name, (source, expected) in cases.items():
             with self.subTest(case=name):
@@ -590,6 +731,41 @@ fun CleanHost(k: Any, foo: Any, value: Int) {
         result = self.analyze(source)
         self.assertEqual(result.violations, [])
 
+    def test_cached_factory_lambdas_and_local_functions_not_flagged(self):
+        cases = {
+            "returned_lambda": "val f = remember { { mutableStateOf(0) } }",
+            "holder_factory_arg": "val h = remember(k) { Holder(factory = { mutableStateOf(0) }) }",
+            "local_named_function": "val f = remember {\n        fun make() = mutableStateOf(0)\n        ::make\n    }",
+            "local_block_function": "val f = remember { fun make() { mutableStateOf(0) }; ::make }",
+            "anonymous_function": "val f = remember { fun(): Any = mutableStateOf(0) }",
+            "run_returning_lambda": "val f = remember { run { { mutableStateOf(0) } } }",
+            "factory_containing_run": "val h = remember { Holder(factory = { run { mutableStateOf(0) } }) }",
+            "local_var_lambda": "val f = remember { val mk = { mutableStateOf(0) }; mk }",
+            "lambda_receiver_of_run": "val v = remember { ({ mutableStateOf(0) }).run { 1 } }",
+            "non_stdlib_with_receiver": "val v = remember { other.with(k) { mutableStateOf(0) } }",
+        }
+        for name, snippet in cases.items():
+            with self.subTest(case=name):
+                source = (
+                    "import androidx.compose.runtime.Composable\n"
+                    "import androidx.compose.runtime.mutableStateOf\n"
+                    "import androidx.compose.runtime.remember\n"
+                    "@Composable fun Host(k: Any, other: Any) {\n"
+                    f"    {snippet}\n"
+                    "}\n"
+                )
+                result = self.analyze(source)
+                self.assertEqual(result.violations, [], f"Expected 0 violations for {snippet!r}, got {result.violations}")
+
+        shadowed_run = (
+            "import androidx.compose.runtime.Composable\n"
+            "import androidx.compose.runtime.mutableStateOf\n"
+            "import androidx.compose.runtime.remember\n"
+            "import com.example.run\n"
+            "@Composable fun Host() { val v = remember { run { mutableStateOf(0) } } }\n"
+        )
+        self.assertEqual(self.analyze(shadowed_run).violations, [])
+
     def test_backticked_and_commented_qualified_calls_do_not_bypass(self):
         cases = [
             "val x = `remember` { `mutableStateOf`(0) }",
@@ -627,11 +803,26 @@ fun CleanHost(k: Any, foo: Any, value: Int) {
             "import androidx.compose.runtime.`remember` as `keep`\nimport androidx.compose.runtime.mutableStateOf\n@Composable fun H() { val x = `keep` { mutableStateOf(0) } }\n",
             "import androidx.compose.runtime.remember as `keep`\nimport androidx.compose.runtime.mutableStateOf\n@Composable fun H() { val x = keep { mutableStateOf(0) } }\n",
             "import androidx.compose.runtime.remember\n@Composable fun H() { var `a'b` by remember { customDelegate() } }\n",
+            'import androidx.compose.runtime.remember\n@Composable fun H() { var `a"b` by remember { customDelegate() } }\n',
         ]
         for body in positives:
             with self.subTest(body=body):
                 result = self.analyze("import androidx.compose.runtime.Composable\n" + body)
                 self.assertEqual(len(result.violations), 1, f"Expected 1 violation for {body!r}, got {result.violations}")
+
+        quote_id = self.analyze(
+            "import androidx.compose.runtime.Composable\n"
+            "import androidx.compose.runtime.remember\n"
+            '@Composable fun H() { var `a"b` by remember { customDelegate() } }\n'
+        )
+        self.assertEqual([(v.line, v.message) for v in quote_id.violations], [(3, "var ... by remember")])
+
+        aliased_var = self.analyze(
+            "import androidx.compose.runtime.Composable\n"
+            "import androidx.compose.runtime.remember as `keep`\n"
+            '@Composable fun H() { var `a"b` by `keep` { customDelegate() } }\n'
+        )
+        self.assertEqual([(v.line, v.message) for v in aliased_var.violations], [(3, "var ... by keep")])
 
         shadowed = (
             "import androidx.compose.runtime.Composable\n"
