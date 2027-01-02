@@ -111,8 +111,7 @@ data class RuntimeStartConfig(
         }
     }
 
-    override fun toString(): String =
-        "RuntimeStartConfig(port=$port, model=$model, profiles=${profiles.size}, hosts=${hosts.size})"
+    override fun toString(): String = "RuntimeStartConfig(port=$port, model=$model, profiles=${profiles.size}, hosts=${hosts.size})"
 
     fun toJsonString(): String {
         val out = StringBuilder(512)
