@@ -27,7 +27,11 @@
   - `52→54` 样本 A 有索引（`orig52 3b1e039d` → `47b184e3`）：原 52 离线复现 `BotProfileProblem`；54 离线冷开零崩溃，恢复 `cached-loopback-reply` 及精确 317 字四行草稿，**离线切至 Settings 再返回仍完整保留**，二次冷开零崩溃，双 Bot 原生 WS 重连零自动重发。
   - 真实调试包 ↔ 原版 `v1.1.2` 连接器 `2.0.4`（`cc2c7036`）：参数越界与不支持动作仅发 1 次 `device.authorize`（`4403`/`invalid_or_unavailable`）、零 `declined` 误报，关总开关即撤路由；冲突日程首轮单次检查（0 次额外交互、`26.1s`、创建后回读，裁片见 `docs/media/calendar-conflict.mp4`）。
   - Wave 18–20：`c4f8b50a`（后台审批提醒在气泡/重建间保留）、`10a08949`（前台 `Restricted`/`Unavailable` 聚焦拒绝分类）、`0461b7dc`（`PromptNoticeQueue` 首帧保真与真实跨进程 `image.attach_bytes` 丢回执测试 `1/1 + 1/1`，并入上方 `0461b7dc` 自动基线：JVM `4,568/4,568`、Lint `0/373/30`、核心 6 类 `43/43`、CI `53299983070` 全绿，ARM64 Debug APK `325,806,471` B / `178` ELF 全 `16 KiB+` 对齐）。
-  - Wave 21（`e55fdea5`，随本次合入 `main`；待 `origin/main` 公开 CI 跑通后再统一刷新上方自动基线）：递归 `Root*.kt` 门禁（live Kotlin PSI，`39` 文件 / `18,997` 行 / `107` `@Composable` / `0` 违规，`test_check_root_size.py` `27/27`）与 API 34 三阶段 6 场景 + `InstallationTest` 工作流整合（`ci_run_api34_acceptance.py` / `ci_verify_api34_acceptance.py`）；独立构建回执 `e55fdea5-wave21.json`（JVM `460` 套 / `4,576/4,576`、Lint `0/373/29`、`ktlintCheck` + baseline 通过）、Part A API 34 KVM `45/45`（含 `RootSaveableIsolationDeviceTest 2/2`）、Part B 同源 `53 -> 54` 覆盖升级三阶段验收 `9/9`（`01-upgrade-phase1` `0.088s`、`02-upgrade-phase2` `3.126s`、`03-core-acceptance` `27.93s` 合计 `28.02s`，`0` 失败/`0` 错误/`0` 跳过）。
+  - Wave 21（`e55fdea5`，随 `a18fb6f4` / `895a604d` 合入 `main`，公开 CI `53308115483` 全绿）：递归 `Root*.kt` 门禁（live Kotlin PSI，`39` 文件 / `18,997` 行 / `107` `@Composable` / `0` 违规，`test_check_root_size.py` `27/27`）与 API 34 三阶段 6 场景 + `InstallationTest` 工作流整合（`ci_run_api34_acceptance.py` / `ci_verify_api34_acceptance.py`）；独立构建回执 `e55fdea5-wave21.json`（JVM `460` 套 / `4,576/4,576`、Lint `0/373/29`、`ktlintCheck` + baseline 通过）、Part A API 34 KVM `45/45`（含 `RootSaveableIsolationDeviceTest 2/2`）、Part B 同源 `53 -> 54` 覆盖升级三阶段验收 `9/9`（`28.02s`，`0/0/0`）。
+  - Wave 22（合入本地 Agent 环境首批三线：`R1` `993e7cc3`、`R2 Slice 1` `1fe917a8`、`R3` `98105af9`；合入后将统一跑 `.5` 回执与 API 34 KVM）：
+    - **R1 内置 PRoot 加固（`993e7cc3`）**：APK 构建期不可变清单 `assets/runtime-manifest.sha256`（`15,967` 条目，`verify_abi.py` 强制校验）、先暂存解压校验再原子切换与 `#1959` 重入恢复（不先删旧版、不执行未验副本）、`cacheDir/gt` -> `:/tmp` 绑定挂载、单遍 `walkFileTree` + 缓存清单 + hex 查表；回执 `993e7cc3-r1.json`（`461` 套 / `4,591/4,591`、Lint `0/374/29`、ktlint 通过）、API 34 KVM `RuntimeProotHardeningDeviceTest 1/1` + `EmbeddedGatewayDeviceTest 3/3`（`88.564s`）。
+    - **R2 Slice 1 独立 Runtime 双 UID 首轮（`1fe917a8`）**：`-PenableStandaloneRuntime=true` 条件启用 `:runtime-contract` + `:runtime`（无 `sharedUserId`、签名权限 + 互验钉扎 + 持久化撤销/代次 + `connect()/close()` 竞态修复，默认单包零影响：`14s` 单包回归通过）；API 34 KVM 实证独立 Linux UID（`10193 != 10192`），`StandaloneRuntimeDualUidDeviceTest 4/4`（`0.258s`）。
+    - **R3 伴生 Termux 接入（`98105af9`）**：不放宽全局 `DashboardServerStore` 回环明文拒绝；`deviceId`/`targetOrigin` 授权绑定、独立作用域原生认证与 `DashboardSessions` 连接/断开（不关用户自管服务）、去单例隔离探测、代次守卫、`10` 语 `41` 键 UI；回执 `98105af9-r3.json`（`462` 套 / `4,589/4,589`、Lint `0/373/29`、ktlint + live-PSI `39/19,013/107/0/0/0` 通过；`LocalAgentEnvironmentAndTermuxPolicyTest 4/4`、`TermuxCompanionIntegrationTest 9/9`）。
 
 ### 已知问题与长期红线
 
@@ -41,10 +45,10 @@
 
 1. `PH10` 已在 API 34 KVM 独立跨进程/跨 UID 合成编辑器（纯 Java `LaunchReadinessSyntheticTargetActivity`）通过真实无障碍服务 `ACTION_SET_TEXT`、`Private`/`TooLong` 拒填及 `beginInput` 前与同步异步撤权 `4/4`（`hav-0fceced7` `30/30`）；待在真机补验第三方 WebView/定制输入法怪癖、锁屏与读屏发现，通过前不在系统无障碍说明中宣称可用。
 2. 追踪 Wave 21 合入 `main` 后的公开 CI 结果；递归 `Root*.kt` 门禁（实测 `39` 个 `Root*.kt` / `18,997` 行 / `107` `@Composable` / `0` 记忆化可变状态；`MainActivity.kt` `Root` 保持达标）与 API 34 6 场景 + `InstallationTest` 工作流已合入，后续按候选冻结流程手动触发正式 `workflow_dispatch`（非冻结候选不触发、不签名不发布）。
-3. 推进本地 Agent 环境（`#1951`/`#1952`/`#1956`，隔离工作树推进不阻塞当前交付）：
+3. 推进本地 Agent 环境（`#1951`/`#1952`/`#1956`/`#1958`/`#1959`）：
    - **R4（已合入文档）**：AVF 实验评估 `H-TECH-05`（`经证实的平台或上游限制`）已写入 [覆盖矩阵](feature-coverage.md) 与 [跨栈能力](technology-capabilities.md)；不阻塞发版，标准构建维持 `:hermes` + PRoot，不宣称 AVF 隔离。
-   - **R1（待二轮独审与实测）**：`rt-proot-1951` 补 APK 构建期不可变程序清单 `assets/runtime-manifest.sha256`、先暂存解压校验再原子切换（保护旧资料与旧程序且不执行未验副本）、低空间/半途失败/旧版无清单与容器内 `/etc/hosts` 测试。
-   - **R2（待首轮双 UID 实现与独审）**：`rt-standalone-1951` 按 `-PenableStandaloneRuntime=true` 隔离推进 `:runtime-contract` + `:runtime` 最小双 UID 首轮（不复制业务层、默认单包零影响）。
-   - **R3（待接入与实测）**：`rt-termux-1951` 在不放宽全局 `DashboardServerStore` 回环明文拒绝的前提下，补 `deviceId`/`targetOrigin` 授权绑定、独立作用域原生认证入口与不关闭用户自管服务的断开/停用路径，再做回环 `MockWebServer` 联测。
+   - **R1（已验证合入）**：构建期不可变清单、暂存校验后原子切换、重入恢复、`:/tmp` 与 `/etc/hosts` 分离已在 `993e7cc3` 闭环并通过 API 34 KVM（仍按同 UID 便利模式说明，不宣称 OS 权限隔离）。
+   - **R2（Slice 1 已验证合入，Slice 2 进行中）**：Slice 1（`1fe917a8`）已完成真双 UID 契约与 KVM 验收；正按 `#1958` 在隔离分支 `rt-standalone-slice2` 复用生产 `PhoneGatewayBinding`/`PhoneAccess`/`Api`/`NativeGateway` 接入合成原生 Gateway，分开核票据撤销 `401` 与在途回合实际停止。
+   - **R3（已验证合入，真机自管 Termux 待验）**：`98105af9` 已接入独立作用域原生认证与不关服务的断开/停用路径并通过回环 `MockWebServer` 与构建机回执；真实自管 Termux 实例联测与独立 opt-in `RUN_COMMAND` 启动管理仍未验证。
 4. 补验 `UX11` 运行期国际化边界（与已齐备的 `9 × 2,063` 静态 Android XML 资源及 `ui_copy_audit.py --check` `FLAGGED=0` 分开记录）：跨语界面与系统无障碍实显、后台切语言后桌面小组件刷新（`WorkspaceWidgetProvider` 目前仅监听 `APPWIDGET_UPDATE`）、全应用 RTL 镜像与阿语复数实显、`acceptLanguageHeader` 生产请求接线，以及 `ProcessTextActivity` manifest 硬编码标签收口。
 5. 收口剩余代码、协议与发布边界：`SessionBubbleHost.isConcreteApprovalTarget` 脱敏字面量耦合、`ReturnedDrafts.commit`/`commitRevocation` 观测缺口（不变量 `IllegalStateException` 被转为 `false`）、`CR19R [L]#3` `visualOwner` `!client.followsWindows`、`CR20R [L]#2` `NativeTurnStream.replay/apply` 直测缺口、`CR23` 非阻断项（`M1`/`L1`–`L5`）、W9 暂停仲裁、`DISC-08` 官方连接器 `2.0.4` 日历缺口、已登录公网远端历史 `52` 升级核验（区别于 CI 同源 `(N-1)→N` 演练），以及正式发布授权边界。
