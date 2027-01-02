@@ -1,0 +1,404 @@
+package app.hermes.android.runtime.contract
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+class StandaloneRuntimeContractTest {
+    private val pinA = "a".repeat(64)
+    private val pinB = "b".repeat(64)
+    private val pinC = "c".repeat(64)
+    private val now = 1_700_000_000_000L
+
+    private fun validGrant(
+        grantId: String = "grant-1",
+        userId: String = "user-1",
+        deviceId: String = "device-1",
+        botScope: String = "bot-1",
+        allowedOps: Collection<RuntimeOperation> =
+            listOf(RuntimeOperation.PING, RuntimeOperation.ISSUE_TICKET),
+        expiresAtEpochMs: Long = now + 60_000L,
+        revocationGeneration: Long = 1L,
+        revoked: Boolean = false,
+    ): RuntimeIpcGrant =
+        RuntimeIpcGrant.create(
+            grantId = grantId,
+            userId = userId,
+            deviceId = deviceId,
+            botScope = botScope,
+            allowedOps = allowedOps,
+            expiresAtEpochMs = expiresAtEpochMs,
+            revocationGeneration = revocationGeneration,
+            revoked = revoked,
+        )
+
+    @Test
+    fun canonicalJsonRoundTripAndDeterministicOrdering() {
+        val grant =
+            validGrant(
+                allowedOps = listOf(RuntimeOperation.STOP, RuntimeOperation.PING, RuntimeOperation.ISSUE_TICKET),
+            )
+        val json = grant.toJsonString()
+        val expected =
+            """{"allowedOps":["ISSUE_TICKET","PING","STOP"],"botScope":"bot-1","deviceId":"device-1",""" +
+                """"expiresAtEpochMs":${now + 60_000L},"grantId":"grant-1","revocationGeneration":1,""" +
+                """"revoked":false,"userId":"user-1"}"""
+        assertEquals(expected, json)
+        assertEquals(grant, RuntimeIpcGrant.fromJsonString(json))
+    }
+
+    @Test
+    fun fromJsonRejectsMalformedDuplicateNonCanonicalAndBadBounds() {
+        val valid = validGrant().toJsonString()
+        val invalidPayloads =
+            listOf(
+                "",
+                "   ",
+                "{}",
+                " $valid",
+                "$valid ",
+                "$valid{}",
+                valid.replace("\"revoked\":false", "\"revoked\":false,\"revoked\":false"),
+                valid.replace("\"revoked\":false", "\"revoked\":false,\"extra\":\"x\""),
+                valid.replace("\"ISSUE_TICKET\",\"PING\"", "\"PING\",\"ISSUE_TICKET\""),
+                valid.replace("\"ISSUE_TICKET\",\"PING\"", "\"PING\",\"PING\""),
+                valid.replace("\"ISSUE_TICKET\"", "\"UNKNOWN_OP\""),
+                valid.replace("\"grant-1\"", "\"\""),
+                valid.replace("\"grant-1\"", "\"grant with spaces\""),
+                valid.replace("\"grant-1\"", "\"\\u+004\""),
+                valid.replace("\"grant-1\"", "\"\\u-004\""),
+                valid.replace("\"grant-1\"", "\"\\u004g\""),
+                valid.replace("\"grant-1\"", "\"\\ud800\""),
+                valid.replace("\"grant-1\"", "\"\\ud800\\u0041\""),
+                valid.replace("\"grant-1\"", "\"\\udc00\""),
+                valid.replace("\"grant-1\"", "\"${'\uD800'}\""),
+                valid.replace("\"grant-1\"", "\"${'\uDC00'}\""),
+                valid.replace("\"grant-1\"", "\"${"g".repeat(StandaloneRuntimeProtocol.MAX_ID_LENGTH + 1)}\""),
+                valid.replace("\"expiresAtEpochMs\":${now + 60_000L}", "\"expiresAtEpochMs\":0"),
+                valid.replace("\"expiresAtEpochMs\":${now + 60_000L}", "\"expiresAtEpochMs\":-0"),
+                valid.replace("\"expiresAtEpochMs\":${now + 60_000L}", "\"expiresAtEpochMs\":-5"),
+                valid.replace("\"revocationGeneration\":1", "\"revocationGeneration\":-0"),
+                valid.replace("\"revocationGeneration\":1", "\"revocationGeneration\":-1"),
+                valid.replace("\"revocationGeneration\":1", "\"revocationGeneration\":1.0"),
+                valid.replace("\"revocationGeneration\":1", "\"revocationGeneration\":\"1\""),
+                valid.replace("\"revoked\":false", "\"revoked\":0"),
+                "a".repeat(StandaloneRuntimeProtocol.MAX_GRANT_JSON_LENGTH + 1),
+            )
+        for (payload in invalidPayloads) {
+            try {
+                RuntimeIpcGrant.fromJsonString(payload)
+                fail("Expected IllegalArgumentException/IllegalStateException for payload: $payload")
+            } catch (_: IllegalArgumentException) {
+                // Expected fail-closed rejection.
+            } catch (_: IllegalStateException) {
+                // Expected fail-closed rejection.
+            }
+        }
+    }
+
+    @Test
+    fun allowedOpsIsDefensivelyCopiedAndUnmodifiable() {
+        val mutable = mutableSetOf(RuntimeOperation.PING)
+        val grant = validGrant(allowedOps = mutable)
+        mutable.add(RuntimeOperation.STOP)
+        assertEquals(setOf(RuntimeOperation.PING), grant.allowedOps)
+        try {
+            @Suppress("UNCHECKED_CAST")
+            (grant.allowedOps as MutableSet<RuntimeOperation>).add(RuntimeOperation.ISSUE_TICKET)
+            fail("Expected UnsupportedOperationException when mutating allowedOps")
+        } catch (_: UnsupportedOperationException) {
+            // Expected defensive immutability.
+        }
+    }
+
+    @Test
+    fun authorizerEnforcesExpiryRevokeGenerationBumpAndScope() {
+        val authorizer = StandaloneRuntimeGrantAuthorizer(initialMinGeneration = 1L)
+        val grant = validGrant()
+
+        assertNull(authorizer.evaluate(grant, RuntimeOperation.ISSUE_TICKET, "user-1", "device-1", "bot-1", now))
+        assertEquals(
+            "grant_expired",
+            authorizer.evaluate(grant, RuntimeOperation.ISSUE_TICKET, "user-1", "device-1", "bot-1", now + 60_000L),
+        )
+        assertEquals(
+            "user_scope_mismatch",
+            authorizer.evaluate(grant, RuntimeOperation.ISSUE_TICKET, "user-2", "device-1", "bot-1", now),
+        )
+        assertEquals(
+            "device_scope_mismatch",
+            authorizer.evaluate(grant, RuntimeOperation.ISSUE_TICKET, "user-1", "device-2", "bot-1", now),
+        )
+        assertEquals(
+            "bot_scope_mismatch",
+            authorizer.evaluate(grant, RuntimeOperation.ISSUE_TICKET, "user-1", "device-1", "bot-2", now),
+        )
+        assertEquals(
+            "operation_not_allowed",
+            authorizer.evaluate(grant, RuntimeOperation.STOP, "user-1", "device-1", "bot-1", now),
+        )
+        assertEquals(
+            "grant_revoked",
+            authorizer.evaluate(
+                grant.copy(revoked = true),
+                RuntimeOperation.ISSUE_TICKET,
+                "user-1",
+                "device-1",
+                "bot-1",
+                now,
+            ),
+        )
+
+        assertTrue(authorizer.revoke("grant-1"))
+        assertFalse(authorizer.revoke("grant-1"))
+        assertEquals(
+            "grant_revoked",
+            authorizer.evaluate(grant, RuntimeOperation.ISSUE_TICKET, "user-1", "device-1", "bot-1", now),
+        )
+
+        val grant2 = validGrant(grantId = "grant-2", revocationGeneration = 1L)
+        assertNull(authorizer.evaluate(grant2, RuntimeOperation.PING, "user-1", "device-1", "bot-1", now))
+        assertEquals(2L, authorizer.bumpGeneration())
+        assertEquals(
+            "generation_revoked",
+            authorizer.evaluate(grant2, RuntimeOperation.PING, "user-1", "device-1", "bot-1", now),
+        )
+        val grantGen2 = validGrant(grantId = "grant-3", revocationGeneration = 2L)
+        assertNull(authorizer.evaluate(grantGen2, RuntimeOperation.PING, "user-1", "device-1", "bot-1", now))
+    }
+
+    @Test
+    fun certPinVerificationIsStrictAndFailClosed() {
+        val colonPin = pinA.chunked(2).joinToString(":").uppercase()
+        assertEquals(pinA, SigningCertPin.normalizeDigest(colonPin))
+        assertNull(SigningCertPin.normalizeDigest("abcd"))
+        assertEquals(setOf(pinA, pinB), SigningCertPin.parsePinnedDigests("$colonPin, $pinB"))
+        assertTrue(SigningCertPin.parsePinnedDigests("").isEmpty())
+        assertTrue(SigningCertPin.parsePinnedDigests("$pinA, invalid").isEmpty())
+
+        assertTrue(SigningCertPin.matchesAnyPinnedCert(setOf(colonPin), setOf(pinB, pinA)))
+        assertFalse(SigningCertPin.matchesAnyPinnedCert(emptySet(), setOf(pinA)))
+        assertFalse(SigningCertPin.matchesAnyPinnedCert(setOf(pinA), emptySet()))
+        assertFalse(SigningCertPin.matchesAnyPinnedCert(setOf(pinC), setOf(pinA, pinB)))
+        assertFalse(SigningCertPin.matchesAnyPinnedCert(setOf("not-hex"), setOf(pinA)))
+    }
+
+    @Test
+    fun policyRejectsSameUidMissingPermissionCertMismatchAndAllowsValidDualUid() {
+        val grant = validGrant()
+        val allowed =
+            StandaloneRuntimePolicy.authorizeCaller(
+                serviceUid = 10_201,
+                callingUid = 10_200,
+                hasSignaturePermission = true,
+                callerCertDigests = setOf(pinA),
+                pinnedCertDigests = setOf(pinA, pinB),
+                grant = grant,
+                op = RuntimeOperation.ISSUE_TICKET,
+                expectedUserId = "user-1",
+                expectedDeviceId = "device-1",
+                expectedBotScope = "bot-1",
+                nowEpochMs = now,
+                activeMinGeneration = 1L,
+            )
+        assertEquals(CallerAuthDecision.Allowed, allowed)
+
+        assertEquals(
+            CallerAuthDecision.Denied("same_uid_forbidden"),
+            StandaloneRuntimePolicy.authorizeCaller(
+                serviceUid = 10_200,
+                callingUid = 10_200,
+                hasSignaturePermission = true,
+                callerCertDigests = setOf(pinA),
+                pinnedCertDigests = setOf(pinA),
+                grant = grant,
+                op = RuntimeOperation.ISSUE_TICKET,
+                expectedUserId = "user-1",
+                expectedDeviceId = "device-1",
+                expectedBotScope = "bot-1",
+                nowEpochMs = now,
+                activeMinGeneration = 1L,
+            ),
+        )
+        assertEquals(
+            CallerAuthDecision.Denied("missing_signature_permission"),
+            StandaloneRuntimePolicy.authorizeCaller(
+                serviceUid = 10_201,
+                callingUid = 10_200,
+                hasSignaturePermission = false,
+                callerCertDigests = setOf(pinA),
+                pinnedCertDigests = setOf(pinA),
+                grant = grant,
+                op = RuntimeOperation.ISSUE_TICKET,
+                expectedUserId = "user-1",
+                expectedDeviceId = "device-1",
+                expectedBotScope = "bot-1",
+                nowEpochMs = now,
+                activeMinGeneration = 1L,
+            ),
+        )
+        assertEquals(
+            CallerAuthDecision.Denied("missing_cert_pins"),
+            StandaloneRuntimePolicy.authorizeCaller(
+                serviceUid = 10_201,
+                callingUid = 10_200,
+                hasSignaturePermission = true,
+                callerCertDigests = setOf(pinA),
+                pinnedCertDigests = emptySet(),
+                grant = grant,
+                op = RuntimeOperation.ISSUE_TICKET,
+                expectedUserId = "user-1",
+                expectedDeviceId = "device-1",
+                expectedBotScope = "bot-1",
+                nowEpochMs = now,
+                activeMinGeneration = 1L,
+            ),
+        )
+        assertEquals(
+            CallerAuthDecision.Denied("cert_pin_mismatch"),
+            StandaloneRuntimePolicy.authorizeCaller(
+                serviceUid = 10_201,
+                callingUid = 10_200,
+                hasSignaturePermission = true,
+                callerCertDigests = setOf(pinC),
+                pinnedCertDigests = setOf(pinA),
+                grant = grant,
+                op = RuntimeOperation.ISSUE_TICKET,
+                expectedUserId = "user-1",
+                expectedDeviceId = "device-1",
+                expectedBotScope = "bot-1",
+                nowEpochMs = now,
+                activeMinGeneration = 1L,
+            ),
+        )
+        assertNotNull(
+            RuntimePingResponse.fromJsonString(
+                RuntimePingResponse(10_201, 10_200, false, 1L, 0).toJsonString(),
+            ),
+        )
+    }
+
+    @Test
+    fun authorizerCompactsAtMaxRevokedCapAndPreservesSnapshotRoundTrip() {
+        val authorizer = StandaloneRuntimeGrantAuthorizer(initialMinGeneration = 0L, maxRevokedGrantIds = 2)
+        val first = authorizer.applyRevocation(targetGrantId = "grant-b")
+        assertTrue(first.newlyRevoked)
+        assertFalse(first.compacted)
+        assertEquals(0L, first.minActiveGeneration)
+
+        val second = authorizer.applyRevocation(targetGrantId = "grant-a")
+        assertTrue(second.newlyRevoked)
+        assertFalse(second.compacted)
+        assertEquals(0L, second.minActiveGeneration)
+
+        val encodedFull = authorizer.snapshot().encode(maxRevokedGrantIds = 2)
+        assertEquals("0\ngrant-a\ngrant-b", encodedFull)
+
+        // Adding a 3rd distinct ID hits cap 2: bumps generation to 1, clears old IDs, keeps grant-c.
+        val compacted = authorizer.applyRevocation(targetGrantId = "grant-c")
+        assertTrue(compacted.newlyRevoked)
+        assertTrue(compacted.compacted)
+        assertEquals(1L, compacted.minActiveGeneration)
+        assertEquals(setOf("grant-c"), authorizer.revokedSnapshot())
+
+        assertEquals(
+            "generation_revoked",
+            authorizer.evaluate(
+                validGrant(grantId = "grant-a", revocationGeneration = 0L),
+                RuntimeOperation.PING,
+                "user-1",
+                "device-1",
+                "bot-1",
+                now,
+            ),
+        )
+        assertEquals(
+            "grant_revoked",
+            authorizer.evaluate(
+                validGrant(grantId = "grant-c", revocationGeneration = 1L),
+                RuntimeOperation.PING,
+                "user-1",
+                "device-1",
+                "bot-1",
+                now,
+            ),
+        )
+        assertNull(
+            authorizer.evaluate(
+                validGrant(grantId = "grant-d", revocationGeneration = 1L),
+                RuntimeOperation.PING,
+                "user-1",
+                "device-1",
+                "bot-1",
+                now,
+            ),
+        )
+
+        // Combined revoke + bumpGeneration at cap compacts once without double-bumping.
+        authorizer.applyRevocation(targetGrantId = "grant-d")
+        val combined = authorizer.applyRevocation(targetGrantId = "grant-e", bumpGeneration = true)
+        assertTrue(combined.compacted)
+        assertEquals(2L, combined.minActiveGeneration)
+        assertEquals(setOf("grant-e"), authorizer.revokedSnapshot())
+
+        // Snapshot encode/decode + restore round-trip on a fresh authorizer.
+        val encoded = authorizer.snapshot().encode(maxRevokedGrantIds = 2)
+        val decoded = RevocationStateSnapshot.decode(encoded, maxRevokedGrantIds = 2)
+        val restored = StandaloneRuntimeGrantAuthorizer(maxRevokedGrantIds = 2)
+        restored.restore(decoded)
+        assertEquals(authorizer.snapshot(), restored.snapshot())
+
+        // Empty snapshot round-trip.
+        val emptyEncoded = RevocationStateSnapshot(3L, emptySet()).encode(maxRevokedGrantIds = 2)
+        assertEquals("3", emptyEncoded)
+        assertEquals(
+            RevocationStateSnapshot(3L, emptySet()),
+            RevocationStateSnapshot.decode(emptyEncoded, maxRevokedGrantIds = 2),
+        )
+
+        // Exhausted generation at cap fails closed without dropping existing revoked IDs.
+        val exhausted =
+            StandaloneRuntimeGrantAuthorizer(
+                initialMinGeneration = Long.MAX_VALUE,
+                initialRevokedGrantIds = setOf("grant-x"),
+                maxRevokedGrantIds = 1,
+            )
+        try {
+            exhausted.applyRevocation(targetGrantId = "grant-y")
+            fail("Expected IllegalStateException when generation is exhausted")
+        } catch (_: IllegalStateException) {
+            assertEquals(Long.MAX_VALUE, exhausted.minActiveGeneration())
+            assertEquals(setOf("grant-x"), exhausted.revokedSnapshot())
+        }
+    }
+
+    @Test
+    fun revocationSnapshotDecodeRejectsMalformedAndOversizedPayloads() {
+        val invalidSnapshots =
+            listOf(
+                "",
+                "0\n",
+                "-0",
+                "-1",
+                "01",
+                "abc",
+                "1\ngrant-a\ngrant-a",
+                "1\nbad id",
+                "1\ngrant-a\ngrant-b\ngrant-c",
+            )
+        for (raw in invalidSnapshots) {
+            try {
+                RevocationStateSnapshot.decode(raw, maxRevokedGrantIds = 2)
+                fail("Expected IllegalArgumentException/IllegalStateException for snapshot: $raw")
+            } catch (_: IllegalArgumentException) {
+                // Expected fail-closed rejection.
+            } catch (_: IllegalStateException) {
+                // Expected fail-closed rejection.
+            }
+        }
+    }
+}
